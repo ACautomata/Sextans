@@ -93,7 +93,7 @@ class TestMetrics:
         metrics.record_llm_tokens(
             model="main-model", purpose="agent_main", prompt_tokens=10, completion_tokens=5
         )
-        metrics.set_queue_depth(queue="handoff_events", value=4)
+        metrics.set_queue_depth(queue="knowledge_ingest", value=4)
         metrics.set_outbox_backlog(7)
         text = metrics.render()
         assert (
@@ -118,7 +118,7 @@ class TestMetrics:
             'sextans_llm_tokens_total{kind="completion",model="main-model",'
             'purpose="agent_main",service="agent-runtime"} 5.0'
         ) in text
-        assert 'sextans_queue_depth{queue="handoff_events",service="agent-runtime"} 4.0' in text
+        assert 'sextans_queue_depth{queue="knowledge_ingest",service="agent-runtime"} 4.0' in text
         assert 'sextans_outbox_backlog{service="agent-runtime"} 7.0' in text
         assert 'sextans_build_info{service="agent-runtime",version="0.1.0"} 1.0' in text
 

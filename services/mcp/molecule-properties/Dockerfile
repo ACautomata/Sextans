@@ -26,7 +26,6 @@ COPY services/mcp/collaboration/pyproject.toml ./services/mcp/collaboration/pypr
 COPY packages/contracts/pyproject.toml ./packages/contracts/pyproject.toml
 COPY packages/common/pyproject.toml ./packages/common/pyproject.toml
 COPY packages/llm-provider/pyproject.toml ./packages/llm-provider/pyproject.toml
-COPY packages/evals/pyproject.toml ./packages/evals/pyproject.toml
 
 RUN uv sync --frozen --no-dev --package sextans-mcp-molecule-properties \
     && useradd --create-home --uid 10001 app \

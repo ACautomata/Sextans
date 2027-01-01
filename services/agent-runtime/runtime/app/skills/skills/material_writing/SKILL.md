@@ -4,7 +4,7 @@ description: 基于实验模板渲染实验方案与物料清单
 bound_tools:
   - list_templates
   - render_experiment_plan
-input_conventions: 输入为上游交接的候选配方、工艺参数与实验目的。
+input_conventions: 输入为候选配方、工艺参数与实验目的。
 output_conventions: 输出实验方案产物卡片，包含章节、步骤与物料清单。
 ---
 # 实验材料撰写
@@ -19,4 +19,4 @@ output_conventions: 输出实验方案产物卡片，包含章节、步骤与物
 ## 注意事项
 
 - 实验方案内容以模板渲染结果为准，不要自行增删关键工艺参数。
-- 物料清单中的用量与配比必须与上游候选配方一致。
+- 物料清单中的用量与配比必须与候选配方一致。

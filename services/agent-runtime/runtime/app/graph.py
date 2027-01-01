@@ -31,7 +31,6 @@ class AgentState(TypedDict, total=False):
     messages: Annotated[list[AnyMessage], add_messages]
     goal: dict[str, Any] | None
     session_id: str
-    stage: str | None
     session_kind: str
     tenant_id: str
     user_id: str
@@ -45,8 +44,6 @@ class AgentState(TypedDict, total=False):
     request_id: str
     run_id: str
     role: str
-    handoff_context: dict[str, Any] | None
-    handoff_init_status: str | None
     pending_waits: list[dict[str, Any]]
     presentation_turn_aborted: bool
     actor_kind: str
@@ -65,8 +62,7 @@ class ReActGraph:
     """Thin ReAct loop: agent -> auto_review -> (human_gate) -> tools -> agent, or END.
 
     Unified research tasks and their teammates share this graph and differ only by
-    configuration; legacy stage sessions use the same graph for historical read-only
-    compatibility. Model capture, review, archiving, operations and declarations are
+    configuration. Model capture, review, archiving, operations and declarations are
     delegated to the injected ExecutionStack rather than performed by the loop.
     """
 

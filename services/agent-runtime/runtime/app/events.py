@@ -151,9 +151,6 @@ class RedisEventWriter:
     async def ping(self) -> bool:
         return bool(await self._client.ping())
 
-    async def stream_length(self, key: str) -> int:
-        return int(await self._client.xlen(key))
-
     async def close(self) -> None:
         await self._client.aclose()
 

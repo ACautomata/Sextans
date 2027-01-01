@@ -17,7 +17,6 @@ COPY services/mcp/collaboration/pyproject.toml ./services/mcp/collaboration/pypr
 COPY packages/contracts/pyproject.toml ./packages/contracts/pyproject.toml
 COPY packages/common/pyproject.toml ./packages/common/pyproject.toml
 COPY packages/llm-provider/pyproject.toml ./packages/llm-provider/pyproject.toml
-COPY packages/evals/pyproject.toml ./packages/evals/pyproject.toml
 COPY services/mcp/numerics/pyproject.toml ./services/mcp/numerics/pyproject.toml
 COPY services/mcp/planning/pyproject.toml ./services/mcp/planning/pyproject.toml
 COPY deploy/compose/entrypoint-memory.sh /usr/local/bin/entrypoint-memory.sh

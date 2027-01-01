@@ -329,7 +329,6 @@ class PlanningPublicationEnvironment:
             session_id=workspace.session_id,
             tenant_id=workspace.tenant_id,
             user_id=workspace.user_id,
-            stage="molecule",
             session_kind="research_task",
             message=RuntimeMessage(
                 id=uuid4(),

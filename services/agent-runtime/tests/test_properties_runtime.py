@@ -175,7 +175,6 @@ class TestPropertiesRuntime:
                 session_id=uuid4(),
                 tenant_id=uuid4(),
                 user_id=uuid4(),
-                stage="molecule",
                 message=RuntimeMessage(
                     id=uuid4(), seq=1, content=[{"type": "text", "text": "筛选成膜添加剂"}]
                 ),
@@ -276,7 +275,6 @@ class TestPropertiesRuntime:
             session_id=uuid4(),
             tenant_id=uuid4(),
             user_id=uuid4(),
-            stage="molecule",
             message=RuntimeMessage(
                 id=uuid4(), seq=1, content=[{"type": "text", "text": "计算物性"}]
             ),

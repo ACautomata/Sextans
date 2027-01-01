@@ -1,29 +1,20 @@
 from __future__ import annotations
 
-import json
 from typing import Any
 
 from sextans.contracts import ActorKind
 
 from runtime.app.skills.registry import SkillRegistry
 
-STAGE_NAMES: dict[str, str] = {
-    "molecule": "分子筛查",
-    "formulation": "配方筛查",
-    "material": "实验材料编写",
-}
-
 
 class AgentPromptBuilder:
-    """Assembles the stage system prompt with progressive skill disclosure."""
+    """Assembles the research-task system prompt with progressive skill disclosure."""
 
     def __init__(self, skills: SkillRegistry, interface_prompt: str = "") -> None:
         self._skills = skills
         self._interface_prompt = interface_prompt
 
     def build(self, state: dict[str, Any]) -> str:
-        stage = state.get("stage")
-        stage_name = STAGE_NAMES.get(str(stage), "") if stage else ""
         active = list(state.get("active_skills", []))
         lines = [
             "你是电池化工智能工作台的助手，负责理解研发目标、启用能力、发起查询并产出结果。",
@@ -60,7 +51,7 @@ class AgentPromptBuilder:
                 "笔记中的 sql_templates 仅为保存的查询语法，系统绝不自动执行。",
             ]
         )
-        if state.get("stage") is None and not ActorKind.is_teammate(state.get("actor_kind")):
+        if not ActorKind.is_teammate(state.get("actor_kind")):
             lines.extend(
                 [
                     "",
@@ -95,14 +86,11 @@ class AgentPromptBuilder:
                     *(["", self._interface_prompt] if self._interface_prompt else []),
                 ]
             )
-        if stage_name:
-            lines.insert(1, f"当前历史阶段：{stage_name}。此会话仅供只读查看。")
-        else:
-            lines.insert(
-                1,
-                "这是一个持续的研发任务主会话。分子、配方、文献与实验材料是可自由组合的活动，"
-                "可按新约束修订先前计划，不存在固定阶段或活动顺序。",
-            )
+        lines.insert(
+            1,
+            "这是一个持续的研发任务主会话。分子、配方、文献与实验材料是可自由组合的活动，"
+            "可按新约束修订先前计划，不存在固定阶段或活动顺序。",
+        )
         active_sections: list[str] = []
         for skill_id in active:
             skill = self._skills.get(skill_id)
@@ -119,24 +107,4 @@ class AgentPromptBuilder:
             )
         if active_sections:
             lines.extend(["", "# 已启用能力完整说明", *active_sections])
-        handoff = state.get("handoff_context")
-        if isinstance(handoff, dict) and handoff:
-            lines.extend(
-                [
-                    "",
-                    "# 交接文档（来自上级会话）",
-                    "你只能看到这份交接文档与其中引用的产物，不能读取上级会话的聊天记录。",
-                    f"任务说明：{handoff.get('prompt', '')}",
-                ]
-            )
-            if handoff.get("instruction"):
-                lines.append(f"交接说明：{handoff['instruction']}")
-            payload = handoff.get("payload") or {}
-            lines.append("结构化数据：" + json.dumps(payload, ensure_ascii=False, default=str))
-            refs = handoff.get("artifact_refs") or []
-            if refs:
-                lines.append("引用产物（可按引用只读查看）：" + ", ".join(str(r) for r in refs))
-            skills = handoff.get("suggested_skills") or []
-            if skills:
-                lines.append("建议启用能力：" + ", ".join(str(s) for s in skills))
         return "\n".join(lines)

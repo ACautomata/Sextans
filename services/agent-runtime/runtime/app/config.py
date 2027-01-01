@@ -71,9 +71,6 @@ class Settings:
     mcp_max_retries: int = 2
     mcp_retry_backoff_seconds: float = 0.2
     mcp_call_budget_seconds: float = 40.0
-    handoff_consumer_enabled: bool = True
-    handoff_consumer_group: str = "agent-runtime"
-    handoff_claim_idle_ms: int = 60000
     max_concurrent_runs: int = 8
     event_stream_maxlen: int = 1000
     event_stream_ttl_seconds: int = 3600
@@ -83,7 +80,6 @@ class Settings:
     tool_output_max_chars: int = 12000
     tool_result_checkpoint_max_chars: int = DEFAULT_CHECKPOINT_TOOL_RESULT_MAX_CHARS
     tool_result_session_max_chars: int = DEFAULT_CHECKPOINT_SESSION_TOOL_RESULT_MAX_CHARS
-    handoff_draft_max_tokens: int | None = None
     minio_endpoint: str = "localhost:9000"
     minio_access_key: str = "minioadmin"
     minio_secret_key: str = "minioadmin"
@@ -130,12 +126,6 @@ class Settings:
         ToolResultRetention(
             max_result_chars=self.tool_result_checkpoint_max_chars,
             max_session_chars=self.tool_result_session_max_chars,
-        )
-        ContextBudget.check_limits(
-            window_tokens=self.context_window_tokens,
-            max_tokens=self.resolved_handoff_draft_max_tokens,
-            output_reserve_tokens=self.llm.max_output_tokens,
-            input_name="HANDOFF_DRAFT_MAX_TOKENS",
         )
         self._validate_mcp_call_budget()
         self._validate_sandbox()
@@ -280,12 +270,6 @@ class Settings:
                 f"RUN_TIMEOUT_SECONDS ({numerics_outer} >= {self.run_timeout_seconds})"
             )
 
-    @property
-    def resolved_handoff_draft_max_tokens(self) -> int:
-        if self.handoff_draft_max_tokens is not None:
-            return self.handoff_draft_max_tokens
-        return self.context_window_tokens - self.llm.max_output_tokens
-
     @classmethod
     def from_env(cls, environ: Mapping[str, str] | None = None) -> Settings:
         env = os.environ if environ is None else environ
@@ -316,12 +300,6 @@ class Settings:
             context_max_tokens = derived_budget
         else:
             context_max_tokens = cls._int_env(env, "CONTEXT_MAX_TOKENS", 0)
-        raw_handoff_draft = env.get("HANDOFF_DRAFT_MAX_TOKENS")
-        handoff_draft_max_tokens = (
-            None
-            if raw_handoff_draft is None or raw_handoff_draft.strip() == ""
-            else cls._int_env(env, "HANDOFF_DRAFT_MAX_TOKENS", 0)
-        )
         return cls(
             database_url=env.get(
                 "DATABASE_URL",
@@ -376,9 +354,6 @@ class Settings:
             mcp_max_retries=int(env.get("MCP_MAX_RETRIES", "2")),
             mcp_retry_backoff_seconds=float(env.get("MCP_RETRY_BACKOFF_SECONDS", "0.2")),
             mcp_call_budget_seconds=float(env.get("MCP_CALL_BUDGET_SECONDS", "40")),
-            handoff_consumer_enabled=env.get("HANDOFF_CONSUMER_ENABLED", "true").lower() == "true",
-            handoff_consumer_group=env.get("HANDOFF_CONSUMER_GROUP", "agent-runtime"),
-            handoff_claim_idle_ms=int(env.get("HANDOFF_CLAIM_IDLE_MS", "60000")),
             max_concurrent_runs=int(env.get("MAX_CONCURRENT_RUNS", "8")),
             event_stream_maxlen=int(env.get("EVENT_STREAM_MAXLEN", "1000")),
             event_stream_ttl_seconds=int(env.get("EVENT_STREAM_TTL_SECONDS", "3600")),
@@ -398,7 +373,6 @@ class Settings:
                 "TOOL_RESULT_SESSION_MAX_CHARS",
                 DEFAULT_CHECKPOINT_SESSION_TOOL_RESULT_MAX_CHARS,
             ),
-            handoff_draft_max_tokens=handoff_draft_max_tokens,
             minio_endpoint=env.get("MINIO_ENDPOINT", "localhost:9000"),
             minio_access_key=env.get("MINIO_ACCESS_KEY", "minioadmin"),
             minio_secret_key=env.get("MINIO_SECRET_KEY", "minioadmin"),

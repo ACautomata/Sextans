@@ -92,24 +92,6 @@ from sextans.contracts.generative_ui import (
     PresentationRecord,
 )
 from sextans.contracts.goals import GoalSnapshot
-from sextans.contracts.handoff import (
-    MAX_HANDOFF_DEPTH,
-    STAGE_ORDER,
-    FormulationComponent,
-    FormulationMaterialPayload,
-    FormulationSpec,
-    HandoffCandidate,
-    HandoffConfirmedEvent,
-    HandoffDocument,
-    HandoffDraft,
-    HandoffDraftContextReport,
-    HandoffDraftOutput,
-    HandoffDraftRequest,
-    HandoffPayloadValidator,
-    HandoffStatus,
-    MoleculeFormulationPayload,
-    StageChain,
-)
 from sextans.contracts.knowledge import (
     CorpusRecord,
     CorpusVisibility,
@@ -325,8 +307,7 @@ class RuntimeRunRequest(BaseModel):
     session_id: UUID
     tenant_id: UUID
     user_id: UUID
-    stage: Literal["molecule", "formulation", "material"] | None = None
-    session_kind: Literal["research_task", "legacy_stage"] = "legacy_stage"
+    session_kind: Literal["research_task"] = "research_task"
     message: RuntimeMessage | None = None
     preceding_messages: list[RuntimeMessage] = Field(default_factory=list)
     wakeups: list[OperationWakeup] = Field(default_factory=list)
@@ -579,16 +560,6 @@ class ContractSchemaExporter:
             "fetch_passage_input.schema.json": FetchPassageInput.model_json_schema(),
             "passage_detail.schema.json": PassageDetail.model_json_schema(),
             "fetch_passage_output.schema.json": FetchPassageOutput.model_json_schema(),
-            "handoff_document.schema.json": HandoffDocument.model_json_schema(),
-            "handoff_draft.schema.json": HandoffDraft.model_json_schema(),
-            "handoff_draft_request.schema.json": HandoffDraftRequest.model_json_schema(),
-            "handoff_confirmed_event.schema.json": HandoffConfirmedEvent.model_json_schema(),
-            "molecule_formulation_payload.schema.json": (
-                MoleculeFormulationPayload.model_json_schema()
-            ),
-            "formulation_material_payload.schema.json": (
-                FormulationMaterialPayload.model_json_schema()
-            ),
             "validate_formulation_input.schema.json": (
                 ValidateFormulationInput.model_json_schema()
             ),
@@ -720,14 +691,9 @@ __all__ = [
     "RankedCandidate",
     "PropertySource",
     "SkillActivationData",
-    "MAX_HANDOFF_DEPTH",
-    "STAGE_ORDER",
     "FormulationCandidateRecord",
     "FormulationCandidatesPayload",
-    "FormulationComponent",
     "FormulationComponentInput",
-    "FormulationMaterialPayload",
-    "FormulationSpec",
     "FormulationSpecQuery",
     "FormulationValidationReport",
     "FindSimilarFormulationsInput",
@@ -737,17 +703,6 @@ __all__ = [
     "ValidateFormulationInput",
     "ValidateFormulationOutput",
     "ValidationFinding",
-    "HandoffCandidate",
-    "HandoffConfirmedEvent",
-    "HandoffDocument",
-    "HandoffDraft",
-    "HandoffDraftContextReport",
-    "HandoffDraftOutput",
-    "HandoffDraftRequest",
-    "HandoffPayloadValidator",
-    "HandoffStatus",
-    "MoleculeFormulationPayload",
-    "StageChain",
     "CompoundFilters",
     "CompoundRecord",
     "ContentBlock",

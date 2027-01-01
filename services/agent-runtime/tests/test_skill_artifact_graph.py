@@ -48,7 +48,6 @@ class TestSkillArtifactGraph:
             session_id=uuid4(),
             tenant_id=uuid4(),
             user_id=uuid4(),
-            stage="molecule",
             message=RuntimeMessage(
                 id=uuid4(), seq=1, content=[{"type": "text", "text": "切换能力并筛选候选分子"}]
             ),

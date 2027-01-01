@@ -193,7 +193,7 @@ class TestPlanningReportPromptAndSkillSync:
         skills = SkillRegistry.default()
         library_prompt = InterfaceLibrary().load().system_prompt
         prompt = AgentPromptBuilder(skills, library_prompt).build(
-            {"stage": None, "active_skills": ["numerical_modeling"]}
+            {"active_skills": ["numerical_modeling"]}
         )
         section = prompt.split("## 生成界面", 1)[1].split("\n## ", 1)[0]
         assert len(section) < 1_200

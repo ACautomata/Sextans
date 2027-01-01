@@ -16,12 +16,10 @@ from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from minio import Minio
 from psycopg.rows import dict_row
 from psycopg_pool import AsyncConnectionPool
-from sextans.common import HandoffEventStream, LogContext, LoggingSetup, Uuid7
+from sextans.common import LogContext, LoggingSetup, Uuid7
 from sextans.contracts import (
     ActorKind,
     ErrorCode,
-    HandoffDraft,
-    HandoffDraftRequest,
     ManualCompactRequest,
     ManualCompactResponse,
     RunAccepted,
@@ -62,13 +60,6 @@ from runtime.app.gate.postgres_idempotency import OperationResumeReceiptStore
 from runtime.app.goal import GoalCommandTool
 from runtime.app.goal_budget import GoalMeter
 from runtime.app.graph import ReActGraph
-from runtime.app.handoff.consumer import HandoffConsumer, RuntimeHandoffInitializer
-from runtime.app.handoff.draft import (
-    HandoffDraftError,
-    HandoffDraftGraph,
-    HandoffDraftRunner,
-    HandoffDraftUnavailable,
-)
 from runtime.app.hotnote.postgres import PostgresHotNoteReader
 from runtime.app.interface_library import InterfaceLibrary
 from runtime.app.llm import LangChainChatModel, ScriptedToolModel
@@ -140,7 +131,6 @@ class RuntimeApplication:
     SCOPE_RUN = "runtime:run"
     SCOPE_RESUME = "runtime:resume"
     SCOPE_CANCEL = "runtime:cancel"
-    SCOPE_HANDOFF_DRAFT = "runtime:handoff_draft"
     SCOPE_TEAMMATE = "runtime:teammate"
     SCOPE_PROJECTION_REBUILD = "runtime:projection_rebuild"
     SCOPE_COMPACT = "runtime:compact"
@@ -153,7 +143,6 @@ class RuntimeApplication:
                 self.SCOPE_RUN,
                 self.SCOPE_RESUME,
                 self.SCOPE_CANCEL,
-                self.SCOPE_HANDOFF_DRAFT,
                 self.SCOPE_TEAMMATE,
                 self.SCOPE_PROJECTION_REBUILD,
                 self.SCOPE_COMPACT,
@@ -192,12 +181,6 @@ class RuntimeApplication:
             self.cancel_run,
             methods=["POST"],
             response_model=RunCancelled,
-        )
-        self.app.add_api_route(
-            "/internal/sessions/{session_id}/handoff-draft",
-            self.draft_handoff,
-            methods=["POST"],
-            response_model=HandoffDraft,
         )
         self.app.add_api_route(
             "/internal/sessions/{session_id}/compact",
@@ -264,14 +247,6 @@ class RuntimeApplication:
     @_manual_compaction.setter
     def _manual_compaction(self, value: ManualCompactionService | None) -> None:
         self._execution_runtime.manual_compaction = value
-
-    @property
-    def _handoff_runner(self) -> HandoffDraftRunner | None:
-        return self._execution_runtime.handoff_runner
-
-    @_handoff_runner.setter
-    def _handoff_runner(self, value: HandoffDraftRunner | None) -> None:
-        self._execution_runtime.handoff_runner = value
 
     @property
     def _operations(self) -> OperationStore | None:
@@ -624,13 +599,6 @@ class RuntimeApplication:
                 max_result_chars=self._settings.tool_result_checkpoint_max_chars,
                 max_session_chars=self._settings.tool_result_session_max_chars,
             )
-            handoff_draft_budget = ContextBudget(
-                max_tokens=self._settings.resolved_handoff_draft_max_tokens,
-                tool_output_max_chars=self._settings.tool_output_max_chars,
-                window_tokens=self._settings.context_window_tokens,
-                output_reserve_tokens=self._settings.llm.max_output_tokens,
-                mcp_tool_names=frozenset(),
-            )
             interface_spec = InterfaceLibrary.default()
             rules_config = PresentationRulesConfigLoader().load()
             gate_factory = PresentationGateFactory(interface_spec)
@@ -714,23 +682,9 @@ class RuntimeApplication:
             prompts=execution.context_assembly,
             sessions=PostgresSessionExistenceLookup(archive_pool),
         )
-        handoff_runner = HandoffDraftRunner(
-            graph,
-            HandoffDraftGraph(llm, context_budget=handoff_draft_budget).compile(),
-            skills,
-        )
-        handoff_consumer = HandoffConsumer(
-            RuntimeHandoffInitializer(graph, orchestrator),
-            events,
-            redis_url=self._settings.redis_url,
-            group=self._settings.handoff_consumer_group,
-            claim_idle_ms=self._settings.handoff_claim_idle_ms,
-        )
         self._execution_runtime.install(
             orchestrator=orchestrator,
             teammates=teammates,
-            handoff_runner=handoff_runner,
-            handoff_consumer=handoff_consumer,
             manual_compaction=manual_compaction,
         )
         self._run_registries.enable_durable_inflight()
@@ -738,11 +692,6 @@ class RuntimeApplication:
         await self.recover_waiting_operations()
         settlement_task = asyncio.create_task(meter.recover())
         operation_recovery_task = asyncio.create_task(self._recover_waiting_operations_loop())
-        handoff_task = (
-            asyncio.create_task(handoff_consumer.run_forever())
-            if self._settings.handoff_consumer_enabled
-            else None
-        )
         reconcile_task = asyncio.create_task(self._reconcile_inflight_loop())
         draft_sandbox_reaper_task = asyncio.create_task(
             self.draft_sandbox_reaper_loop(sandbox_service)
@@ -761,10 +710,6 @@ class RuntimeApplication:
             await asyncio.gather(operation_recovery_task, return_exceptions=True)
             reconcile_task.cancel()
             await asyncio.gather(reconcile_task, return_exceptions=True)
-            if handoff_task is not None:
-                handoff_task.cancel()
-                await asyncio.gather(handoff_task, return_exceptions=True)
-            await self._execution_runtime.close_handoff()
             await self._operations_runtime.close()
             await self._run_registries.close()
             await self._infrastructure.close()
@@ -791,19 +736,7 @@ class RuntimeApplication:
         response.headers["X-Request-ID"] = request_id
         return response
 
-    async def refresh_queue_metrics(self) -> None:
-        if self._infrastructure.events is None:
-            return
-        try:
-            length = await self._infrastructure.stream_depth(HandoffEventStream.key())
-        except Exception:
-            logger.warning("failed to read handoff stream depth", exc_info=True)
-            return
-        if length is not None:
-            RuntimeMetrics.service().set_queue_depth("handoff_events", length)
-
     async def metrics(self) -> Response:
-        await self.refresh_queue_metrics()
         metrics = RuntimeMetrics.service()
         return Response(content=metrics.render(), media_type=metrics.content_type)
 
@@ -1128,29 +1061,6 @@ class RuntimeApplication:
                     await orchestrator.discard_resume(payload, accepted.attempt_id)
                     raise
         return RunAccepted(run_id=accepted.run_id)
-
-    async def draft_handoff(
-        self,
-        session_id: str,
-        payload: HandoffDraftRequest,
-        authorization: Annotated[str | None, Header()] = None,
-    ) -> HandoffDraft:
-        claims = self.verify_token(self.SCOPE_HANDOFF_DRAFT, authorization)
-        if str(payload.session_id) != session_id:
-            raise HTTPException(status_code=400, detail="session_id mismatch")
-        if claims.get("tenant_id") != str(payload.tenant_id):
-            raise HTTPException(status_code=403, detail="tenant mismatch")
-        if self._execution_runtime.handoff_runner is None:
-            raise HTTPException(status_code=503, detail="runtime not ready")
-        with LogContext.bound(tenant_id=str(payload.tenant_id), session_id=session_id):
-            try:
-                return await self._execution_runtime.handoff_runner.draft(
-                    UUID(session_id), payload.instruction
-                )
-            except HandoffDraftUnavailable as exc:
-                raise HTTPException(status_code=409, detail=str(exc)) from exc
-            except HandoffDraftError as exc:
-                raise HTTPException(status_code=502, detail=str(exc)) from exc
 
     async def compact_session(
         self,

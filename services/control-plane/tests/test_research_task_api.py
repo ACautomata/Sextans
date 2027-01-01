@@ -48,7 +48,7 @@ class TestResearchTaskApi:
             assert first.status_code == 202, first.content
             request = gateway.return_value.start_run.call_args.args[0]
             assert request.session_kind == "research_task"
-            assert request.stage is None
+            assert "stage" not in request.model_dump(mode="json")
 
             released = DjangoSessionRepository().release_run(
                 member.tenant_id, UUID(session["id"]), datetime.now(UTC), run_id=request.run_id
