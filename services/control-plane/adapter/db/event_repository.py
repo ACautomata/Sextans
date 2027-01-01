@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
@@ -308,11 +308,9 @@ class DjangoEventRepository:
                 cls.halt_goal(goal, "paused")
 
     @classmethod
-    def expire_calls(cls, goal):
-        cutoff = datetime.now(UTC) - timedelta(seconds=settings.RUN_TIMEOUT_SECONDS)
-        GoalCall.objects.filter(
-            goal=goal, tokens=None, admitted_at__lt=cutoff, missing_usage=False
-        ).update(missing_usage=True)
+    def check_missing_usage(cls, goal):
+        # An abandoned admission may still receive a late settlement. Its age
+        # does not tell us whether a provider completed without usage.
         if goal.budget and GoalCall.unresolved(goal):
             cls.pause_unmetered(goal)
 

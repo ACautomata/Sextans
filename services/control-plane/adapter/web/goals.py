@@ -208,7 +208,7 @@ class GoalControl:
             if limit != goal.budget:
                 goal.budget = limit
                 goal.save(update_fields=["budget", "updated_at"])
-                DjangoEventRepository.expire_calls(goal)
+                DjangoEventRepository.check_missing_usage(goal)
                 if goal.used >= limit and goal.status in {"running", "waiting"}:
                     DjangoEventRepository.halt_goal(goal, "paused")
         elif self.action == "resume":

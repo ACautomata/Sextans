@@ -65,7 +65,7 @@ class TestLlmProviderRuntime:
         lines.append("data: [DONE]\n\n")
         return "".join(lines)
 
-    @pytest.mark.parametrize("mode", ["normal", "missing", "outage"])
+    @pytest.mark.parametrize("mode", ["normal", "missing", "outage", "zero"])
     async def test_only_active_goal_calls_are_admitted_and_charged(self, mode):
         offline = mode == "outage"
 
@@ -84,6 +84,11 @@ class TestLlmProviderRuntime:
                 'data: {"choices":[],"usage":{"prompt_tokens":40,"completion_tokens":9}}\n\n'
                 "data: [DONE]",
             )
+            if mode == "zero":
+                body = body.replace(
+                    '"prompt_tokens":40,"completion_tokens":9',
+                    '"prompt_tokens":0,"completion_tokens":0',
+                )
             if mode == "missing":
                 body = self.sse_body(["结果"])
             return httpx.Response(200, text=body, headers={"Content-Type": "text/event-stream"})
@@ -141,7 +146,7 @@ class TestLlmProviderRuntime:
             {"id": goal_id},
             admission,
             "provider",
-            {**admission, "tokens": None if mode == "missing" else 49},
+            {**admission, "tokens": {"zero": 0, "missing": None}.get(mode, 49)},
             "provider",
         ]
 

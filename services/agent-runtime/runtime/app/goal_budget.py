@@ -100,8 +100,9 @@ class GoalAccount:
         if self.meter.pool:
             async with self.meter.pool.connection() as conn:
                 pending = await conn.execute(
-                    "SELECT 1 FROM runtime_checkpoint.goal_settlement WHERE goal_id=%s LIMIT 1",
-                    (goal_id,),
+                    "SELECT 1 FROM runtime_checkpoint.goal_settlement "
+                    "WHERE goal_id=%s AND run_id=%s LIMIT 1",
+                    (goal_id, self.run),
                 )
                 if await pending.fetchone():
                     raise RuntimeError("调用用量尚未结算，请稍后再试")
@@ -155,10 +156,14 @@ class GoalAccount:
             return
         call_id = str(uuid4())
         await account.admit(call_id)
+        completed = False
         try:
             yield charge
+            completed = True
         finally:
-            await asyncio.shield(account.settle(call_id, charge.tokens))
+            # Only a completed response can establish that the provider omitted usage.
+            if completed or charge.tokens is not None:
+                await asyncio.shield(account.settle(call_id, charge.tokens))
 
 
 @dataclass
@@ -169,7 +174,7 @@ class GoalUsage:
         if usage is not None:
             counts = (usage.prompt_tokens, usage.completion_tokens)
             if all(type(n) is int and n >= 0 for n in counts):
-                self.tokens = sum(counts) or None
+                self.tokens = sum(counts)
 
 
 current_account: ContextVar[GoalAccount | None] = ContextVar("goal_account", default=None)

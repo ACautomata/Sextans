@@ -91,7 +91,7 @@ class GoalBudgetView(APIView):
                 else:
                     DjangoEventRepository.goal_changed(goal)
             return Response({"used": goal.used})
-        DjangoEventRepository.expire_calls(goal)
+        DjangoEventRepository.check_missing_usage(goal)
         if task.status != "active" or goal.status not in {"running", "waiting"}:
             return Response(status=409)
         if claims["actor_kind"] == "main_assistant" and actor == "main":
