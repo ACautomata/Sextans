@@ -31,6 +31,7 @@ from sextans.llm.provider import (
 )
 from sextans.llm.provider.provider import ProviderObservationError
 
+from runtime.app.goal_budget import GoalAccount
 from runtime.app.metrics import RuntimeMetrics
 from runtime.app.presentation.model import (
     PRESENTATION_CLASSIFIER_MARKER,
@@ -321,16 +322,18 @@ class LangChainChatModel(BaseChatModel):
     ) -> ChatResult:
         tools = self._tool_specs(kwargs.get("tools"))
         choice = self._tool_choice_for(kwargs.get("tool_choice"), tools)
-        try:
-            response, observations = await self._chat_model.complete_observed(
-                self._to_provider_messages(messages),
-                tools=tools,
-                tool_choice=choice,
-            )
-            self._observed_interactions.extend(observations)
-        except ProviderObservationError as exc:
-            self._observed_interactions.extend(exc.interactions)
-            raise exc.cause from exc
+        async with GoalAccount.invocation() as charge:
+            try:
+                response, observations = await self._chat_model.complete_observed(
+                    self._to_provider_messages(messages),
+                    tools=tools,
+                    tool_choice=choice,
+                )
+                charge.record(response.usage)
+                self._observed_interactions.extend(observations)
+            except ProviderObservationError as exc:
+                self._observed_interactions.extend(exc.interactions)
+                raise exc.cause from exc
         usage = response.usage
         RuntimeMetrics.record_llm_tokens(
             model=self.model_name,
@@ -364,20 +367,22 @@ class LangChainChatModel(BaseChatModel):
         usage = None
         tools = self._tool_specs(kwargs.get("tools"))
         choice = self._tool_choice_for(kwargs.get("tool_choice"), tools)
-        async for event in self._chat_model.stream_observed(
-            self._to_provider_messages(messages),
-            tools=tools,
-            tool_choice=choice,
-        ):
-            if not isinstance(event, ChatChunk):
-                self._record_observation(event)
-                continue
-            chunk = event
-            if chunk.usage is not None:
-                usage = chunk.usage
-            message_chunk = self._message_chunk(chunk)
-            if message_chunk is not None:
-                yield ChatGenerationChunk(message=message_chunk)
+        async with GoalAccount.invocation() as charge:
+            async for event in self._chat_model.stream_observed(
+                self._to_provider_messages(messages),
+                tools=tools,
+                tool_choice=choice,
+            ):
+                if not isinstance(event, ChatChunk):
+                    self._record_observation(event)
+                    continue
+                chunk = event
+                if chunk.usage is not None:
+                    usage = chunk.usage
+                    charge.record(usage)
+                message_chunk = self._message_chunk(chunk)
+                if message_chunk is not None:
+                    yield ChatGenerationChunk(message=message_chunk)
         if usage is not None:
             RuntimeMetrics.record_llm_tokens(
                 model=self.model_name,

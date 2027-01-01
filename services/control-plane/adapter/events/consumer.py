@@ -172,7 +172,9 @@ class SessionEventProjector:
     def error(self, event: SSEEvent) -> None:
         data = ErrorEventData.model_validate(event.data)
         tenant_id = UUID(data.tenant_id)
-        self._status.execute(tenant_id, UUID(event.session_id), "idle", data.run_id)
+        self._status.execute(
+            tenant_id, UUID(event.session_id), "idle", data.run_id, failure=data.code.value
+        )
         # A superseded run's failure remains an audit fact even when its idle is stale.
         self._audit.record(
             event_id=event.id,

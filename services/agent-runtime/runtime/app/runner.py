@@ -32,11 +32,13 @@ from sextans.contracts import (
     ToolCallCompletedData,
     ToolCallStatus,
 )
+from sextans.contracts.goals import GoalSnapshot
 
 from runtime.app.archive.capture import ArchiveCapture
 from runtime.app.archive.model import ArchiveUnavailable
 from runtime.app.archive.repository import ArchiveRecorder
 from runtime.app.context import ToolResultRetention
+from runtime.app.conversation import ToolCallPairing
 from runtime.app.declarations import AsyncDeclarationConverter
 from runtime.app.events import EventActorEnvelope, EventWriter
 from runtime.app.gate.idempotency import (
@@ -46,6 +48,7 @@ from runtime.app.gate.idempotency import (
     ResumeReservation,
 )
 from runtime.app.gate.model import InterruptNotPending
+from runtime.app.goal_budget import GoalMeter, GoalStopped, current_account
 from runtime.app.graph import AgentState
 from runtime.app.handoff.consumer import HandoffInitializationError
 from runtime.app.operations import (
@@ -82,7 +85,9 @@ class RunOrchestrator:
         archive: ArchiveRecorder | None = None,
         declarations: Any | None = None,
         tool_result_retention: ToolResultRetention | None = None,
+        goal_meter: GoalMeter | None = None,
     ) -> None:
+        self._goal_meter = goal_meter
         self._graph = graph
         self._events = events
         self._idempotency = idempotency or InMemoryIdempotencyStore()
@@ -260,6 +265,16 @@ class RunOrchestrator:
             "team_task_id": actor_values.get("team_task_id"),
         }
         if waits:
+            messages = snapshot.values.get("messages", [])
+            if (
+                snapshot.values.get("goal") and messages
+                and isinstance(messages[-1], AIMessage) and not messages[-1].tool_calls
+            ):
+                await self._archive.ensure_messages(dict(snapshot.values))
+                await self._emit_message_completed(
+                    session_id, tenant_id, run_id, self._text_of(messages[-1].content),
+                    MessageStatus.COMPLETED, snapshot_actor,
+                )
             await self._events.emit(
                 session_id,
                 SSEEventType.OPERATION_WAITING,
@@ -477,6 +492,8 @@ class RunOrchestrator:
             actor_values = graph_input
         else:
             actor_values = (await self._graph.aget_state(config)).values
+            if isinstance(graph_input, Command) and isinstance(graph_input.update, dict):
+                actor_values = {**actor_values, **graph_input.update}
         if ActorKind.is_teammate(actor_values.get("actor_kind")):
             actor = {
                 "actor_kind": "teammate",
@@ -484,13 +501,37 @@ class RunOrchestrator:
                 "team_task_id": actor_values.get("team_task_id"),
             }
         await self._emit_status(session_id, tenant_id, run_id, RunState.RUNNING, actor)
+        account = self._goal_meter.bind(actor_values, run_id) if self._goal_meter else None
+        token = current_account.set(account)
         try:
-            await asyncio.wait_for(
-                self._stream(graph_input, config, session_id, run_id, reply, actor),
-                timeout=self._run_timeout_seconds,
-            )
+            async with asyncio.timeout(self._run_timeout_seconds):
+                try:
+                    await self._stream(graph_input, config, session_id, run_id, reply, actor)
+                except GoalStopped:
+                    if (
+                        not account or not account.answer_only or actor
+                        or isinstance(graph_input, Command)
+                    ):
+                        raise
+                    saved = await self._graph.aget_state(config)
+                    if saved.interrupts or saved.values.get("pending_waits"):
+                        raise
+                    # Keep the checkpointed user input exactly once. Close interrupted calls
+                    # without executing them and allow a single text-only response.
+                    account.finished = True
+                    answer = {
+                        "goal": None,
+                        "messages": ToolCallPairing.interrupted_results(
+                            saved.values["messages"], []
+                        ),
+                        "pending_review": None,
+                    }
+                    await self._stream(answer, config, session_id, run_id, reply, actor)
             await self._finish(session_id, tenant_id, run_id, reply.text, config, graph_input)
             return True
+        except GoalStopped:
+            await self._emit_cancelled(session_id, tenant_id, run_id, reply, actor)
+            return False
         except asyncio.CancelledError:
             await self._emit_cancelled(session_id, tenant_id, run_id, reply, actor)
             raise
@@ -528,6 +569,9 @@ class RunOrchestrator:
                 actor=actor,
             )
             return False
+
+        finally:
+            current_account.reset(token)
 
     async def checkpoint_for(self, session_id: UUID, execution_id: str | None = None) -> Any:
         return await self._graph.aget_state(self._config(session_id, execution_id))
@@ -673,6 +717,7 @@ class RunOrchestrator:
                 session_used_chars=used,
                 status="error" if item.status != "completed" else "success",
             )
+            message.id = str(uuid5(session_id, item.operation_id))
             used += len(message.content)
             messages.append(message)
         wakeup_run_id = f"wakeup-{Uuid7.new()}"
@@ -708,6 +753,20 @@ class RunOrchestrator:
         """Release a superseded wake lease without changing the saved checkpoint."""
         await self._emit_status(session_id, tenant_id, run_id, RunState.IDLE, actor)
         await self._emit_run_completed(session_id, run_id, RunStatus.COMPLETED, actor)
+
+    async def _record_inputs(self, request, state):
+        inputs = [*request.preceding_messages]
+        if request.message:
+            inputs.append(request.message)
+        delivered = list(state.get("delivered_input_ids", []))
+        messages = []
+        for item in inputs:
+            await self._archive.append(state, "user.input", item.model_dump(mode="json"))
+            delivered.append(str(item.id))
+            messages.append(HumanMessage(
+                id=str(item.id), content="".join(block.text for block in item.content)
+            ))
+        return delivered, messages
 
     async def wake(self, request: RuntimeRunRequest, run_id: str) -> None:
         """Apply only completions for waits in the saved checkpoint, then resume once."""
@@ -810,6 +869,7 @@ class RunOrchestrator:
                 session_used_chars=used,
                 status="error" if wakeup.status != "completed" else "success",
             )
+            message.id = str(uuid5(request.session_id, wakeup.operation_id))
             used += len(message.content)
             messages.append(message)
             if wakeup.tool_name == "solve_model":
@@ -835,12 +895,17 @@ class RunOrchestrator:
                     ),
                 )
         if messages:
+            delivered, inputs = await self._record_inputs(
+                request, {**snapshot.values, "run_id": run_id, "request_id": request.request_id}
+            )
             await self._graph.aupdate_state(
                 config,
                 {
-                    "messages": messages,
+                    "messages": [*messages, *inputs],
+                    "delivered_input_ids": delivered,
                     "pending_waits": [],
                     "run_id": run_id,
+                    "goal": request.goal,
                     "request_id": request.request_id,
                     "tenant_id": str(request.tenant_id),
                     "user_id": str(request.user_id),
@@ -865,9 +930,9 @@ class RunOrchestrator:
         session_id = request.session_id
         config = self._config(session_id, request.execution_id)
         active_skills = await self._run_active_skills(request, config)
-        previous = await self._checkpoint_values(config)
+        snapshot = await self._graph.aget_state(config)
+        previous = snapshot.values or {}
         if ActorKind.is_teammate(request.actor_kind) and previous:
-            snapshot = await self._graph.aget_state(config)
             delivered_inputs = previous.get("delivered_input_ids", [])
             duplicate_input = (
                 request.message is not None and str(request.message.id) in delivered_inputs
@@ -876,15 +941,10 @@ class RunOrchestrator:
                 not snapshot.next and not snapshot.interrupts and request.message is None
             ):
                 return
-        user_text = (
-            "".join(block.text for block in request.message.content) if request.message else ""
-        )
         state: AgentState = {
-            "delivered_input_ids": [
-                *previous.get("delivered_input_ids", []),
-                *([str(request.message.id)] if request.message is not None else []),
-            ],
-            "messages": ([HumanMessage(content=user_text)] if request.message else []),
+            "goal": request.goal,
+            "delivered_input_ids": previous.get("delivered_input_ids", []),
+            "messages": [],
             "session_id": str(session_id),
             "stage": request.stage,
             "session_kind": request.session_kind,
@@ -919,7 +979,28 @@ class RunOrchestrator:
             ),
         }
         state["run_id"] = run_id
-        await self._archive.append(state, "user.input", request.message.model_dump(mode="json"))
+        state["delivered_input_ids"], state["messages"] = await self._record_inputs(request, state)
+        prior_goal = previous.get("goal")
+        # Ordinary cancelled conversations deliberately omit unanswered tool arguments.
+        # A continued goal needs an explicit unknown outcome, never a fabricated success.
+        if prior_goal and not snapshot.interrupts:
+            state["messages"] = ToolCallPairing.interrupted_results(
+                previous.get("messages", []), previous.get("pending_waits", [])
+            ) + state["messages"]
+        retired = prior_goal and (not request.goal or prior_goal["id"] != request.goal["id"])
+        if previous.get("pending_waits") and (retired or (request.message and request.goal)):
+            if retired:
+                state["pending_waits"] = []
+            # Close tool-call pairs before the question. LangGraph replaces each
+            # pending acknowledgement in place when its actual result arrives.
+            state["messages"] = [
+                ToolMessage(
+                    id=str(uuid5(session_id, wait["operation_id"])),
+                    tool_call_id=wait["tool_call_id"], name=wait["tool_name"],
+                    content='{"cancelled":true}' if retired else '{"pending":true}',
+                )
+                for wait in previous["pending_waits"]
+            ] + state["messages"]
         await self._execute_turn(state, config, session_id, request.tenant_id, run_id)
 
     async def run_handoff_init(
@@ -1118,13 +1199,19 @@ class RunOrchestrator:
             str(request.session_id), request.idempotency_key, request.actor_id, attempt_id
         )
 
-    async def execute_resume(self, request: RuntimeResumeRequest, run_id: str) -> None:
+    async def execute_resume(
+        self, request: RuntimeResumeRequest, run_id: str, *, goal: GoalSnapshot | None = None,
+        refresh_goal: bool = False,
+    ) -> None:
         session_id = request.session_id
         config = self._resume_config(request)
         completed = await self._execute_turn(
             Command(
                 resume=request.response.model_dump(mode="json"),
-                update={"request_id": request.request_id},
+                update={
+                    "request_id": request.request_id, "run_id": run_id,
+                    **({"goal": goal} if refresh_goal or goal is not None else {}),
+                },
             ),
             config,
             session_id,

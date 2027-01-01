@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from django.contrib.postgres.fields import ArrayField
 from django.db import models
+from django.utils import timezone
 from sextans.common import Uuid7
 from sextans.contracts import SCHEMA_VERSION
 
@@ -94,6 +95,43 @@ class Message(models.Model):
     event_id = models.TextField(null=True, blank=True)
     status = models.TextField(default="completed")
     created_at = models.DateTimeField()
+
+    @classmethod
+    def append(
+        cls, *, tenant_id, session_id, role, content, now, event_id,
+        status="completed", stream_id=None, skill_activations=None,
+    ):
+        """Serialize sequence allocation under the caller's session transaction."""
+        session_row = (
+            Session.objects.using("session")
+            .select_for_update()
+            .get(tenant_id=tenant_id, id=session_id)
+        )
+        current_max = (
+            cls.objects.using("session")
+            .filter(session_id=session_id)
+            .aggregate(max_seq=models.Max("seq"))["max_seq"]
+            or 0
+        )
+        row = cls.objects.using("session").create(
+            tenant_id=tenant_id,
+            session=session_row,
+            seq=current_max + 1,
+            role=role,
+            content=content,
+            created_at=now,
+            event_id=event_id,
+            status=status,
+            skill_activations=skill_activations or [],
+        )
+        session_row.last_message_at = now
+        session_row.updated_at = now
+        update_fields = ["last_message_at", "updated_at"]
+        if stream_id is not None:
+            session_row.last_event_id = stream_id
+            update_fields.append("last_event_id")
+        session_row.save(using="session", update_fields=update_fields)
+        return row
 
     class Meta:
         app_label = "session_db"
@@ -430,6 +468,7 @@ class TaskEventOutbox(models.Model):
 
 
 class Teammate(models.Model):
+    goal_id = models.UUIDField(null=True)
     id = models.UUIDField(primary_key=True, default=Uuid7.new, editable=False)
     tenant_id = models.UUIDField()
     user_id = models.UUIDField()
@@ -664,4 +703,88 @@ class ReviewConfirmation(models.Model):
             models.CheckConstraint(
                 condition=models.Q(version__gte=1), name="review_confirmation_version_positive"
             ),
+        ]
+
+
+GOAL_TERMINAL = ("completed", "cancelled")
+
+
+class Goal(models.Model):
+    budget = models.PositiveBigIntegerField(null=True)
+    used = models.PositiveBigIntegerField(default=0)
+    safety = models.JSONField(default=dict)
+
+    @property
+    def usage_unresolved(self):
+        return bool(self.budget and self.status not in GOAL_TERMINAL and GoalCall.unresolved(self))
+
+    @property
+    def notice(self):
+        return self.safety.get("notice", "")
+
+    previous_objectives = models.JSONField(default=list)
+    generation = models.PositiveIntegerField(default=0)
+    id = models.UUIDField(primary_key=True, default=Uuid7.new, editable=False)
+    session = models.ForeignKey(Session, on_delete=models.CASCADE)
+    tenant_id = models.UUIDField()
+    request_id = models.UUIDField()
+    progress = models.JSONField(default=list)
+    report = models.JSONField(default=dict)
+    objective = models.TextField()
+    status = models.TextField(default="running")
+    revision = models.PositiveIntegerField(default=1)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        app_label = "session_db"
+        db_table = "goal"
+        constraints = [
+            models.UniqueConstraint(
+                fields=["session"], condition=~models.Q(status__in=GOAL_TERMINAL),
+                name="goal_one_unfinished",
+            ),
+            models.UniqueConstraint(fields=["session", "request_id"], name="goal_request_unique"),
+        ]
+
+    @classmethod
+    def current_data(cls, tenant_id, session_id):
+        goal = cls.objects.filter(tenant_id=tenant_id, session_id=session_id).exclude(
+            status__in=GOAL_TERMINAL
+        ).first()
+        if goal is None:
+            return None
+        return {
+            "generation": goal.generation, "notice": goal.notice,
+            "report": goal.report, "progress": goal.progress[-1:],
+            "id": str(goal.id), "objective": goal.objective,
+            "original": goal.previous_objectives[0] if goal.previous_objectives else goal.objective,
+            "revision": goal.revision, "status": goal.status,
+            "budget": goal.budget, "used": goal.used,
+        }
+
+
+class GoalCall(models.Model):
+    UNMETERED = (
+        "调用用量尚未核实，追加额度无法恢复。若服务商始终未返回用量，"
+        "请取消目标后重新设置。已有成果会保留。"
+    )
+    admitted_at = models.DateTimeField(default=timezone.now)
+    missing_usage = models.BooleanField(default=False)
+
+    @classmethod
+    def unresolved(cls, goal):
+        return cls.objects.filter(goal=goal, tokens=None, missing_usage=True).exists()
+
+    call_id = models.UUIDField()
+    goal = models.ForeignKey(Goal, on_delete=models.CASCADE)
+    run_id = models.TextField()
+    actor_id = models.TextField()
+    tokens = models.PositiveBigIntegerField(null=True)
+
+    class Meta:
+        app_label = "session_db"
+        db_table = "goal_call"
+        constraints = [
+            models.UniqueConstraint(fields=["goal", "call_id"], name="goal_call_unique")
         ]

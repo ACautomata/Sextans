@@ -428,3 +428,8 @@ LOGGING = {
 }
 
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
+
+GOAL_WARN_AFTER = max(1, int(os.getenv("GOAL_WARN_AFTER", "3")))
+GOAL_PAUSE_AFTER_WARNING = max(1, int(os.getenv("GOAL_PAUSE_AFTER_WARNING", "2")))
+GOAL_RETRY_SECONDS = max(1, int(os.getenv("GOAL_RETRY_SECONDS", "5")))
+GOAL_RETRY_LIMIT = max(0, int(os.getenv("GOAL_RETRY_LIMIT", "2")))

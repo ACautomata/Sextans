@@ -7,6 +7,7 @@ export type ApiErrorResponse = ApiSchemas["ErrorResponse"];
 export type HotNote = ApiSchemas["HotNoteEnvelope"];
 export type HotNoteRevision = ApiSchemas["HotNoteRevision"];
 export type MemoryIndexRevision = ApiSchemas["MemoryIndexRevision"];
+export type Goal = ApiSchemas["Goal"];
 export type User = ApiSchemas["User"];
 export type Teammate = ApiSchemas["Teammate"];
 export type TeamBoard = ApiSchemas["TeamBoardEnvelope"];
@@ -183,6 +184,7 @@ export type SSEEventType =
   | "operation.started"
   | "operation.waiting"
   | "operation.completed"
+  | "goal.changed"
   | "team.board.updated"
   | "interface.generated";
 
@@ -442,6 +444,48 @@ export class ApiClient {
     return data.session;
   }
 
+  async listGoals(sessionId: string): Promise<Goal[]> {
+    const data = await this.request<ApiSchemas["GoalsEnvelope"]>(`/api/sessions/${sessionId}/goals`);
+    return data.goals;
+  }
+
+  async createGoal(sessionId: string, objective: string, requestId: string, budget?: number): Promise<Goal> {
+    const data = await this.request<ApiSchemas["GoalEnvelope"]>(`/api/sessions/${sessionId}/goals`, {
+      method: "POST", body: JSON.stringify({ objective, request_id: requestId, budget }),
+    });
+    return data.goal;
+  }
+
+  async raiseGoalBudget(sessionId: string, goalId: string, budget: number): Promise<Goal> {
+    const data = await this.request<ApiSchemas["GoalEnvelope"]>(
+      `/api/sessions/${sessionId}/goals/${goalId}/budget`,
+      { method: "POST", body: JSON.stringify({ budget }) },
+    );
+    return data.goal;
+  }
+
+  async pauseGoal(sessionId: string, goalId: string): Promise<Goal> {
+    const data = await this.request<ApiSchemas["GoalEnvelope"]>(
+      `/api/sessions/${sessionId}/goals/${goalId}/pause`, { method: "POST" },
+    );
+    return data.goal;
+  }
+
+  async resumeGoal(sessionId: string, goalId: string, supplement?: string): Promise<Goal> {
+    const data = await this.request<ApiSchemas["GoalEnvelope"]>(
+      `/api/sessions/${sessionId}/goals/${goalId}/resume`,
+      { method: "POST", body: JSON.stringify({ supplement }) },
+    );
+    return data.goal;
+  }
+
+  async cancelGoal(sessionId: string, goalId: string): Promise<Goal> {
+    const data = await this.request<ApiSchemas["GoalEnvelope"]>(
+      `/api/sessions/${sessionId}/goals/${goalId}/cancel`, { method: "POST" },
+    );
+    return data.goal;
+  }
+
   async getSession(sessionId: string): Promise<Session> {
     const data = await this.request<{ session: Session }>(`/api/sessions/${sessionId}`);
     return data.session;
@@ -580,7 +624,7 @@ export class ApiClient {
     return { blob: await response.blob(), filename };
   }
 
-  async sendMessage(sessionId: string, content: string, idempotencyKey = `message-${crypto.randomUUID()}`): Promise<{ message: Message; run_id: string }> {
+  async sendMessage(sessionId: string, content: string, idempotencyKey = `message-${crypto.randomUUID()}`): Promise<{ message: Message; goal_reply?: Message; run_id: string }> {
     return this.request(`/api/sessions/${sessionId}/messages`, {
       method: "POST", headers: { "Idempotency-Key": idempotencyKey },
       body: JSON.stringify({ content }),

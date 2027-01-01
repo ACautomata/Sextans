@@ -71,6 +71,7 @@ class TestResearchTaskApi:
         messages = client.get(f"/api/sessions/{session['id']}/messages")
         assert messages.status_code == 200
         assert [message["seq"] for message in messages.json()["messages"]] == [1, 2]
+        assert client.get(f"/api/sessions/{session['id']}/goals").json()["goals"] == []
 
     @pytest.mark.django_db(databases=["default", "session"])
     def test_legacy_stage_sessions_are_browsable_but_all_writes_and_new_handoffs_are_rejected(
@@ -103,6 +104,12 @@ class TestResearchTaskApi:
         assert detail.json()["session"]["history_completeness"] == "not_declared"
 
         for method, path, payload in (
+            (
+                "post",
+                f"/api/sessions/{session.id}/goals",
+                {"objective": "检索", "request_id": str(uuid4())},
+            ),
+            ("post", f"/api/sessions/{session.id}/goals/{uuid4()}/cancel", None),
             ("post", f"/api/sessions/{session.id}/messages", {"content": "继续对话"}),
             ("post", f"/api/sessions/{session.id}/handoff/drafts", {"instruction": "新交接"}),
             ("post", f"/api/sessions/{session.id}/archive", None),

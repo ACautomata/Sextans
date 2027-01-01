@@ -91,6 +91,7 @@ from sextans.contracts.generative_ui import (
     PresentationDecision,
     PresentationRecord,
 )
+from sextans.contracts.goals import GoalSnapshot
 from sextans.contracts.handoff import (
     MAX_HANDOFF_DEPTH,
     STAGE_ORDER,
@@ -249,6 +250,7 @@ class SSEEventType(StrEnum):
     OPERATION_STARTED = "operation.started"
     OPERATION_WAITING = "operation.waiting"
     OPERATION_COMPLETED = "operation.completed"
+    GOAL_CHANGED = "goal.changed"
     TEAM_BOARD_UPDATED = "team.board.updated"
     INTERFACE_GENERATED = "interface.generated"
 
@@ -319,12 +321,14 @@ class RuntimeMessage(BaseModel):
 
 
 class RuntimeRunRequest(BaseModel):
+    goal: GoalSnapshot | None = None
     session_id: UUID
     tenant_id: UUID
     user_id: UUID
     stage: Literal["molecule", "formulation", "material"] | None = None
     session_kind: Literal["research_task", "legacy_stage"] = "legacy_stage"
     message: RuntimeMessage | None = None
+    preceding_messages: list[RuntimeMessage] = Field(default_factory=list)
     wakeups: list[OperationWakeup] = Field(default_factory=list)
     resume: RuntimeResumeRequest | None = None
     request_id: str

@@ -992,7 +992,8 @@ class TestContextBudget:
             assert "call-b" not in sent_text
             assert "乙结果" not in sent_text
 
-    async def test_cancelled_run_orphan_tool_call_is_not_sent_on_next_message(self) -> None:
+    @pytest.mark.parametrize("mode", ["ordinary", "goal_cancel", "goal_timeout"])
+    async def test_interrupted_call_history_on_next_message(self, mode) -> None:
         writer = FakeEventWriter()
         seen: list[list[BaseMessage]] = []
         turns = 0
@@ -1029,15 +1030,24 @@ class TestContextBudget:
             events=writer,
             context_budget=ContextBudget(max_tokens=20000, tool_output_max_chars=400),
         ).compile()
-        orchestrator = RunOrchestrator(graph, writer)
-        session_id = uuid4()
-        task = asyncio.create_task(
-            orchestrator.run(self.make_request("开始查询", session_id=session_id), "run-cancel")
+        orchestrator = RunOrchestrator(
+            graph, writer, run_timeout_seconds=1 if mode == "goal_timeout" else 300
         )
+        session_id = uuid4()
+        request = self.make_request("开始查询", session_id=session_id)
+        if mode != "ordinary":
+            request.session_kind = "research_task"
+            request.goal = {
+                "id": str(uuid4()), "status": "running", "objective": "检索", "revision": 1
+            }
+        task = asyncio.create_task(orchestrator.run(request, "run-cancel"))
         await asyncio.wait_for(tool_started.wait(), timeout=2)
-        task.cancel()
-        with pytest.raises(asyncio.CancelledError):
+        if mode == "goal_timeout":
             await task
+        else:
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
 
         config = {"configurable": {"thread_id": str(session_id)}}
         snapshot = await graph.aget_state(config)
@@ -1051,9 +1061,14 @@ class TestContextBudget:
 
         sent = seen[-1]
         self.assert_tool_call_pairing(sent)
-        assert not any(isinstance(message, AIMessage) and message.tool_calls for message in sent)
-        assert not any(isinstance(message, ToolMessage) for message in sent)
-        assert "取消前的调用" not in str(sent)
+        if mode == "ordinary":
+            assert not any(isinstance(m, AIMessage) and m.tool_calls for m in sent)
+            assert not any(isinstance(message, ToolMessage) for message in sent)
+            assert "取消前的调用" not in str(sent)
+        else:
+            results = [m for m in sent if isinstance(m, ToolMessage)]
+            assert len(results) == 1 and results[0].status == "error"
+            assert "unknown" in results[0].content
         assert any(
             isinstance(message, HumanMessage) and message.content == "取消后继续"
             for message in sent

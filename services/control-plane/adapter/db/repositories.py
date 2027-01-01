@@ -16,19 +16,21 @@ from application.session.model import (
 )
 from django.contrib.auth.hashers import check_password, make_password
 from django.db import IntegrityError, connections, transaction
-from django.db.models import Max, Q
+from django.db.models import Q
 from django.db.models.functions import Greatest, Lower
 from sextans.contracts import InterruptResponse
 
+from adapter.db.event_repository import DjangoEventRepository
+from adapter.db.goal_safety import GoalSafety
 from adapter.db.identity.models import Tenant as TenantRow
 from adapter.db.identity.models import User as UserRow
 from adapter.db.identity.models import UserIdentity as UserIdentityRow
 from adapter.db.session.models import AuditLog as AuditLogRow
+from adapter.db.session.models import Goal, TaskEvent
 from adapter.db.session.models import HandoffDocument as HandoffDocumentRow
 from adapter.db.session.models import InterruptResume as InterruptResumeRow
 from adapter.db.session.models import Message as MessageRow
 from adapter.db.session.models import Session as SessionRow
-from adapter.db.session.models import TaskEvent
 from adapter.db.session.models import ToolCall as ToolCallRow
 
 
@@ -388,6 +390,7 @@ class DjangoSessionRepository:
         expected_claimed_at: datetime | None = None,
         expected_updated_at: datetime | None = None,
         activate: bool = False,
+        failure: str | None = None,
         **updates: object,
     ) -> Session | None:
         """Compare the observed owner and state in the write, returning only that write."""
@@ -406,9 +409,28 @@ class DjangoSessionRepository:
         # Keep the UPDATE row lock through the read so a later claim cannot
         # appear as the result of this write. A conflict never reads back.
         with transaction.atomic(using="session"):
+            # A question can borrow the main lease while a goal waits for tools.
+            # Its idle reply must return the lease without clearing that wait.
+            if (
+                updates.get("run_state") == "idle"
+                and owned.select_for_update().exclude(waiting_for=[]).exists()
+                and Goal.objects.filter(
+                    session_id=session_id, status__in=["waiting", "paused"]
+                ).exists()
+            ):
+                updates["run_state"] = "waiting"
+                updates.pop("waiting_for", None)
             if not owned.update(**updates):
                 return None
-            return self._session_from_row(sessions.get())
+            if updates.get("run_state") == "interrupted":
+                DjangoEventRepository.wait_goal(session_id)
+            session = self._session_from_row(sessions.get())
+            if updates.get("run_state") == "idle" and updates.get("last_run_id"):
+                run_id = updates["last_run_id"]
+                events = DjangoEventRepository()
+                GoalSafety(session, run_id, events).finish(failure=failure)
+                events.continue_goal(session, run_id)
+            return session
 
     def set_active_run(
         self,
@@ -463,6 +485,7 @@ class DjangoSessionRepository:
         expected_claimed_at: datetime | None = None,
         expected_updated_at: datetime | None = None,
         activate: bool = False,
+        failure: str | None = None,
     ) -> Session | None:
         updates: dict = {
             "run_state": run_state,
@@ -485,6 +508,7 @@ class DjangoSessionRepository:
             expected_claimed_at=expected_claimed_at,
             expected_updated_at=expected_updated_at,
             activate=activate,
+            failure=failure,
             **updates,
         )
 
@@ -588,35 +612,11 @@ class DjangoSessionRepository:
                 return existing
         try:
             with transaction.atomic(using="session"):
-                session_row = (
-                    SessionRow.objects.using("session")
-                    .select_for_update()
-                    .get(tenant_id=tenant_id, id=session_id)
+                row = MessageRow.append(
+                    tenant_id=tenant_id, session_id=session_id, role=role, content=content,
+                    now=now, event_id=event_id, status=status, stream_id=stream_id,
+                    skill_activations=skill_activations,
                 )
-                current_max = (
-                    MessageRow.objects.using("session")
-                    .filter(session_id=session_id)
-                    .aggregate(max_seq=Max("seq"))["max_seq"]
-                    or 0
-                )
-                row = MessageRow.objects.using("session").create(
-                    tenant_id=tenant_id,
-                    session=session_row,
-                    seq=current_max + 1,
-                    role=role,
-                    content=content,
-                    created_at=now,
-                    event_id=event_id,
-                    status=status,
-                    skill_activations=skill_activations or [],
-                )
-                session_row.last_message_at = now
-                session_row.updated_at = now
-                update_fields = ["last_message_at", "updated_at"]
-                if stream_id is not None:
-                    session_row.last_event_id = stream_id
-                    update_fields.append("last_event_id")
-                session_row.save(using="session", update_fields=update_fields)
         except IntegrityError:
             if event_id is None:
                 raise

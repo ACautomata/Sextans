@@ -54,6 +54,22 @@ export interface paths {
   "/api/sessions/{session_id}/events": {
     get: operations["api_sessions_events_retrieve"];
   };
+  "/api/sessions/{session_id}/goals": {
+    get: operations["api_sessions_goals_retrieve"];
+    post: operations["api_sessions_goals_create"];
+  };
+  "/api/sessions/{session_id}/goals/{goal_id}/budget": {
+    post: operations["api_sessions_goals_budget_create"];
+  };
+  "/api/sessions/{session_id}/goals/{goal_id}/cancel": {
+    post: operations["api_sessions_goals_cancel_create"];
+  };
+  "/api/sessions/{session_id}/goals/{goal_id}/pause": {
+    post: operations["api_sessions_goals_pause_create"];
+  };
+  "/api/sessions/{session_id}/goals/{goal_id}/resume": {
+    post: operations["api_sessions_goals_resume_create"];
+  };
   "/api/sessions/{session_id}/handoff-context": {
     get: operations["api_sessions_handoff_context_retrieve"];
   };
@@ -228,6 +244,11 @@ export interface components {
       text: string;
       type: string;
     };
+    "CreateGoal": {
+      budget?: number;
+      objective: string;
+      request_id: string;
+    };
     "CreateSessionRequest": {
       stage?: components["schemas"]["ToStageEnum"];
       title?: string | null;
@@ -239,6 +260,40 @@ export interface components {
       request_id?: string | null;
     };
     "FormatEnum": "docx" | "pdf";
+    "Goal": {
+      budget?: number | null;
+      created_at: string;
+      id: string;
+      notice?: string;
+      objective: string;
+      previous_objectives?: string[];
+      progress?: string[];
+      report?: components["schemas"]["GoalReport"];
+      revision: number;
+      status: string;
+      updated_at: string;
+      usage_unresolved?: boolean;
+      used?: number;
+      waiting_for: string[];
+    };
+    "GoalControl": {
+      budget?: number;
+      supplement?: string;
+    };
+    "GoalEnvelope": {
+      goal: components["schemas"]["Goal"];
+    };
+    "GoalReport": {
+      attempts?: string;
+      missing?: string;
+      partial_results?: string;
+      requirements?: components["schemas"]["Requirement"][];
+      summary?: string;
+      supplement?: string;
+    };
+    "GoalsEnvelope": {
+      goals: components["schemas"]["Goal"][];
+    };
     "Handoff": {
       artifact_refs: string[];
       confirmed_at: string | null;
@@ -421,6 +476,7 @@ export interface components {
       status: components["schemas"]["MessageStatusEnum"];
     };
     "MessageEnvelope": {
+      goal_reply?: components["schemas"]["Message"];
       message: components["schemas"]["Message"];
       run_id: string;
     };
@@ -502,6 +558,14 @@ export interface components {
       prompt_trimmed: boolean;
       raw_missing: boolean;
       record_count: number;
+    };
+    "Requirement": {
+      artifact_ids: string[];
+      evidence: string;
+      limitations: string;
+      requirement: string;
+      satisfied: boolean;
+      tool_call_ids: string[];
     };
     "ResearchTaskEventRequest": {
       actor: Record<string, unknown>;
@@ -868,6 +932,134 @@ export interface operations {
       200: {
         content: {
           "text/event-stream": string;
+        };
+      };
+    };
+  };
+  "api_sessions_goals_budget_create": {
+    parameters: {
+      path: {
+        goal_id: string;
+        session_id: string;
+      };
+    };
+    requestBody?: {
+      content: {
+        "application/json": components["schemas"]["GoalControl"];
+        "application/x-www-form-urlencoded": components["schemas"]["GoalControl"];
+        "multipart/form-data": components["schemas"]["GoalControl"];
+      };
+    };
+    responses: {
+      200: {
+        content: {
+          "application/json": components["schemas"]["GoalEnvelope"];
+        };
+      };
+    };
+  };
+  "api_sessions_goals_cancel_create": {
+    parameters: {
+      path: {
+        goal_id: string;
+        session_id: string;
+      };
+    };
+    requestBody?: {
+      content: {
+        "application/json": components["schemas"]["GoalControl"];
+        "application/x-www-form-urlencoded": components["schemas"]["GoalControl"];
+        "multipart/form-data": components["schemas"]["GoalControl"];
+      };
+    };
+    responses: {
+      200: {
+        content: {
+          "application/json": components["schemas"]["GoalEnvelope"];
+        };
+      };
+    };
+  };
+  "api_sessions_goals_create": {
+    parameters: {
+      path: {
+        session_id: string;
+      };
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["CreateGoal"];
+        "application/x-www-form-urlencoded": components["schemas"]["CreateGoal"];
+        "multipart/form-data": components["schemas"]["CreateGoal"];
+      };
+    };
+    responses: {
+      200: {
+        content: {
+          "application/json": components["schemas"]["GoalEnvelope"];
+        };
+      };
+      201: {
+        content: {
+          "application/json": components["schemas"]["GoalEnvelope"];
+        };
+      };
+    };
+  };
+  "api_sessions_goals_pause_create": {
+    parameters: {
+      path: {
+        goal_id: string;
+        session_id: string;
+      };
+    };
+    requestBody?: {
+      content: {
+        "application/json": components["schemas"]["GoalControl"];
+        "application/x-www-form-urlencoded": components["schemas"]["GoalControl"];
+        "multipart/form-data": components["schemas"]["GoalControl"];
+      };
+    };
+    responses: {
+      200: {
+        content: {
+          "application/json": components["schemas"]["GoalEnvelope"];
+        };
+      };
+    };
+  };
+  "api_sessions_goals_resume_create": {
+    parameters: {
+      path: {
+        goal_id: string;
+        session_id: string;
+      };
+    };
+    requestBody?: {
+      content: {
+        "application/json": components["schemas"]["GoalControl"];
+        "application/x-www-form-urlencoded": components["schemas"]["GoalControl"];
+        "multipart/form-data": components["schemas"]["GoalControl"];
+      };
+    };
+    responses: {
+      200: {
+        content: {
+          "application/json": components["schemas"]["GoalEnvelope"];
+        };
+      };
+    };
+  };
+  "api_sessions_goals_retrieve": {
+    parameters: {
+      path: {
+        session_id: string;
+      };
+    };
+    responses: {
+      200: {
+        content: {
+          "application/json": components["schemas"]["GoalsEnvelope"];
         };
       };
     };

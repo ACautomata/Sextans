@@ -8,6 +8,7 @@ from typing import Any, Protocol
 from jsonschema import Draft202012Validator
 from jsonschema.exceptions import SchemaError
 from sextans.contracts import INTERFACE_TOOL_NAME, ActorKind
+from sextans.contracts.goals import GOAL_TOOLS
 
 from runtime.app.review.model import (
     ConfirmedSolveIndex,
@@ -49,6 +50,10 @@ class CapabilityWhitelistRule:
     )
 
     def check(self, request: ReviewRequest, context: ReviewContext) -> RuleViolation | None:
+        if request.tool_name == "get_goal":
+            return None
+        if request.tool_name in GOAL_TOOLS and ActorKind.is_main_assistant(context.actor_kind):
+            return None
         if context.allowed_tools is not None:
             if request.tool_name in {*context.allowed_tools, "suggest_teammate"}:
                 return None
