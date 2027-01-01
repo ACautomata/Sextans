@@ -101,9 +101,6 @@ class BlockingOrchestrator:
 
 
 class ExplodingSkills:
-    def default_for_stage(self, stage: str) -> list[str]:
-        return []
-
     def all(self) -> list[Any]:
         raise RuntimeError("skill registry corrupted")
 
@@ -164,6 +161,16 @@ class BlockingInflightStore:
 
 
 class TestRuntimeHttp:
+    async def test_handoff_draft_route_and_scope_are_not_served(self) -> None:
+        assert not hasattr(RuntimeApplication, "SCOPE_HANDOFF_DRAFT")
+        runtime = RuntimeApplication()
+        transport = httpx.ASGITransport(app=runtime.app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            response = await client.post(
+                f"/internal/sessions/{uuid4()}/handoff-draft", json={}
+            )
+        assert response.status_code == 404
+
     def build_application(
         self, idempotency: IdempotencyStore | None = None,
     ) -> tuple[RuntimeApplication, RunOrchestrator, FakeEventWriter, list[dict]]:
@@ -214,7 +221,6 @@ class TestRuntimeHttp:
             session_id=uuid4(),
             tenant_id=uuid4(),
             user_id=uuid4(),
-            stage="molecule",
             message=RuntimeMessage(
                 id=uuid4(), seq=1, content=[{"type": "text", "text": "找成膜添加剂"}]
             ),

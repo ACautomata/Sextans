@@ -834,7 +834,6 @@ class TestPlanningPublicationGateGraph:
             session_id=uuid4(),
             tenant_id=uuid4(),
             user_id=uuid4(),
-            stage="molecule",
             session_kind="research_task",
             message=RuntimeMessage(
                 id=uuid4(), seq=1, content=[{"type": "text", "text": "请提交实验规划报告"}]

@@ -148,7 +148,9 @@ class TestResearchTaskRuntime:
         ]
         snapshot = await graph.aget_state({"configurable": {"thread_id": str(first.session_id)}})
         assert snapshot.values["session_kind"] == "research_task"
-        assert snapshot.values["stage"] is None
+        assert "stage" not in snapshot.values
+        assert "handoff_context" not in snapshot.values
+        assert "handoff_init_status" not in snapshot.values
         assert [
             message.content for message in snapshot.values["messages"] if message.type == "human"
         ] == ["先校验配方，再查分子并写实验材料", "增加闪点约束，修订之前的计划"]
@@ -165,6 +167,7 @@ class TestResearchTaskRuntime:
         assert model.prompts
         assert "当前阶段" not in model.prompts[0]
         assert "当前历史阶段" not in model.prompts[0]
+        assert "交接文档" not in model.prompts[0]
         snapshot = await graph.aget_state(
             {"configurable": {"thread_id": str(task_request.session_id)}}
         )

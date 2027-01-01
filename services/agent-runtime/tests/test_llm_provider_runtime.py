@@ -43,7 +43,6 @@ class TestLlmProviderRuntime:
             session_id=uuid4(),
             tenant_id=uuid4(),
             user_id=uuid4(),
-            stage="molecule",
             message=RuntimeMessage(id=uuid4(), seq=1, content=[{"type": "text", "text": text}]),
             request_id="req-1",
         )
@@ -335,7 +334,6 @@ class TestLlmOutputReservation:
                 session_id=uuid4(),
                 tenant_id=uuid4(),
                 user_id=uuid4(),
-                stage="molecule",
                 message=RuntimeMessage(
                     id=uuid4(), seq=1, content=[{"type": "text", "text": "你好"}]
                 ),

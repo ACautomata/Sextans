@@ -38,16 +38,12 @@ from starlette.responses import Response
 
 
 class FakeEventWriter:
-    def __init__(self, stream_length: int = 0) -> None:
+    def __init__(self) -> None:
         self.events: list[tuple[str, SSEEventType, dict[str, Any]]] = []
-        self._stream_length = stream_length
 
     async def emit(self, session_id, event_type, data) -> str:
         self.events.append((str(session_id), event_type, data))
         return str(len(self.events))
-
-    async def stream_length(self, key: str) -> int:
-        return self._stream_length
 
 
 class CapturingOrchestrator:
@@ -108,7 +104,6 @@ class TestRuntimeObservability:
             session_id=uuid4(),
             tenant_id=uuid4(),
             user_id=uuid4(),
-            stage="molecule",
             message=RuntimeMessage(
                 id=uuid4(), seq=1, content=[{"type": "text", "text": "找成膜添加剂"}]
             ),
@@ -133,16 +128,14 @@ class TestRuntimeObservability:
         ) in body
         assert "sextans_http_request_duration_seconds_count" in body
 
-    async def test_metrics_endpoint_reports_handoff_queue_depth(self) -> None:
+    async def test_metrics_endpoint_does_not_report_a_handoff_queue(self) -> None:
         runtime = RuntimeApplication()
-        runtime._events = FakeEventWriter(stream_length=5)
+        runtime._events = FakeEventWriter()
         transport = httpx.ASGITransport(app=runtime.app)
         async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
             response = await client.get("/metrics")
-        assert (
-            'sextans_queue_depth{queue="handoff_events",service="agent-runtime"} 5.0'
-            in response.text
-        )
+        assert "handoff" not in response.text
+        assert "sextans_queue_depth" not in response.text
 
     async def test_tool_call_duration_is_recorded(self) -> None:
         skills = SkillRegistry.default()

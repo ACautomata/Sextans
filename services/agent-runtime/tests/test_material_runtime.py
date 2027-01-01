@@ -1,33 +1,26 @@
 from __future__ import annotations
 
-import asyncio
 from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
 
-import uvicorn
 from langchain_core.messages import AIMessage
 from langgraph.checkpoint.memory import InMemorySaver
 from runtime.app.config import Settings
 from runtime.app.demo import DemoScript
 from runtime.app.graph import ReActGraph
-from runtime.app.handoff.consumer import HandoffConsumer, RuntimeHandoffInitializer
 from runtime.app.llm import ScriptedToolModel
 from runtime.app.main import RuntimeApplication
-from runtime.app.mcp.client import McpServerConfig, McpTool, McpToolClient
 from runtime.app.runner import RunOrchestrator
 from runtime.app.skills.catalog import ToolCatalog
 from runtime.app.skills.registry import SkillRegistry
 from sextans.contracts import (
     ExperimentPlanPayload,
-    HandoffConfirmedEvent,
     RuntimeMessage,
     RuntimeRunRequest,
     SSEEventType,
 )
 from templates.application.template.seed import TemplateSeedLoader
-from templates.config import Settings as TemplateSettings
-from templates.main import TemplateApplication
 
 SEED_DIR = (
     Path(__file__).resolve().parents[2]
@@ -140,7 +133,6 @@ class TestMaterialRuntime:
 
         skills = SkillRegistry.default()
         skills.validate_bound_tools(ToolCatalog.default())
-        assert skills.default_for_stage("material") == tuple(MATERIAL_SKILLS)
         writing = skills.get("material_writing")
         assert writing is not None
         assert writing.name == "实验材料撰写"
@@ -161,7 +153,7 @@ class TestMaterialRuntime:
         assert render_args["params"]["process_params"]["water_content_ppm"] == 12
         assert turns[-1].content
 
-    async def test_material_stage_graph_renders_and_publishes_experiment_plan_artifact(
+    async def test_material_activity_renders_and_publishes_experiment_plan_artifact(
         self,
     ) -> None:
         template = next(
@@ -221,7 +213,6 @@ class TestMaterialRuntime:
             session_id=uuid4(),
             tenant_id=TENANT_ID,
             user_id=uuid4(),
-            stage="material",
             message=RuntimeMessage(
                 id=uuid4(), seq=1, content=[{"type": "text", "text": "编写实验方案"}]
             ),
@@ -248,120 +239,3 @@ class TestMaterialRuntime:
 
         snapshot = await graph.aget_state({"configurable": {"thread_id": str(request.session_id)}})
         assert snapshot.values["artifacts"] == [data["artifact_id"]]
-
-    async def test_formulation_to_material_handoff_initializes_session_and_exports_plan(
-        self,
-    ) -> None:
-        secret = "test-internal-jwt-secret-for-material-handoff"
-        server = uvicorn.Server(
-            uvicorn.Config(
-                TemplateApplication(
-                    TemplateSettings(
-                        database_url="postgresql://unused",
-                        internal_jwt_secret=secret,
-                        required_scope="mcp:templates",
-                    ),
-                    repository=FakeTemplateRepository(),
-                ).app,
-                host="127.0.0.1",
-                port=0,
-                log_level="warning",
-                lifespan="on",
-            )
-        )
-        task = asyncio.create_task(server.serve())
-        try:
-            for _ in range(500):
-                if server.started:
-                    break
-                await asyncio.sleep(0.01)
-            port = server.servers[0].sockets[0].getsockname()[1]
-            client = McpToolClient(
-                McpServerConfig(
-                    name="templates",
-                    url=f"http://127.0.0.1:{port}/mcp",
-                    scope="mcp:templates",
-                    timeout_seconds=10.0,
-                    max_retries=0,
-                ),
-                secret,
-            )
-            model = ScriptedToolModel(turns=DemoScript.material_turns())
-            writer = FakeEventWriter()
-            graph = ReActGraph(
-                model,
-                tools={
-                    "list_templates": McpTool(client, "list_templates"),
-                    "render_experiment_plan": McpTool(client, "render_experiment_plan"),
-                },
-                checkpointer=InMemorySaver(),
-                skills=SkillRegistry.default(),
-                catalog=ToolCatalog.default(),
-                events=writer,
-            ).compile()
-            orchestrator = RunOrchestrator(graph, writer, skills=SkillRegistry.default())
-            consumer = HandoffConsumer(RuntimeHandoffInitializer(graph, orchestrator), writer)
-            session_id = uuid4()
-            event = HandoffConfirmedEvent(
-                handoff_id=str(uuid4()),
-                from_session_id=str(uuid4()),
-                to_session_id=str(session_id),
-                tenant_id=str(TENANT_ID),
-                user_id=str(uuid4()),
-                stage="material",
-                instruction="优先验证成膜性能",
-                prompt="基于上游候选配方编写实验方案与物料清单。",
-                payload={
-                    "formulation": {
-                        "components": COMPONENTS,
-                        "process_params": {"temperature_c": 45, "water_content_ppm": 12},
-                    },
-                    "validation_report": {"passed": True, "rules_checked": 10},
-                    "evidence_refs": ["P-1"],
-                },
-                artifact_refs=["art-upstream-formulation"],
-                suggested_skills=MATERIAL_SKILLS,
-                review_mode="auto",
-                request_id="req-handoff-material",
-            )
-
-            assert await consumer.handle_event("evt-material", event.model_dump_json()) is True
-        finally:
-            server.should_exit = True
-            await task
-
-        config = {"configurable": {"thread_id": str(session_id)}}
-        snapshot = await graph.aget_state(config)
-        values = snapshot.values
-        assert values["stage"] == "material"
-        assert values["active_skills"] == MATERIAL_SKILLS
-        handoff_payload = values["handoff_context"]["payload"]
-        assert handoff_payload["formulation"]["components"][0]["name"] == "碳酸乙烯酯"
-        assert handoff_payload["validation_report"]["passed"] is True
-        assert values["messages"][0].content == event.prompt
-
-        created = [e for e in writer.events if e[1] == SSEEventType.ARTIFACT_CREATED]
-        assert len(created) == 1
-        data = created[0][2]
-        assert data["artifact_type"] == "experiment_plan"
-        plan = ExperimentPlanPayload.model_validate(data["payload"])
-        assert plan.template_id == "electrolyte_preparation"
-        assert plan.template_version == 2
-        assert plan.title == "实验方案：高镍三元电解液候选配方 A"
-        assert len(plan.sections) == 5
-        assert len(plan.steps) == 5
-        assert len(plan.bill_of_materials) == 4
-        assert plan.bill_of_materials[3].name == "六氟磷酸锂"
-        assert plan.bill_of_materials[3].amount == 20.0
-
-        completed = [e for e in writer.events if e[1] == SSEEventType.TOOL_CALL_COMPLETED]
-        assert [c[2]["tool_name"] for c in completed] == [
-            "list_templates",
-            "render_experiment_plan",
-        ]
-        assert all(c[2]["status"] == "success" for c in completed)
-        assert (
-            completed[0][2]["output"]["items"][0]["template_id"]
-            == "electrode_slurry_preparation"
-        )
-        assert SSEEventType.MESSAGE_COMPLETED in [e[1] for e in writer.events]

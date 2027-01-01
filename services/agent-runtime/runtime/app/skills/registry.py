@@ -129,14 +129,6 @@ class SkillRegistry:
                 tools.update(skill.bound_tools)
         return frozenset(tools)
 
-    def default_for_stage(self, stage: str) -> tuple[str, ...]:
-        defaults = {
-            "molecule": ("molecule_screening", "literature_search"),
-            "formulation": ("formulation_screening", "formulation_rules", "literature_search"),
-            "material": ("material_writing",),
-        }
-        return defaults.get(stage, ())
-
     def validate_bound_tools(self, catalog: ToolCatalog) -> None:
         known = catalog.names()
         for skill in self._skills.values():
