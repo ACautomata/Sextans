@@ -64,6 +64,15 @@ from runtime.app.hotnote.postgres import PostgresHotNoteReader
 from runtime.app.interface_library import InterfaceLibrary
 from runtime.app.llm import LangChainChatModel, ScriptedToolModel
 from runtime.app.mcp import McpToolClient, McpToolRegistry
+from runtime.app.memory.migrations import PostgresMemoryMigrator
+from runtime.app.memory.runtime_memory import RuntimeMemory
+from runtime.app.memory.tools import (
+    MemoryForgetTool,
+    MemoryQueryTool,
+    MemoryReadTool,
+    MemorySearchTool,
+    MemoryWriteTool,
+)
 from runtime.app.metrics import RuntimeMetrics
 from runtime.app.operation_events import (
     DeterministicOperation,
@@ -502,6 +511,7 @@ class RuntimeApplication:
             await declarations.setup()
             projection_repository = PostgresProjectionRepository(pool)
             await projection_repository.setup()
+            await PostgresMemoryMigrator(pool).migrate()
             async with await psycopg.AsyncConnection.connect(
                 self._settings.conninfo("session"), autocommit=True
             ) as archive_connection:
@@ -549,6 +559,11 @@ class RuntimeApplication:
             skills.validate_bound_tools(catalog)
             mcp_registry = self.build_mcp_registry(catalog)
             await mcp_registry.discover()
+            memory = RuntimeMemory.from_pools(
+                pool=pool,
+                archive_pool=archive_pool,
+                l0_max_tokens=self._settings.memory_l0_max_tokens,
+            )
             sandbox_service = self.build_sandbox_service()
             operation_publisher = HttpOperationEventPublisher(
                 self._settings.control_plane_url, self._settings.internal_jwt_secret
@@ -568,6 +583,11 @@ class RuntimeApplication:
                     ) for name in GOAL_TOOLS if name != "get_goal"
                 },
                 **mcp_registry.invokers(),
+                "memory_search": MemorySearchTool(memory),
+                "memory_read": MemoryReadTool(memory),
+                "memory_query": MemoryQueryTool(memory),
+                "memory_write": MemoryWriteTool(memory),
+                "memory_forget": MemoryForgetTool(memory),
                 "generate_interface": GenerateInterfaceTool(),
                 "Bash": SandboxBashInvoker(sandbox_service),
                 **({"compute_properties": demo_operation} if script == "async_demo" else {}),

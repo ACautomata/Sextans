@@ -46,6 +46,7 @@ CREATE EXTENSION IF NOT EXISTS pg_trgm;
 CREATE SCHEMA identity AUTHORIZATION :"control_plane_user";
 CREATE SCHEMA session AUTHORIZATION :"control_plane_user";
 CREATE SCHEMA runtime_checkpoint AUTHORIZATION :"agent_runtime_user";
+CREATE SCHEMA runtime_memory AUTHORIZATION :"agent_runtime_user";
 CREATE SCHEMA mcp_compound AUTHORIZATION :"mcp_compound_user";
 CREATE SCHEMA mcp_properties AUTHORIZATION :"mcp_properties_user";
 CREATE SCHEMA mcp_knowledge AUTHORIZATION :"mcp_knowledge_user";

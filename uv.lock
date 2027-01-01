@@ -2100,6 +2100,7 @@ dependencies = [
     { name = "sextans-common" },
     { name = "sextans-contracts" },
     { name = "sextans-llm-provider" },
+    { name = "sqlglot" },
     { name = "uvicorn" },
 ]
 
@@ -2121,6 +2122,7 @@ requires-dist = [
     { name = "sextans-common", editable = "packages/common" },
     { name = "sextans-contracts", editable = "packages/contracts" },
     { name = "sextans-llm-provider", editable = "packages/llm-provider" },
+    { name = "sqlglot", specifier = ">=28,<29" },
     { name = "uvicorn", specifier = ">=0.34,<1" },
 ]
 

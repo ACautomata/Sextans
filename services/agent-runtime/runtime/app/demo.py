@@ -358,18 +358,27 @@ class DemoScriptLibrary:
                 "large-result",
             )
         elif index == 2:
+            reference = next(
+                (
+                    str(message.additional_kwargs["raw_record_id"])
+                    for message in messages
+                    if message.type == "human" and message.additional_kwargs.get("raw_record_id")
+                ),
+                None,
+            )
+            if not session_id or reference is None:
+                raise ValueError("delivery demo requires a persisted current-session raw record")
             name, args, call_id = (
-                "memory_hot_note_update",
+                "memory_write",
                 {
-                    "session_id": session_id,
-                    "expected_version": 0,
-                    "content": {
-                        "goal": "验证离线部署、协作记忆与完整原始档案恢复",
-                        "hotspots": ["raw SHA256", "协作任务", "语义索引"],
-                        "retrieval_manual": "仅通过公开 MCP 读取授权原始记录",
-                    },
+                    "key": "goal/delivery-recovery",
+                    "kind": "goal",
+                    "value": "验证离线部署、协作记忆与完整原始档案恢复",
+                    "refs": [reference],
+                    "tags": ["issue-124", "offline-recovery"],
+                    "pinned": True,
                 },
-                "hot-note",
+                "goal-card",
             )
         elif index in (3, 4):
             suffix = "one" if index == 3 else "two"
@@ -400,14 +409,14 @@ class DemoScriptLibrary:
             if not session_id or reference is None:
                 raise ValueError("delivery demo requires a persisted current-session raw record")
             name, args, call_id = (
-                "memory_index_create",
+                "memory_write",
                 {
-                    "session_id": session_id,
-                    "idempotency_key": f"issue-124:{session_id}:input",
-                    "reason": "恢复后必须能从语义索引逐字读回完整用户原始事实",
-                    "summary": "离线部署、备份恢复和继续消费的公开验收请求",
+                    "key": "note/issue-124-input",
+                    "kind": "note",
+                    "value": "离线部署、备份恢复和继续消费的公开验收请求",
+                    "refs": [reference],
                     "tags": ["issue-124", "offline-recovery"],
-                    "record_refs": [reference],
+                    "idempotency_key": f"issue-124:{session_id}:input",
                 },
                 "memory-index",
             )
