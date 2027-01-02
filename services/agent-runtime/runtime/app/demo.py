@@ -468,7 +468,7 @@ class DemoScriptLibrary:
                 (
                     item.get("suggestion_id")
                     for item in declarations
-                    if item.get("type") == "memory.index.suggested" and item.get("suggestion_id")
+                    if item.get("type") == "memory.card.suggested" and item.get("suggestion_id")
                 ),
                 None,
             )

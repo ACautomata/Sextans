@@ -58,6 +58,10 @@ class MemoryCardRepository(Protocol):
         self, *, tenant_id: UUID, session_id: UUID
     ) -> list[MemoryCard]: ...
 
+    async def active_cards(
+        self, *, tenant_id: UUID, session_id: UUID
+    ) -> list[MemoryCard]: ...
+
     async def search_cards(
         self,
         card_filter: ActorRecordFilter | None,

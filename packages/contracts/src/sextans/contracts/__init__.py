@@ -146,6 +146,14 @@ from sextans.contracts.memory import (
     MemoryIndexReviseInput,
     MemoryIndexRevision,
 )
+from sextans.contracts.memory_cards import (
+    MemoryCardKind,
+    MemoryCardListOutput,
+    MemoryCardState,
+    MemoryCardTombstonedData,
+    MemoryCardView,
+    MemoryCardWrittenData,
+)
 from sextans.contracts.properties import (
     SUPPORTED_PROPERTIES,
     ComputePropertiesInput,
@@ -178,7 +186,7 @@ from sextans.contracts.templates import (
 from sextans.contracts.tool_results import (
     DeclarativeToolEvent,
     DomainDeclarations,
-    MemoryIndexSuggestion,
+    MemoryCardSuggestion,
     ToolResultEnvelope,
     ValidationCompleted,
 )
@@ -221,11 +229,10 @@ class SSEEventType(StrEnum):
     SESSION_STATUS = "session.status"
     ERROR = "error"
     RUN_COMPLETED = "run.completed"
-    MEMORY_HOT_NOTE_UPDATED = "memory.hot_note.updated"
-    MEMORY_INDEX_CREATED = "memory.index.created"
-    MEMORY_INDEX_REVISED = "memory.index.revised"
-    MEMORY_INDEX_SUGGESTED = "memory.index.suggested"
-    MEMORY_INDEX_DECIDED = "memory.index.decided"
+    MEMORY_CARD_WRITTEN = "memory.card.written"
+    MEMORY_CARD_TOMBSTONED = "memory.card.tombstoned"
+    MEMORY_CARD_SUGGESTED = "memory.card.suggested"
+    MEMORY_CARD_DECIDED = "memory.card.decided"
     MCP_DECLARATION = "mcp.declaration"
     OPERATION_STARTED = "operation.started"
     OPERATION_WAITING = "operation.waiting"
@@ -506,7 +513,13 @@ class ContractSchemaExporter:
             "artifact_card.schema.json": ArtifactCard.model_json_schema(),
             "mcp_error_envelope.schema.json": MCPErrorEnvelope.model_json_schema(),
             "tool_result_envelope.schema.json": ToolResultEnvelope.model_json_schema(),
-            "memory_index_suggestion.schema.json": MemoryIndexSuggestion.model_json_schema(),
+            "memory_card_suggestion.schema.json": MemoryCardSuggestion.model_json_schema(),
+            "memory_card_view.schema.json": MemoryCardView.model_json_schema(),
+            "memory_card_list_output.schema.json": MemoryCardListOutput.model_json_schema(),
+            "memory_card_written_data.schema.json": MemoryCardWrittenData.model_json_schema(),
+            "memory_card_tombstoned_data.schema.json": (
+                MemoryCardTombstonedData.model_json_schema()
+            ),
             "validation_completed.schema.json": ValidationCompleted.model_json_schema(),
             "hot_note_read_input.schema.json": HotNoteReadInput.model_json_schema(),
             "hot_note_update_input.schema.json": HotNoteUpdateInput.model_json_schema(),
@@ -601,7 +614,7 @@ __all__ = [
     "ActorKind",
     "DeclarativeToolEvent",
     "DomainDeclarations",
-    "MemoryIndexSuggestion",
+    "MemoryCardSuggestion",
     "ToolResultEnvelope",
     "ValidationCompleted",
     "DeclarativeMemoryEvent",
@@ -622,6 +635,12 @@ __all__ = [
     "MemoryIndexReference",
     "MemoryIndexReviseInput",
     "MemoryIndexRevision",
+    "MemoryCardKind",
+    "MemoryCardListOutput",
+    "MemoryCardState",
+    "MemoryCardTombstonedData",
+    "MemoryCardView",
+    "MemoryCardWrittenData",
     "HotNoteContent",
     "HotNoteHistoryInput",
     "HotNoteHistoryOutput",

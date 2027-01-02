@@ -147,7 +147,7 @@ class TestArchiveCapacityDelivery:
             elif call["name"] == "compute_properties":
                 payload["mcp_declarations"] = [
                     {
-                        "type": "memory.index.suggested",
+                        "type": "memory.card.suggested",
                         "suggestion_id": "01a2a6db-f4c9-7f68-b0e2-15d0e52c3010",
                         "state": "pending",
                     }

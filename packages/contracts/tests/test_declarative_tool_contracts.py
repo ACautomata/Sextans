@@ -1,9 +1,9 @@
-from sextans.contracts import MemoryIndexSuggestion, ToolResultEnvelope, ValidationCompleted
+from sextans.contracts import MemoryCardSuggestion, ToolResultEnvelope, ValidationCompleted
 
 
 class TestDeclarativeToolContracts:
     def test_versioned_envelope_separates_data_and_independent_declarations(self) -> None:
-        suggestion = MemoryIndexSuggestion(
+        suggestion = MemoryCardSuggestion(
             reason="保留本次确定性物性依据",
             tags=["properties", "deterministic"],
             operation={"tool_name": "compute_properties"},
@@ -12,7 +12,7 @@ class TestDeclarativeToolContracts:
 
         assert result.schema_version == "mcp.tool-result.v1"
         assert result.data == {"ok": True, "answer": 42}
-        assert [event.type for event in result.declarations] == ["memory.index.suggested"]
+        assert [event.type for event in result.declarations] == ["memory.card.suggested"]
         assert result.declarations[0].suggestion_id is None
 
     def test_old_synchronous_tool_data_is_an_envelope_without_declarations(self) -> None:
