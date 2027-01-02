@@ -165,6 +165,16 @@ class TestMemoryCardEvents:
                         }
                     ],
                 ),
+                AIMessage(
+                    content="",
+                    tool_calls=[
+                        {
+                            "name": "memory_forget",
+                            "args": {"key": "goal/main"},
+                            "id": "repeat-forget-call",
+                        }
+                    ],
+                ),
                 AIMessage(content="已维护记忆卡片。"),
             ],
         )

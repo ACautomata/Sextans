@@ -866,13 +866,19 @@ class TestMemoryWriteAndForget:
 
         again = await harness.forget(context, {"key": "hypothesis/sensitive"})
         assert again["ok"] is True
-        assert again["idempotent_replay"] is True
+        assert again["idempotent_replay"] is False
+        assert again["already_tombstoned"] is True
         assert again["tombstoned_card_id"] == tombstone["card_id"]
+        assert again["forgotten_card_id"] is None
         assert again["events"] == []
         by_card = await harness.forget(context, {"card_id": first["card"]["card_id"]})
         assert by_card["ok"] is True
-        assert by_card["idempotent_replay"] is True
+        assert by_card["idempotent_replay"] is False
+        assert by_card["already_tombstoned"] is True
+        assert by_card["tombstoned_card_id"] == tombstone["card_id"]
+        assert by_card["events"] == []
         assert len(await memory_runtime.card_rows(session_id)) == 3
+        assert len(await memory_runtime.event_rows(session_id)) == 3
 
         rewritten = await harness.write(
             context,
@@ -972,7 +978,47 @@ class TestMemoryWriteAndForget:
             context, {"key": "note/own"}
         )
         assert main_forgets_teammate["ok"] is True
-        assert main_forgets_teammate["idempotent_replay"] is True
+        assert main_forgets_teammate["already_tombstoned"] is True
+        assert main_forgets_teammate["idempotent_replay"] is False
+
+        idempotent = await harness.write(
+            context,
+            {
+                "key": "note/idem-forget",
+                "kind": "note",
+                "value": "幂等墓碑",
+                "refs": [str(record)],
+            },
+        )
+        assert idempotent["ok"] is True
+        forgotten = await harness.forget(
+            context, {"key": "note/idem-forget", "idempotency_key": "forget-1"}
+        )
+        assert forgotten["ok"] is True
+        assert forgotten["idempotent_replay"] is False
+        assert forgotten["already_tombstoned"] is False
+        assert forgotten["forgotten_card_id"] == idempotent["card"]["card_id"]
+        assert forgotten["card"]["idempotency_key"] == "forget-1"
+        replayed = await harness.forget(
+            context, {"key": "note/idem-forget", "idempotency_key": "forget-1"}
+        )
+        assert replayed["ok"] is True
+        assert replayed["idempotent_replay"] is True
+        assert replayed["already_tombstoned"] is False
+        assert replayed["tombstoned_card_id"] == forgotten["card"]["card_id"]
+        assert replayed["events"] == []
+        repeat_with_new_key = await harness.forget(
+            context, {"key": "note/idem-forget", "idempotency_key": "forget-2"}
+        )
+        assert repeat_with_new_key["ok"] is True
+        assert repeat_with_new_key["idempotent_replay"] is False
+        assert repeat_with_new_key["already_tombstoned"] is True
+        assert repeat_with_new_key["events"] == []
+        conflict = await harness.forget(
+            context, {"key": "goal/main", "idempotency_key": "forget-1"}
+        )
+        assert conflict["ok"] is False
+        assert conflict["error"]["code"] == "IDEMPOTENCY_CONFLICT"
 
         missing = await harness.forget(context, {"key": "no/such-key"})
         assert missing["ok"] is False

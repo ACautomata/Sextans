@@ -374,7 +374,9 @@ class ToolCatalog:
                     side_effecting=True,
                     description=(
                         "按 key 或 card_id 墓碑化当前研发任务的记忆卡片：正文不再被检索、"
-                        "查询或注入，历史引用保留；协作者只能墓碑化自己写入的卡片"
+                        "查询或注入，历史引用保留；协作者只能墓碑化自己写入的卡片；"
+                        "重复 forget 已墓碑的 key 不新增版本或事件（already_tombstoned=true），"
+                        "只有相同 idempotency_key 的重放才返回 idempotent_replay=true"
                     ),
                     mcp_server="runtime",
                     args_schema={

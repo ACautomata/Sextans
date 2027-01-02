@@ -508,8 +508,15 @@ class MemoryLedgerService:
                     "无权墓碑化该记忆卡片", details={"key": requested_key}
                 )
             if latest.state is MemoryCardState.TOMBSTONED:
+                # 重复 forget 已墓碑化的 key：不新增版本也不写事件；只有相同
+                # idempotency_key 的重放才算 idempotent_replay。
                 return self._forget_payload(
-                    grant, latest, forgotten_card_id=None, events=[], replay=True
+                    grant,
+                    latest,
+                    forgotten_card_id=None,
+                    events=[],
+                    replay=False,
+                    already_tombstoned=True,
                 )
             target = latest
             now = self._clock.now()
@@ -581,6 +588,7 @@ class MemoryLedgerService:
         forgotten_card_id: UUID | None,
         events: list[MemoryCardEvent],
         replay: bool,
+        already_tombstoned: bool = False,
     ) -> dict[str, Any]:
         return {
             "ok": True,
@@ -592,4 +600,5 @@ class MemoryLedgerService:
             ),
             "events": [event.to_dict() for event in events],
             "idempotent_replay": replay,
+            "already_tombstoned": already_tombstoned,
         }

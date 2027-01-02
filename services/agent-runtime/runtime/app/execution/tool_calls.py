@@ -646,6 +646,8 @@ class MemoryCardEventPublisher:
         payload = execution.payload
         if not isinstance(payload, dict) or payload.get("ok") is not True:
             return
+        if not payload.get("events"):
+            return
         raw_card = payload.get("card")
         if not isinstance(raw_card, dict):
             return
