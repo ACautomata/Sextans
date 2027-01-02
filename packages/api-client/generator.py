@@ -11,6 +11,7 @@ import os
 import re
 import sys
 import warnings
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -54,18 +55,19 @@ class OpenApiSchemaPartitioner:
 
     SCHEMA_REF_PREFIX = "#/components/schemas/"
 
-    def partition(self, schema: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    def workbench(self, schema: dict[str, Any]) -> dict[str, Any]:
+        return self._subset(schema, self._paths(schema, admin=False))
+
+    def admin(self, schema: dict[str, Any]) -> dict[str, Any]:
+        return self._subset(schema, self._paths(schema, admin=True))
+
+    def _paths(self, schema: dict[str, Any], *, admin: bool) -> dict[str, Any]:
         paths = schema.get("paths") or {}
-        admin_paths = {
-            path: item for path, item in paths.items() if path.startswith(ADMIN_PATH_PREFIX)
+        return {
+            path: item
+            for path, item in paths.items()
+            if path.startswith(ADMIN_PATH_PREFIX) == admin
         }
-        workbench_paths = {
-            path: item for path, item in paths.items() if not path.startswith(ADMIN_PATH_PREFIX)
-        }
-        return (
-            self._subset(schema, workbench_paths),
-            self._subset(schema, admin_paths),
-        )
 
     def _subset(self, schema: dict[str, Any], paths: dict[str, Any]) -> dict[str, Any]:
         schemas = (schema.get("components") or {}).get("schemas") or {}
@@ -378,22 +380,24 @@ class OpenApiTypeScriptGenerator:
 
 
 class GeneratedClientWriter:
-    """Writes or verifies the committed generated TS client file."""
+    """Writes or verifies one committed generated TS client file."""
 
-    PARTITION = "workbench"
-
-    def __init__(self, output: Path = GENERATED_PATH, partition: str | None = None) -> None:
+    def __init__(
+        self,
+        output: Path = GENERATED_PATH,
+        header: str | None = None,
+        select: Callable[
+            [OpenApiSchemaPartitioner, dict[str, Any]], dict[str, Any]
+        ] = OpenApiSchemaPartitioner.workbench,
+    ) -> None:
         self._output = output
-        self._partition = partition if partition is not None else self.PARTITION
+        self._header = header if header is not None else OpenApiTypeScriptGenerator.HEADER
+        self._select = select
 
     def render(self) -> str:
         schema = ControlPlaneSchemaLoader().load()
-        workbench, admin = OpenApiSchemaPartitioner().partition(schema)
-        if self._partition == "admin":
-            return OpenApiTypeScriptGenerator(
-                header=OpenApiTypeScriptGenerator.ADMIN_HEADER
-            ).generate(admin)
-        return OpenApiTypeScriptGenerator().generate(workbench)
+        selected = self._select(OpenApiSchemaPartitioner(), schema)
+        return OpenApiTypeScriptGenerator(header=self._header).generate(selected)
 
     def write(self) -> Path:
         content = self.render()
@@ -415,15 +419,6 @@ class GeneratedClientWriter:
         return True
 
 
-class AdminGeneratedClientWriter(GeneratedClientWriter):
-    """Writes or verifies the management-portal generated TS client file."""
-
-    PARTITION = "admin"
-
-    def __init__(self, output: Path = ADMIN_GENERATED_PATH) -> None:
-        super().__init__(output=output, partition="admin")
-
-
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -434,7 +429,11 @@ def main() -> None:
     args = parser.parse_args()
     writers = (
         GeneratedClientWriter(),
-        AdminGeneratedClientWriter(),
+        GeneratedClientWriter(
+            output=ADMIN_GENERATED_PATH,
+            header=OpenApiTypeScriptGenerator.ADMIN_HEADER,
+            select=OpenApiSchemaPartitioner.admin,
+        ),
     )
     if args.check:
         if not all(writer.check() for writer in writers):
