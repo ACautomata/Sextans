@@ -97,10 +97,6 @@ from runtime.app.projection_store import (
 from runtime.app.review.classifier import LlmReviewClassifier, ScriptedReviewClassifier
 from runtime.app.review.policy import ReviewPolicy
 from runtime.app.review.rules import DeterministicReviewRules
-from runtime.app.review_records import (
-    PostgresFormalSolveRecordSource,
-    PostgresTeamTaskReviewSource,
-)
 from runtime.app.runner import RunOrchestrator
 from runtime.app.runs import RunBusy, RunCapacityExceeded, RunRegistry
 from runtime.app.runtime_state import (
@@ -622,8 +618,6 @@ class RuntimeApplication:
                 presentation=presentation,
                 interface_prompt=interface_spec.system_prompt,
                 tool_result_retention=tool_result_retention,
-                formal_solve_source=PostgresFormalSolveRecordSource(archive_pool),
-                team_task_source=PostgresTeamTaskReviewSource(archive_pool),
                 compaction_config=CompactionConfig(
                     trigger_fraction=self._settings.compact_trigger_fraction,
                     tail_fraction=self._settings.compact_tail_fraction,

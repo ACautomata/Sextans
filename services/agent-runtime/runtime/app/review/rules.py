@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from datetime import timedelta
 from typing import Any, Protocol
 
@@ -277,89 +277,6 @@ class BashCommandPolicyRule:
         return None
 
 
-class NumericalTeamTaskCompletionRule:
-    """Checks formal solve or verified report evidence for numerical team tasks."""
-
-    RULE = "numerical_team_task_completion"
-    TOOL = "update_team_task"
-
-    def check(self, request: ReviewRequest, context: ReviewContext) -> RuleViolation | None:
-        if request.tool_name != self.TOOL or request.args.get("status") != "completed":
-            return None
-        if not context.team_tasks_loaded:
-            return self._scope_unavailable()
-        task_id = request.args.get("task_id")
-        task = self._find_task(context.team_tasks, task_id)
-        if task is None or task.get("requires_numerical") is not True:
-            return None
-        if not context.solve_records_loaded:
-            return self._scope_unavailable()
-        refs = self._merged_refs(request.args, task)
-        if not refs:
-            return RuleViolation(
-                rule=self.RULE,
-                code="NUMERICAL_TASK_EVIDENCE_REQUIRED",
-                message=(
-                    "完成该数值类团队任务需要附上正式计算标识或已核验的实验规划报告标识，"
-                    "当前未提供证据。"
-                ),
-            )
-        if not (refs & self._valid_evidence(context)):
-            return RuleViolation(
-                rule=self.RULE,
-                code="NUMERICAL_TASK_EVIDENCE_INVALID",
-                message=(
-                    "所附标识不属于本会话已完成的正式数值计算或本租户已核验的实验规划报告，"
-                    "草稿试跑与未核验标识不予采信。"
-                ),
-            )
-        return None
-
-    def _scope_unavailable(self) -> RuleViolation:
-        return RuleViolation(
-            rule=self.RULE,
-            code="NUMERICAL_TASK_SCOPE_UNAVAILABLE",
-            message="暂时无法核对团队任务或正式计算记录，本次完成操作已被拦截，请稍后重试。",
-        )
-
-    def _find_task(
-        self, tasks: tuple[Mapping[str, Any], ...], task_id: Any
-    ) -> Mapping[str, Any] | None:
-        if task_id is None or str(task_id) == "":
-            return None
-        for item in tasks:
-            if not isinstance(item, Mapping):
-                continue
-            candidate = item.get("id") or item.get("task_id")
-            if candidate is not None and str(candidate) == str(task_id):
-                return item
-        return None
-
-    def _merged_refs(
-        self, args: Mapping[str, Any], task: Mapping[str, Any]
-    ) -> set[str]:
-        incoming = args.get("record_refs")
-        existing = task.get("record_refs")
-        incoming_items = incoming if isinstance(incoming, list) else []
-        existing_items = existing if isinstance(existing, list) else []
-        return {
-            str(item)
-            for item in (*existing_items, *incoming_items)
-            if item is not None and str(item) != ""
-        }
-
-    def _valid_evidence(self, context: ReviewContext) -> set[str]:
-        valid: set[str] = {str(item) for item in context.verified_planning_report_ids}
-        for row in context.confirmed_solve_runs:
-            if not isinstance(row, Mapping):
-                continue
-            for key in ("tool_call_id", "run_id"):
-                value = row.get(key)
-                if value is not None and str(value) != "":
-                    valid.add(str(value))
-        return valid
-
-
 class CallRateRule:
     """Sliding-window cap on tool calls per session."""
 
@@ -414,7 +331,6 @@ class DeterministicReviewRules:
                 DataScopeRule(),
                 SensitiveFieldRule(),
                 BashCommandPolicyRule(),
-                NumericalTeamTaskCompletionRule(),
                 CallRateRule(),
             ]
         )

@@ -20,12 +20,10 @@ from runtime.app.review.model import (
     ReviewRequest,
 )
 from runtime.app.review.policy import ReviewPolicy
-from runtime.app.review.ports import FormalSolveEvidence, TeamTaskReviewEvidence
 from runtime.app.review.rules import (
     BashCommandPolicyRule,
     CallRateRule,
     DeterministicReviewRules,
-    NumericalTeamTaskCompletionRule,
 )
 from runtime.app.runner import RunOrchestrator
 from runtime.app.skills.catalog import ToolCatalog
@@ -123,20 +121,21 @@ class TestPlanningSubmissionDeVerification:
         fixtures = GateFixtures()
         context = fixtures.context()
         assert context.batch_tool_calls == ()
-        assert context.confirmed_solve_runs == ()
-        assert context.solve_records_loaded is True
-        assert context.team_tasks == ()
-        assert context.team_tasks_loaded is True
-        assert context.verified_planning_report_ids == frozenset()
+        for field in (
+            "confirmed_solve_runs",
+            "solve_records_loaded",
+            "team_tasks",
+            "team_tasks_loaded",
+            "verified_planning_report_ids",
+        ):
+            assert field not in ReviewContext.__dataclass_fields__
         assert "in_flight_solve_tool_call_ids" not in ReviewContext.__dataclass_fields__
 
         rules = DeterministicReviewRules.default(fixtures.skills(), fixtures.catalog())
         names = [type(rule).__name__ for rule in rules._rules]
         assert "NumericalPlanReferenceRule" not in names
-        assert names.index("BashCommandPolicyRule") < names.index(
-            "NumericalTeamTaskCompletionRule"
-        )
-        assert names.index("NumericalTeamTaskCompletionRule") < names.index("CallRateRule")
+        assert "NumericalTeamTaskCompletionRule" not in names
+        assert names.index("BashCommandPolicyRule") < names.index("CallRateRule")
         assert isinstance(rules._rules[names.index("BashCommandPolicyRule")], BashCommandPolicyRule)
         assert isinstance(rules._rules[names.index("CallRateRule")], CallRateRule)
 
@@ -156,8 +155,6 @@ class TestPlanningSubmissionDeVerification:
                     "args": fixtures.report_args(),
                 },
             ),
-            confirmed_solve_runs=(),
-            solve_records_loaded=False,
         )
         outcome = await policy.review(
             ReviewRequest("tc-sub", "submit_experiment_planning_report", fixtures.report_args()),
@@ -182,7 +179,6 @@ class TestPlanningSubmissionDeVerification:
                     "args": {},
                 },
             ),
-            solve_records_loaded=False,
         )
         evaluation = rules.evaluate(
             ReviewRequest(
@@ -207,144 +203,16 @@ class TestPlanningSubmissionDeVerification:
         assert set(metric_props) == {"name", "metric_key", "value", "unit"}
 
 
-class TestNumericalTeamTaskCompletionRule:
-    def test_non_completion_and_non_numerical_tasks_pass_unchanged(self) -> None:
-        fixtures = GateFixtures()
-        rule = NumericalTeamTaskCompletionRule()
-        context = fixtures.context(
-            team_tasks=(
-                {"id": "task-1", "requires_numerical": False, "record_refs": []},
-                {"id": "task-2", "requires_numerical": True, "record_refs": []},
-            )
-        )
-        for tool, args in (
-            ("Bash", {"command": "python3 draft.py"}),
-            ("solve_model", {"code": "print(1)"}),
-            ("update_team_task", {"task_id": "task-2", "status": "executing"}),
-            ("update_team_task", {"task_id": "task-1", "status": "completed"}),
-            ("update_team_task", {"task_id": "missing", "status": "completed"}),
-        ):
-            assert rule.check(ReviewRequest("tc-1", tool, args), context) is None
-
-    def test_scope_load_failure_denies_only_completed_status(self) -> None:
-        fixtures = GateFixtures()
-        rule = NumericalTeamTaskCompletionRule()
-        context = fixtures.context(team_tasks_loaded=False)
-        denied = rule.check(
-            ReviewRequest("tc-1", "update_team_task", {"task_id": "t", "status": "completed"}),
-            context,
-        )
-        assert denied is not None
-        assert denied.rule == "numerical_team_task_completion"
-        assert denied.code == "NUMERICAL_TASK_SCOPE_UNAVAILABLE"
-        for token in FORBIDDEN_TOKENS:
-            assert token not in denied.message
-        assert (
-            rule.check(
-                ReviewRequest("tc-1", "update_team_task", {"task_id": "t", "status": "blocked"}),
-                context,
-            )
-            is None
-        )
-
-    def test_numerical_task_evidence_rules_merge_and_validate(self) -> None:
-        fixtures = GateFixtures()
-        rule = NumericalTeamTaskCompletionRule()
-        base_context = fixtures.context(
-            team_tasks=(
-                {
-                    "id": "task-num",
-                    "requires_numerical": True,
-                    "record_refs": [],
-                },
-            ),
-            confirmed_solve_runs=({"tool_call_id": "tc-solve-1", "run_id": "run-1", "params": {}},),
-            verified_planning_report_ids=frozenset({"report-uuid-1"}),
-        )
-
-        def check(args: dict[str, Any], context: ReviewContext = base_context):
-            return rule.check(ReviewRequest("tc-update", "update_team_task", args), context)
-
-        empty = check({"task_id": "task-num", "status": "completed"})
-        assert empty is not None
-        assert empty.code == "NUMERICAL_TASK_EVIDENCE_REQUIRED"
-        for token in FORBIDDEN_TOKENS:
-            assert token not in empty.message
-
-        invalid = check(
-            {
-                "task_id": "task-num",
-                "status": "completed",
-                "record_refs": ["bash-call-id", "unverified-report"],
-            }
-        )
-        assert invalid is not None
-        assert invalid.code == "NUMERICAL_TASK_EVIDENCE_INVALID"
-        for token in FORBIDDEN_TOKENS:
-            assert token not in invalid.message
-
-        for refs in (["tc-solve-1"], ["run-1"], ["report-uuid-1"]):
-            assert (
-                check(
-                    {
-                        "task_id": "task-num",
-                        "status": "completed",
-                        "record_refs": refs,
-                    }
-                )
-                is None
-            )
-
-        existing_only_context = fixtures.context(
-            team_tasks=(
-                {
-                    "id": "task-num",
-                    "task_id": "task-num",
-                    "requires_numerical": True,
-                    "record_refs": ["run-1"],
-                },
-            ),
-            confirmed_solve_runs=({"tool_call_id": "tc-solve-1", "run_id": "run-1", "params": {}},),
-        )
-        assert check({"task_id": "task-num", "status": "completed"}, existing_only_context) is None
-
-        existing_plus_incoming_context = fixtures.context(
-            team_tasks=(
-                {
-                    "id": "task-num",
-                    "requires_numerical": True,
-                    "record_refs": ["draft-only-ref"],
-                },
-            ),
-            confirmed_solve_runs=({"tool_call_id": "tc-solve-1", "run_id": "run-1", "params": {}},),
-        )
-        assert (
-            check(
-                {"task_id": "task-num", "status": "completed", "record_refs": ["tc-solve-1"]},
-                existing_plus_incoming_context,
-            )
-            is None
-        )
-
-        bad_string_refs = check(
-            {"task_id": "task-num", "status": "completed", "record_refs": "tc-solve-1"}
-        )
-        assert bad_string_refs is not None
-        assert bad_string_refs.code == "NUMERICAL_TASK_EVIDENCE_REQUIRED"
-
-
-class TestCreateTeamTaskCatalogRequiresNumerical:
-    async def test_catalog_create_schema_has_optional_flag_and_update_rejects_it(self) -> None:
+class TestCreateTeamTaskCatalogWithoutNumericalFlag:
+    async def test_create_schema_has_no_flag_and_rejects_it(self) -> None:
         catalog = ToolCatalog.default()
         create_def = catalog.get("create_team_task")
         update_def = catalog.get("update_team_task")
         assert create_def is not None and update_def is not None
         props = create_def.args_schema["properties"]
-        assert props["requires_numerical"] == {"type": "boolean", "default": False}
-        assert list(props).index("requires_numerical") <= 4
-        assert "requires_numerical" not in create_def.args_schema["required"]
-        assert "requires_numerical" in create_def.description
-        assert "创建后不可修改" in create_def.description
+        assert "requires_numerical" not in props
+        assert "requires_numerical" not in create_def.args_schema.get("required", [])
+        assert "requires_numerical" not in create_def.description
         assert "requires_numerical" not in update_def.args_schema["properties"]
 
         fixtures = GateFixtures()
@@ -355,66 +223,31 @@ class TestCreateTeamTaskCatalogRequiresNumerical:
             ReviewRequest(
                 "tc-c",
                 "create_team_task",
-                {
-                    "title": "数值任务",
-                    "assignee_actor_id": "main",
-                    "requires_numerical": True,
-                },
+                {"title": "求解吸附自由能", "assignee_actor_id": "main"},
             ),
             context,
         )
         assert allowed.decision == ReviewDecision.ALLOW
-        denied = await policy.review(
-            ReviewRequest(
-                "tc-u",
-                "update_team_task",
-                {
-                    "task_id": "t1",
-                    "expected_version": 1,
-                    "status": "executing",
-                    "requires_numerical": True,
-                },
+        for tool, base_args in (
+            (
+                "create_team_task",
+                {"title": "求解吸附自由能", "assignee_actor_id": "main"},
             ),
-            context,
-        )
-        assert denied.decision == ReviewDecision.DENY
-        assert denied.rule == "argument_schema"
-
-
-class FakeFormalSolveSource:
-    def __init__(
-        self,
-        evidence: FormalSolveEvidence | None = None,
-        error: Exception | None = None,
-    ) -> None:
-        self.evidence = evidence or FormalSolveEvidence()
-        self.error = error
-        self.calls: list[tuple[str, str]] = []
-
-    async def fetch_solve_records(self, tenant_id: str, session_id: str) -> FormalSolveEvidence:
-        self.calls.append((tenant_id, session_id))
-        if self.error is not None:
-            raise self.error
-        return self.evidence
-
-
-class FakeTeamTaskSource:
-    def __init__(
-        self,
-        evidence: TeamTaskReviewEvidence | None = None,
-        error: Exception | None = None,
-    ) -> None:
-        self.evidence = evidence or TeamTaskReviewEvidence()
-        self.error = error
-        self.calls: list[tuple[str, str]] = []
-
-    async def fetch_team_task_evidence(
-        self, tenant_id: str, session_id: str
-    ) -> TeamTaskReviewEvidence:
-        self.calls.append((tenant_id, session_id))
-        if self.error is not None:
-            raise self.error
-        return self.evidence
+            (
+                "update_team_task",
+                {"task_id": "t1", "expected_version": 1, "status": "executing"},
+            ),
+        ):
+            denied = await policy.review(
+                ReviewRequest(
+                    f"tc-{tool}",
+                    tool,
+                    {**base_args, "requires_numerical": True},
+                ),
+                context,
+            )
+            assert denied.decision == ReviewDecision.DENY
+            assert denied.rule == "argument_schema"
 
 
 class GateSpyInvoker:
@@ -447,8 +280,6 @@ class GraphRunResult:
     writer: GateEventWriter
     spies: dict[str, GateSpyInvoker]
     classifier: SpyClassifier
-    solve_source: FakeFormalSolveSource
-    team_source: FakeTeamTaskSource
     request: RuntimeRunRequest
     orchestrator: RunOrchestrator
     session_id: Any
@@ -478,8 +309,6 @@ class ReviewGraphSessionRunner:
         policy = kwargs.get("policy") or ReviewPolicy(
             DeterministicReviewRules.default(skills, catalog), classifier
         )
-        solve_source = kwargs.get("solve_source") or FakeFormalSolveSource()
-        team_source = kwargs.get("team_source") or FakeTeamTaskSource()
         writer = GateEventWriter()
         archive: ArchiveRecorder = kwargs.get("archive") or InMemoryArchiveRecorder()
         tool_names = (
@@ -510,8 +339,6 @@ class ReviewGraphSessionRunner:
             operations=None,
             archive=archive,
             declarations=None,
-            formal_solve_source=solve_source,
-            team_task_source=team_source,
         )
         self.last_execution = execution
         graph = ReActGraph(
@@ -549,8 +376,6 @@ class ReviewGraphSessionRunner:
             writer,
             spies,
             classifier,
-            solve_source,
-            team_source,
             archive,
         )
 
@@ -564,8 +389,6 @@ class ReviewGraphSessionRunner:
             writer,
             spies,
             classifier,
-            solve_source,
-            team_source,
             archive,
         ) = self.build(batches, **kwargs)
         run_id = kwargs.get("run_id") or f"run-{uuid4().hex[:8]}"
@@ -582,8 +405,6 @@ class ReviewGraphSessionRunner:
             writer=writer,
             spies=spies,
             classifier=classifier,
-            solve_source=solve_source,
-            team_source=team_source,
             request=request,
             orchestrator=orchestrator,
             session_id=request.session_id,
@@ -627,8 +448,6 @@ class ReviewGraphSessionRunner:
             writer=prev.writer,
             spies=prev.spies,
             classifier=prev.classifier,
-            solve_source=prev.solve_source,
-            team_source=prev.team_source,
             request=prev.request,
             orchestrator=prev.orchestrator,
             session_id=prev.session_id,
@@ -649,14 +468,9 @@ class TestNumericalGatesGraphFlow:
         for token in FORBIDDEN_TOKENS:
             assert token not in reason
 
-    async def test_submit_without_solve_records_escalates_and_never_prefetches(self) -> None:
+    async def test_submit_without_solve_records_escalates_to_human_gate(self) -> None:
         support = ReviewGraphSessionRunner()
-        solve_source = FakeFormalSolveSource(error=RuntimeError("must not be called"))
-        result = await support.run(
-            [[self.submit_call()]],
-            solve_source=solve_source,
-        )
-        assert solve_source.calls == []
+        result = await support.run([[self.submit_call()]])
         assert result.classifier.calls == []
         assert result.spies["submit_experiment_planning_report"].calls == []
         assert result.snapshot.values.get("pending_gate") is not None
@@ -669,19 +483,16 @@ class TestNumericalGatesGraphFlow:
 
     async def test_parallel_submit_with_other_tools_escalates_without_denial(self) -> None:
         support = ReviewGraphSessionRunner()
-        solve_source = FakeFormalSolveSource(error=RuntimeError("must not be called"))
         result = await support.run(
             [
                 [
                     {"name": "Bash", "args": {"command": "echo 1"}, "id": "tc-bash-p"},
                     self.submit_call(call_id="tc-sub-p"),
                 ]
-            ],
-            solve_source=solve_source,
+            ]
         )
         assert result.reviews_for("Bash")[0]["decision"] == "allow"
         assert result.spies["submit_experiment_planning_report"].calls == []
-        assert solve_source.calls == []
         submit_review = result.reviews_for("submit_experiment_planning_report")[0]
         assert submit_review["decision"] == "escalate"
         assert submit_review["rule"] == "consequential_publication"
@@ -735,86 +546,9 @@ class TestNumericalGatesGraphFlow:
         assert review["decision"] == "deny"
         assert review["rule"] == "capability_whitelist"
 
-    async def test_team_task_completion_gate_and_on_demand_prefetch(self) -> None:
+    async def test_team_task_completion_requires_no_evidence_refs(self) -> None:
         support = ReviewGraphSessionRunner()
-        team_source = FakeTeamTaskSource(
-            TeamTaskReviewEvidence(
-                team_tasks=(
-                    {"id": "tt-num", "requires_numerical": True, "record_refs": []},
-                    {"id": "tt-plain", "requires_numerical": False, "record_refs": []},
-                ),
-                verified_report_ids=frozenset({"report-ok"}),
-            )
-        )
-        solve_source = FakeFormalSolveSource(
-            FormalSolveEvidence(
-                confirmed_runs=(
-                    {"tool_call_id": "tc-solve-9", "run_id": "run-solve-9", "params": {}},
-                )
-            )
-        )
-        no_refs = await support.run(
-            [
-                [
-                    {
-                        "name": "update_team_task",
-                        "args": {"task_id": "tt-num", "expected_version": 1, "status": "completed"},
-                        "id": "u-empty",
-                    }
-                ]
-            ],
-            team_source=team_source,
-            solve_source=solve_source,
-        )
-        assert no_refs.spies["update_team_task"].calls == []
-        decision = no_refs.reviews_for("update_team_task")[0]
-        assert decision["decision"] == "deny"
-        assert decision["rule"] == "numerical_team_task_completion"
-        assert decision["code"] == "NUMERICAL_TASK_EVIDENCE_REQUIRED"
-        assert self.assert_deny_forbidden_tokens(decision["reason"]) is None
-
-        for idx, refs in enumerate((["tc-solve-9"], ["run-solve-9"], ["report-ok"])):
-            ok = await support.run(
-                [
-                    [
-                        {
-                            "name": "update_team_task",
-                            "args": {
-                                "task_id": "tt-num",
-                                "expected_version": 1,
-                                "status": "completed",
-                                "record_refs": refs,
-                            },
-                            "id": f"u-ok-{idx}",
-                        }
-                    ]
-                ],
-                team_source=team_source,
-                solve_source=solve_source,
-            )
-            assert len(ok.spies["update_team_task"].calls) == 1
-            assert ok.reviews_for("update_team_task")[0]["decision"] == "allow"
-
-        plain = await support.run(
-            [
-                [
-                    {
-                        "name": "update_team_task",
-                        "args": {
-                            "task_id": "tt-plain",
-                            "expected_version": 1,
-                            "status": "completed",
-                        },
-                        "id": "u-plain",
-                    }
-                ]
-            ],
-            team_source=team_source,
-            solve_source=solve_source,
-        )
-        assert len(plain.spies["update_team_task"].calls) == 1
-
-        failing_team = await support.run(
+        completed = await support.run(
             [
                 [
                     {
@@ -823,23 +557,37 @@ class TestNumericalGatesGraphFlow:
                             "task_id": "tt-num",
                             "expected_version": 1,
                             "status": "completed",
-                            "record_refs": ["report-ok"],
+                            "record_refs": [],
                         },
-                        "id": "u-fail",
+                        "id": "u-empty",
                     }
                 ]
-            ],
-            team_source=FakeTeamTaskSource(error=RuntimeError("artifact read denied")),
-            solve_source=solve_source,
+            ]
         )
-        assert failing_team.spies["update_team_task"].calls == []
-        assert failing_team.reviews_for("update_team_task")[0]["code"] == (
-            "NUMERICAL_TASK_SCOPE_UNAVAILABLE"
-        )
+        assert len(completed.spies["update_team_task"].calls) == 1
+        assert completed.reviews_for("update_team_task")[0]["decision"] == "allow"
 
-        # Non-completed update_team_task and submit do not trigger team source prefetch.
-        fresh_team = FakeTeamTaskSource()
-        fresh_solve = FakeFormalSolveSource()
+        with_raw_ref = await support.run(
+            [
+                [
+                    {
+                        "name": "update_team_task",
+                        "args": {
+                            "task_id": "tt-num",
+                            "expected_version": 1,
+                            "status": "completed",
+                            "record_refs": [
+                                "raw:11111111-1111-7111-8111-111111111111"
+                            ],
+                        },
+                        "id": "u-raw",
+                    }
+                ]
+            ]
+        )
+        assert len(with_raw_ref.spies["update_team_task"].calls) == 1
+        assert with_raw_ref.reviews_for("update_team_task")[0]["decision"] == "allow"
+
         executing = await support.run(
             [
                 [
@@ -849,55 +597,25 @@ class TestNumericalGatesGraphFlow:
                         "id": "u-exec",
                     }
                 ]
-            ],
-            team_source=fresh_team,
-            solve_source=fresh_solve,
+            ]
         )
         assert executing.spies["update_team_task"].calls
-        assert fresh_team.calls == []
-        assert fresh_solve.calls == []
-
-        fresh_solve2 = FakeFormalSolveSource(error=RuntimeError("must not be called"))
-        submit_only = await support.run(
-            [[self.submit_call()]],
-            team_source=fresh_team,
-            solve_source=fresh_solve2,
-        )
-        assert (
-            submit_only.reviews_for("submit_experiment_planning_report")[0]["decision"]
-            == "escalate"
-        )
-        assert (
-            submit_only.reviews_for("submit_experiment_planning_report")[0]["rule"]
-            == "consequential_publication"
-        )
-        assert fresh_team.calls == []
-        assert fresh_solve2.calls == []
+        assert executing.reviews_for("update_team_task")[0]["decision"] == "allow"
 
     async def test_plain_text_end_and_bash_not_blocked_by_numerical_gates(self) -> None:
         support = ReviewGraphSessionRunner()
-        solve_source = FakeFormalSolveSource(error=RuntimeError("must not be called"))
-        team_source = FakeTeamTaskSource(error=RuntimeError("must not be called"))
-        text_only = await support.run(None, solve_source=solve_source, team_source=team_source)
+        text_only = await support.run(None)
         assert text_only.snapshot.values.get("pending_gate") is None
         assert text_only.reviews_for("submit_experiment_planning_report") == []
-        assert solve_source.calls == []
-        assert team_source.calls == []
 
         bash_ok = await support.run(
-            [[{"name": "Bash", "args": {"command": "python3 draft.py"}, "id": "tc-bash-ok"}]],
-            solve_source=solve_source,
-            team_source=team_source,
+            [[{"name": "Bash", "args": {"command": "python3 draft.py"}, "id": "tc-bash-ok"}]]
         )
         assert len(bash_ok.spies["Bash"].calls) == 1
         assert bash_ok.reviews_for("Bash")[0]["decision"] == "allow"
-        assert solve_source.calls == []
-        assert team_source.calls == []
 
         bash_blocked = await support.run(
-            [[{"name": "Bash", "args": {"command": "cat /docker.sock"}, "id": "tc-bash-den"}]],
-            solve_source=solve_source,
-            team_source=team_source,
+            [[{"name": "Bash", "args": {"command": "cat /docker.sock"}, "id": "tc-bash-den"}]]
         )
         assert bash_blocked.spies["Bash"].calls == []
         bash_review = bash_blocked.reviews_for("Bash")[0]
@@ -913,13 +631,9 @@ class TestNumericalGatesHumanGate:
             "id": call_id,
         }
 
-    async def test_edit_reevaluates_without_solve_prefetch_and_executes_valid_args(self) -> None:
+    async def test_edit_reevaluates_and_executes_valid_args(self) -> None:
         support = ReviewGraphSessionRunner()
-        solve_source = FakeFormalSolveSource(error=RuntimeError("must not be called"))
-        single_initial = await support.run(
-            [[self.submit_call("tc-g-single")]],
-            solve_source=solve_source,
-        )
+        single_initial = await support.run([[self.submit_call("tc-g-single")]])
         assert single_initial.snapshot.values.get("pending_gate") is not None
         assert (
             single_initial.reviews_for("submit_experiment_planning_report")[0]["rule"]
@@ -927,23 +641,18 @@ class TestNumericalGatesHumanGate:
         )
         assert single_initial.classifier.calls == []
         assert single_initial.spies["submit_experiment_planning_report"].calls == []
-        assert solve_source.calls == []
 
         single_edit = await support.resume(
             single_initial,
             InterruptAction.EDIT,
             args=GateFixtures().report_args(goal="编辑后的目标"),
         )
-        assert solve_source.calls == []
         assert single_edit.classifier.calls == []
         assert len(single_edit.spies["submit_experiment_planning_report"].calls) == 1
         assert single_edit.snapshot.values.get("pending_gate") is None
         assert not single_edit.snapshot.interrupts
 
-        legacy_initial = await support.run(
-            [[self.submit_call("tc-g-legacy")]],
-            solve_source=solve_source,
-        )
+        legacy_initial = await support.run([[self.submit_call("tc-g-legacy")]])
         legacy_edit = await support.resume(
             legacy_initial,
             InterruptAction.EDIT,
@@ -961,9 +670,9 @@ class TestNumericalGatesHumanGate:
         )
         assert denied["error"]["details"]["rule"] == "argument_schema"
 
-    async def test_edit_allows_parallel_escalated_submits_without_solve_evidence(self) -> None:
+    async def test_edit_allows_parallel_escalated_submits(self) -> None:
         support = ReviewGraphSessionRunner()
-        support.build(None, solve_source=FakeFormalSolveSource(error=RuntimeError("no fetch")))
+        support.build(None)
         assert support.last_execution is not None
         coordinator = support.last_execution.review
         pending = {
@@ -1025,7 +734,7 @@ class TestNumericalGatesHumanGate:
         assert confirmed.snapshot.values.get("pending_gate") is None
 
 
-class TestUninjectedSourcesCompatibility:
+class TestDefaultStackWithoutEvidenceSources:
     def stack(self) -> ExecutionStack:
         fixtures = GateFixtures()
         catalog = fixtures.catalog()
@@ -1062,14 +771,14 @@ class TestUninjectedSourcesCompatibility:
             "tenant_id": str(uuid4()),
             "user_id": str(uuid4()),
             "session_id": str(uuid4()),
-            "request_id": "req-uninjected",
-            "run_id": "run-uninjected",
+            "request_id": "req-default-stack",
+            "run_id": "run-default-stack",
             "active_skills": ["numerical_modeling"],
             "review_mode": ReviewMode.AUTO.value,
             "messages": [AIMessage(content="", tool_calls=tool_calls)],
         }
 
-    async def test_no_team_source_keeps_non_numerical_completion_unchanged(self) -> None:
+    async def test_team_task_completion_allowed_without_evidence_sources(self) -> None:
         stack = self.stack()
         updates = await stack.review.auto_review(
             self.state(
@@ -1077,20 +786,20 @@ class TestUninjectedSourcesCompatibility:
                     {
                         "name": "update_team_task",
                         "args": {
-                            "task_id": "tt-plain",
+                            "task_id": "tt-num",
                             "expected_version": 1,
                             "status": "completed",
                         },
-                        "id": "tc-uninjected-task",
+                        "id": "tc-default-task",
                     }
                 ]
             )
         )
         decision = updates["pending_review"]["decisions"][0]
         assert decision["rule"] != "numerical_team_task_completion"
-        assert decision["decision"] != ReviewDecision.DENY.value
+        assert decision["decision"] == ReviewDecision.ALLOW.value
 
-    async def test_no_solve_source_still_escalates_submit_to_human_gate(self) -> None:
+    async def test_submit_escalates_to_human_gate_without_evidence_sources(self) -> None:
         stack = self.stack()
         updates = await stack.review.auto_review(
             self.state(
@@ -1098,7 +807,7 @@ class TestUninjectedSourcesCompatibility:
                     {
                         "name": "submit_experiment_planning_report",
                         "args": GateFixtures().report_args(),
-                        "id": "tc-uninjected-submit",
+                        "id": "tc-default-submit",
                     }
                 ]
             )

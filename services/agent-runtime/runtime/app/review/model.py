@@ -34,11 +34,6 @@ class ReviewContext:
     window_seconds: int = 60
     max_tool_calls: int | None = None
     batch_tool_calls: tuple[Mapping[str, Any], ...] = ()
-    confirmed_solve_runs: tuple[Mapping[str, Any], ...] = ()
-    solve_records_loaded: bool = True
-    team_tasks: tuple[Mapping[str, Any], ...] = ()
-    team_tasks_loaded: bool = True
-    verified_planning_report_ids: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)

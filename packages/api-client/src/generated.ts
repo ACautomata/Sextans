@@ -579,7 +579,6 @@ export interface components {
       id: string;
       parent_task_id: string | null;
       record_refs: string[];
-      requires_numerical?: boolean;
       research_task_id: string;
       result: string | null;
       status: components["schemas"]["TeamTaskStatusEnum"];

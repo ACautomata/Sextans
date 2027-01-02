@@ -43,7 +43,6 @@ from runtime.app.hotnote.repository import HotNoteReader
 from runtime.app.operations import InMemoryOperationStore, OperationStore
 from runtime.app.presentation import PresentationReviewer
 from runtime.app.review.policy import ReviewPolicy
-from runtime.app.review.ports import FormalSolveRecordSource, TeamTaskReviewSource
 from runtime.app.skills.activation import SkillActivationCommands
 from runtime.app.skills.catalog import ToolCatalog
 from runtime.app.skills.prompt import AgentPromptBuilder
@@ -70,8 +69,6 @@ class ExecutionStack:
         presentation: PresentationReviewer | None = None,
         interface_prompt: str = "",
         tool_result_retention: ToolResultRetention | None = None,
-        formal_solve_source: FormalSolveRecordSource | None = None,
-        team_task_source: TeamTaskReviewSource | None = None,
         compaction_config: CompactionConfig | None = None,
         projection_repository: ProjectionRepository | None = None,
         archive_sequence_lookup: ArchiveSequenceLookup | None = None,
@@ -129,8 +126,6 @@ class ExecutionStack:
             skill_tools,
             review_journal,
             InterfacePresentationReview(presentation),
-            formal_solve_source=formal_solve_source,
-            team_task_source=team_task_source,
         )
         self.tools = ToolExecutionCoordinator(
             skill_tools, runner, journal, ledger, reporter, messages

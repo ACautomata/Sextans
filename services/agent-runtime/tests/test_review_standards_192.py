@@ -52,3 +52,20 @@ class TestPlanningDeVerificationRemovals:
             review_rules_module.DeterministicReviewRules.default
         )
         assert ArtifactPublisher is not None
+
+
+class TestTeamTaskEvidenceGateRemovals:
+    def test_rule_context_fields_and_sources_removed(self) -> None:
+        assert not hasattr(review_rules_module, "NumericalTeamTaskCompletionRule")
+        assert "NumericalTeamTaskCompletionRule" not in inspect.getsource(review_rules_module)
+        assert "NumericalTeamTaskCompletionRule" not in inspect.getsource(
+            review_rules_module.DeterministicReviewRules.default
+        )
+        for field in (
+            "confirmed_solve_runs",
+            "solve_records_loaded",
+            "team_tasks",
+            "team_tasks_loaded",
+            "verified_planning_report_ids",
+        ):
+            assert field not in ReviewContext.__dataclass_fields__

@@ -503,7 +503,6 @@ class TeamTask(models.Model):
     parent_task_id = models.UUIDField(null=True, blank=True)
     title = models.TextField()
     detail = models.TextField(default="")
-    requires_numerical = models.BooleanField(default=False)
     creator_actor_id = models.TextField()
     assignee_actor_id = models.TextField()
     status = models.TextField(default="pending")

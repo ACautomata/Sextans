@@ -25,13 +25,12 @@ class FakeGateway:
                 "task": {
                     "id": str(uuid4()),
                     "title": payload.get("title", "") if payload else "",
-                    "requires_numerical": bool(
-                        payload and payload.get("requires_numerical")
-                    ),
+                    "detail": payload.get("detail", "") if payload else "",
+                    "assignee_actor_id": "main",
                 },
                 "tasks": [
-                    {"id": str(uuid4()), "title": "数值任务", "requires_numerical": True},
-                    {"id": str(uuid4()), "title": "普通任务", "requires_numerical": False},
+                    {"id": str(uuid4()), "title": "求解吸附自由能"},
+                    {"id": str(uuid4()), "title": "整理背景文献"},
                 ],
             },
         )
@@ -42,7 +41,7 @@ class FakeGateway:
         self.update_calls.append((task_id, board_task_id, payload))
         return SimpleNamespace(
             status_code=200,
-            json=lambda: {"task": {"requires_numerical": True, **payload}},
+            json=lambda: {"task": {"id": board_task_id, **payload}},
         )
 
 
@@ -54,8 +53,8 @@ class FakeErrors:
         return {"ok": False, "status_code": response.status_code}
 
 
-class TestCollaborationRequiresNumerical:
-    async def test_create_forwards_flag_and_list_returns_it(
+class TestCollaborationBoardAdapter:
+    async def test_create_payload_and_list_omit_numerical_requirement_flag(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         session_id = str(uuid4())
@@ -69,26 +68,28 @@ class TestCollaborationRequiresNumerical:
         adapter = CollaborationBoardAdapter(gateway, FakeErrors())
 
         result = await adapter.create(
-            title="正式求解任务",
+            title="求解吸附自由能",
             assignee_actor_id="main",
-            requires_numerical=True,
+            detail="正式数值计算任务",
         )
         assert result["ok"] is True
         assert gateway.calls[-1][0] == "team-tasks"
         body = gateway.calls[-1][1]
-        assert body is not None and body["requires_numerical"] is True
-
-        default_result = await adapter.create(
-            title="普通任务", assignee_actor_id="main"
-        )
-        default_body = gateway.calls[-1][1]
-        assert default_result["ok"] is True
-        assert default_body is not None and default_body["requires_numerical"] is False
+        assert body is not None
+        assert body["title"] == "求解吸附自由能"
+        assert body["assignee_actor_id"] == "main"
+        assert "requires_numerical" not in body
 
         listed = await adapter.list()
         assert listed["ok"] is True
-        assert [t["requires_numerical"] for t in listed["tasks"]] == [True, False]
+        assert [task["title"] for task in listed["tasks"]] == ["求解吸附自由能", "整理背景文献"]
 
+        with pytest.raises(TypeError):
+            await adapter.create(
+                title="求解吸附自由能",
+                assignee_actor_id="main",
+                requires_numerical=True,
+            )
         with pytest.raises(TypeError):
             await adapter.update(
                 task_id=str(uuid4()),
@@ -97,7 +98,7 @@ class TestCollaborationRequiresNumerical:
                 requires_numerical=False,
             )
 
-    async def test_fastmcp_schemas_expose_create_only_flag(self) -> None:
+    async def test_fastmcp_schemas_do_not_expose_numerical_requirement_flag(self) -> None:
         settings = Settings(
             internal_jwt_secret="test-internal-jwt-secret",
             control_plane_url="http://127.0.0.1:9",
@@ -105,11 +106,6 @@ class TestCollaborationRequiresNumerical:
         mcp = CollaborationMcpServer(settings, FakeGateway()).build()
         create_tool = await mcp.get_tool("create_team_task")
         update_tool = await mcp.get_tool("update_team_task")
-        create_schema = create_tool.parameters
-        update_schema = update_tool.parameters
-        assert "requires_numerical" in create_schema["properties"]
-        prop = create_schema["properties"]["requires_numerical"]
-        assert prop["type"] == "boolean"
-        assert prop.get("default", False) is False
-        assert "requires_numerical" not in create_schema.get("required", [])
-        assert "requires_numerical" not in update_schema["properties"]
+        assert "requires_numerical" not in create_tool.parameters["properties"]
+        assert "requires_numerical" not in create_tool.parameters.get("required", [])
+        assert "requires_numerical" not in update_tool.parameters["properties"]

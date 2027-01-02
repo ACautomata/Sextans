@@ -27,9 +27,6 @@ BEGIN
         GRANT USAGE ON SCHEMA session TO agent_runtime;
         REVOKE DELETE, UPDATE, TRUNCATE, TRIGGER ON ALL TABLES IN SCHEMA session FROM agent_runtime;
         GRANT SELECT, INSERT ON session.raw_archive_record TO agent_runtime;
-        IF to_regclass('session.team_task') IS NOT NULL THEN
-            GRANT SELECT ON session.team_task TO agent_runtime;
-        END IF;
         REVOKE ALL ON SCHEMA identity, mcp_memory FROM agent_runtime;
     END IF;
 END $$;
