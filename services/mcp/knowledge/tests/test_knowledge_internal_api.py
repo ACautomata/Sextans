@@ -5,6 +5,7 @@ from datetime import UTC, datetime
 from uuid import UUID
 
 import httpx
+import psycopg
 import pytest
 from knowledge.adapter.parsers.registry import KnowledgeParserRegistry
 from knowledge.adapter.storage.memory import InMemoryObjectStore
@@ -18,6 +19,7 @@ from knowledge.worker.ingest_worker import IngestWorker
 from knowledge_support import (
     TENANT_A,
     TENANT_B,
+    TEST_CONNINFO,
     TEST_DATABASE_URL,
     TEST_JWT_SECRET,
     USER_ID,
@@ -311,3 +313,202 @@ class TestKnowledgeInternalApi:
             "document_id"
         ]
 
+
+    async def test_retry_requeues_failed_document_and_worker_indexes_it(
+        self, internal_api, repository, embedder
+    ):
+        client, store = internal_api
+        created = await client.post(
+            "/internal/documents",
+            headers=self.headers(),
+            json=self.payload(
+                corpus={"name": "重试报告库", "visibility": "tenant", "allowed_roles": []},
+                documents=[
+                    self.document_payload("retry-report.md", MARKDOWN_REPORT, title="重试报告")
+                ],
+            ),
+        )
+        corpus_id = created.json()["corpus"]["corpus_id"]
+        document_id = created.json()["documents"][0]["document_id"]
+        failing = IngestWorker(
+            repository,
+            FailingOnceObjectStore(store),
+            KnowledgeParserRegistry.create(),
+            Chunker(),
+            embedder,
+        )
+        assert await failing.process_once() == 1
+        failed = await client.get(
+            f"/internal/documents?corpus_id={corpus_id}", headers=self.headers()
+        )
+        assert failed.json()["documents"][0]["status"] == "failed"
+        assert failed.json()["documents"][0]["error"] == "对象存储暂不可用"
+
+        retried = await client.post(
+            f"/internal/documents/{document_id}/retry", headers=self.headers()
+        )
+        assert retried.status_code == 200
+        document = retried.json()["document"]
+        assert document["document_id"] == document_id
+        assert document["status"] == "pending"
+        assert document["error"] is None
+
+        pending = await client.get(
+            f"/internal/documents?corpus_id={corpus_id}", headers=self.headers()
+        )
+        assert pending.json()["documents"][0]["status"] == "pending"
+        assert pending.json()["documents"][0]["error"] is None
+
+        worker = IngestWorker(
+            repository, store, KnowledgeParserRegistry.create(), Chunker(), embedder
+        )
+        assert await worker.process_once() == 1
+        indexed = await client.get(
+            f"/internal/documents?corpus_id={corpus_id}", headers=self.headers()
+        )
+        assert indexed.json()["documents"][0]["status"] == "indexed"
+
+        engine = RetrievalEngine(
+            repository, embedder, options=RetrievalOptions(fallback_enabled=False)
+        )
+        found = await SearchKnowledge(repository, engine).execute(
+            TENANT_A, "member", "磷酸锰铁锂正极材料"
+        )
+        assert {card.title for card in found.passages} == {"重试报告"}
+
+    async def test_retry_rejects_documents_that_are_not_failed_and_unknown_documents(
+        self, internal_api
+    ):
+        client, _ = internal_api
+        created = await client.post(
+            "/internal/documents",
+            headers=self.headers(),
+            json=self.payload(
+                corpus={"name": "重试报告库", "visibility": "tenant", "allowed_roles": []},
+                documents=[self.document_payload("pending-report.md", MARKDOWN_REPORT)],
+            ),
+        )
+        document_id = created.json()["documents"][0]["document_id"]
+
+        conflict = await client.post(
+            f"/internal/documents/{document_id}/retry", headers=self.headers()
+        )
+        assert conflict.status_code == 409
+        assert conflict.json()["code"] == "CONFLICT"
+
+        unknown = await client.post(
+            "/internal/documents/0190f000-0000-7000-8000-0000000000ff/retry",
+            headers=self.headers(),
+        )
+        assert unknown.status_code == 404
+        assert unknown.json()["code"] == "NOT_FOUND"
+
+        invalid = await client.post(
+            "/internal/documents/not-a-uuid/retry", headers=self.headers()
+        )
+        assert invalid.status_code == 400
+        assert invalid.json()["code"] == "INVALID_INPUT"
+
+        unauthenticated = await client.post(f"/internal/documents/{document_id}/retry")
+        assert unauthenticated.status_code == 401
+
+        other_tenant = await client.post(
+            f"/internal/documents/{document_id}/retry",
+            headers=self.headers(tenant_id=TENANT_B),
+        )
+        assert other_tenant.status_code == 404
+
+    async def test_unpublish_removes_document_from_retrieval_but_keeps_object_and_chunks(
+        self, internal_api, repository, embedder
+    ):
+        client, store = internal_api
+        created = await client.post(
+            "/internal/documents",
+            headers=self.headers(),
+            json=self.payload(
+                corpus={"name": "下架报告库", "visibility": "tenant", "allowed_roles": []},
+                documents=[
+                    self.document_payload(
+                        "unpublish-report.md", MARKDOWN_REPORT, title="待下架报告"
+                    )
+                ],
+            ),
+        )
+        corpus_id = created.json()["corpus"]["corpus_id"]
+        document_id = created.json()["documents"][0]["document_id"]
+        worker = IngestWorker(
+            repository, store, KnowledgeParserRegistry.create(), Chunker(), embedder
+        )
+        assert await worker.process_once() == 1
+        engine = RetrievalEngine(
+            repository, embedder, options=RetrievalOptions(fallback_enabled=False)
+        )
+        before = await SearchKnowledge(repository, engine).execute(
+            TENANT_A, "member", "磷酸锰铁锂正极材料"
+        )
+        assert {card.title for card in before.passages} == {"待下架报告"}
+
+        document = await repository.get_document(TENANT_A, UUID(document_id))
+        assert document is not None and document.object_key
+        with psycopg.connect(TEST_CONNINFO, autocommit=True) as conn:
+            chunks_before = conn.execute(
+                "SELECT count(*) FROM chunk WHERE document_id = %s", (document.id,)
+            ).fetchone()[0]
+        assert chunks_before >= 1
+
+        unpublished = await client.post(
+            f"/internal/documents/{document_id}/unpublish", headers=self.headers()
+        )
+        assert unpublished.status_code == 200
+        assert unpublished.json()["document"]["status"] == "archived"
+
+        after = await SearchKnowledge(repository, engine).execute(
+            TENANT_A, "member", "磷酸锰铁锂正极材料"
+        )
+        assert after.passages == []
+        assert await store.exists(document.object_key)
+        with psycopg.connect(TEST_CONNINFO, autocommit=True) as conn:
+            chunks_after = conn.execute(
+                "SELECT count(*) FROM chunk WHERE document_id = %s", (document.id,)
+            ).fetchone()[0]
+        assert chunks_after == chunks_before
+        corpora = await client.get("/internal/corpora", headers=self.headers())
+        listed = next(
+            item for item in corpora.json()["corpora"] if item["corpus_id"] == corpus_id
+        )
+        assert listed["document_count"] == 0
+
+        again = await client.post(
+            f"/internal/documents/{document_id}/unpublish", headers=self.headers()
+        )
+        assert again.status_code == 200
+        assert again.json()["document"]["status"] == "archived"
+
+        unknown = await client.post(
+            "/internal/documents/0190f000-0000-7000-8000-0000000000ff/unpublish",
+            headers=self.headers(),
+        )
+        assert unknown.status_code == 404
+        assert unknown.json()["code"] == "NOT_FOUND"
+
+
+class FailingOnceObjectStore:
+    """Object store whose first read fails, then delegates to the wrapped store."""
+
+    def __init__(self, inner: InMemoryObjectStore) -> None:
+        self._inner = inner
+        self._failed = False
+
+    async def put(
+        self, key: str, data: bytes, content_type: str = "application/octet-stream"
+    ) -> None:
+        await self._inner.put(key, data, content_type)
+
+    async def get(self, key: str) -> bytes:
+        if not self._failed:
+            self._failed = True
+            raise RuntimeError("对象存储暂不可用")
+        return await self._inner.get(key)
+
+    async def exists(self, key: str) -> bool:
+        return await self._inner.exists(key)

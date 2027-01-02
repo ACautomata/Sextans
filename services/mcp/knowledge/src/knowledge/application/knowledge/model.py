@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any
 from uuid import UUID
@@ -51,6 +51,14 @@ class ScannedDocumentUnsupported(InvalidKnowledgeSource):
 
 class CorpusNotFound(InvalidKnowledgeSource):
     """Raised when an ingestion targets a corpus the tenant does not own."""
+
+
+class DocumentNotFound(InvalidKnowledgeSource):
+    """Raised when a document operation targets a document the tenant does not own."""
+
+
+class DocumentNotRetryable(InvalidKnowledgeSource):
+    """Raised when retrying a document that is not in the failed state."""
 
 
 class EmbeddingDimensionMismatch(ValueError):
@@ -212,6 +220,13 @@ class Document:
     @property
     def is_indexed(self) -> bool:
         return self.status == "indexed"
+
+    def retry(self, now: datetime) -> Document:
+        """Re-enqueue a failed document for indexing, clearing its failure reason."""
+        if self.status != "failed":
+            raise DocumentNotRetryable("只有失败的文档可以重试")
+        metadata = {key: value for key, value in self.metadata.items() if key != "error"}
+        return replace(self, status="pending", metadata=metadata, updated_at=now)
 
 
 @dataclass(frozen=True)
