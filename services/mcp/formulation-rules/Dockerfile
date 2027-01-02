@@ -21,7 +21,6 @@ COPY packages/contracts/pyproject.toml ./packages/contracts/pyproject.toml
 COPY packages/common/pyproject.toml ./packages/common/pyproject.toml
 COPY packages/llm-provider/pyproject.toml ./packages/llm-provider/pyproject.toml
 COPY services/mcp/experiment-templates/pyproject.toml ./services/mcp/experiment-templates/pyproject.toml
-COPY services/mcp/memory/pyproject.toml ./services/mcp/memory/pyproject.toml
 COPY services/mcp/collaboration/pyproject.toml ./services/mcp/collaboration/pyproject.toml
 COPY services/mcp/numerics/pyproject.toml ./services/mcp/numerics/pyproject.toml
 COPY services/mcp/planning/pyproject.toml ./services/mcp/planning/pyproject.toml

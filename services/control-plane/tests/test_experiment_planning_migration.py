@@ -216,12 +216,11 @@ class TestExperimentPlanningBaseline:
         self, database: PlanningDatabase, tmp_path: Path
     ) -> None:
         with psycopg.connect(database.db_dsn(), autocommit=True) as conn:
-            for role in ("control_plane", "agent_runtime", "mcp_memory", "mcp_memory_read"):
+            for role in ("control_plane", "agent_runtime"):
                 conn.execute(
                     f'DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = \'{role}\')'
                     f" THEN CREATE ROLE {role} NOLOGIN; END IF; END $$"
                 )
-            conn.execute("CREATE SCHEMA IF NOT EXISTS mcp_memory AUTHORIZATION mcp_memory")
             conn.execute("ALTER SCHEMA session OWNER TO control_plane")
             conn.execute("ALTER SCHEMA identity OWNER TO control_plane")
             for table in ("session", "artifact", "tool_call", "raw_archive_record"):
@@ -232,24 +231,12 @@ class TestExperimentPlanningBaseline:
             conn.execute(
                 "ALTER FUNCTION session.complete_raw_archive_record(uuid) OWNER TO control_plane"
             )
-            for table in ("hot_note_current", "hot_note_revision", "memory_index_revision"):
-                conn.execute(
-                    f"CREATE TABLE IF NOT EXISTS mcp_memory.{table} (id integer)"
-                )
-                conn.execute(f"ALTER TABLE mcp_memory.{table} OWNER TO mcp_memory")
             conn.execute(
                 "CREATE TABLE IF NOT EXISTS session.raw_archive_search_entry ("
                 "record_id uuid PRIMARY KEY, content_text text)"
             )
             conn.execute(
                 "ALTER TABLE session.raw_archive_search_entry OWNER TO control_plane"
-            )
-            conn.execute(
-                "CREATE OR REPLACE VIEW mcp_memory.raw_archive_canonical_scoped "
-                "AS SELECT record_id FROM session.raw_archive_search_entry"
-            )
-            conn.execute(
-                "ALTER VIEW mcp_memory.raw_archive_canonical_scoped OWNER TO mcp_memory"
             )
 
         three_sql = (INITDB_DIR / "03-existing-database-provisioning.sql").read_text(

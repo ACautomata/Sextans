@@ -14,18 +14,13 @@ os.environ.setdefault("POSTGRES_PASSWORD", "postgres")
 os.environ.setdefault("POSTGRES_TEST_DB", f"test_sextans_runtime_{os.getpid()}")
 os.environ.setdefault("DATABASE_URL", "postgresql://postgres:postgres@127.0.0.1:5432/sextans")
 
-import sys  # noqa: E402
-from pathlib import Path  # noqa: E402
-
-sys.path.insert(0, str(Path(__file__).parents[2] / "mcp/memory/tests"))
-
 import django  # noqa: E402
 
 django.setup()
 
 from services.control_plane_test_database import ControlPlaneTestDatabase  # noqa: E402
 
-ControlPlaneTestDatabase.prepare(include_memory=True)
+ControlPlaneTestDatabase.prepare()
 
 import pytest  # noqa: E402
 from adapter.storage.archive import InMemoryRawObjectStore  # noqa: E402

@@ -234,11 +234,11 @@ class TestArchiveSearchIndex:
             )
 
     @pytest.mark.django_db(databases=["default", "session"], transaction=True)
-    def test_runtime_and_memory_role_grants_on_search_table(self) -> None:
+    def test_runtime_role_grants_on_search_table(self) -> None:
         tenant = create_tenant()
         user = create_user("member", tenant)
         session = create_session_row(user)
-        record = DjangoRawArchiveRepository().append(
+        DjangoRawArchiveRepository().append(
             RawArchiveDraft.create(
                 tenant_id=tenant.id,
                 user_id=user.id,
@@ -270,32 +270,6 @@ class TestArchiveSearchIndex:
                 (str(uuid4()), str(tenant.id), str(user.id), str(session.id), "b" * 64),
             )
             assert cursor.rowcount == 1
-            conn.execute("ROLLBACK")
-
-            conn.execute("BEGIN")
-            conn.execute("SET LOCAL ROLE mcp_memory")
-            count = conn.execute(
-                "SELECT count(*) FROM session.raw_archive_search_entry WHERE record_id=%s",
-                (str(record.id),),
-            ).fetchone()[0]
-            assert count == 1
-            with pytest.raises(psycopg.errors.InsufficientPrivilege):
-                conn.execute(
-                    "INSERT INTO session.raw_archive_search_entry ("
-                    "record_id,tenant_id,user_id,session_id,actor_kind,actor_id,role,kind,"
-                    "sequence,content_text,tsv_bigram,sha256,byte_length,created_at) "
-                    "VALUES (gen_random_uuid(),gen_random_uuid(),gen_random_uuid(),"
-                    "gen_random_uuid(),'main_assistant','main','member','tool.result',"
-                    "998,'x',to_tsvector('simple','x'),'c',1,now())"
-                )
-            conn.execute("ROLLBACK")
-
-            conn.execute("BEGIN")
-            conn.execute("SET LOCAL ROLE mcp_memory_read")
-            with pytest.raises(psycopg.errors.InsufficientPrivilege):
-                conn.execute(
-                    "SELECT count(*) FROM session.raw_archive_search_entry"
-                )
             conn.execute("ROLLBACK")
 
         with connections["session"].cursor() as cursor:
@@ -556,7 +530,7 @@ class TestControlPlaneRoleProvisioning:
             "from django.db import connections; "
             "from services.control_plane_test_database import "
             "ControlPlaneTestDatabasePreparer; "
-            "ControlPlaneTestDatabasePreparer().prepare(include_memory=True); "
+            "ControlPlaneTestDatabasePreparer().prepare(); "
             "connections.close_all()"
         )
         try:
@@ -570,10 +544,10 @@ class TestControlPlaneRoleProvisioning:
                     row[0]
                     for row in conn.execute(
                         "SELECT rolname FROM pg_roles WHERE rolname = ANY(%s)",
-                        (["agent_runtime", "mcp_memory", "mcp_memory_read"],),
+                        (["agent_runtime"],),
                     ).fetchall()
                 }
-                assert roles == {"agent_runtime", "mcp_memory", "mcp_memory_read"}
+                assert roles == {"agent_runtime"}
 
                 conn.execute("BEGIN")
                 conn.execute("SET LOCAL ROLE agent_runtime")
@@ -588,21 +562,6 @@ class TestControlPlaneRoleProvisioning:
                 )
                 with pytest.raises(psycopg.errors.InsufficientPrivilege):
                     conn.execute("DELETE FROM session.raw_archive_search_entry")
-                conn.execute("ROLLBACK")
-
-                conn.execute("BEGIN")
-                conn.execute("SET LOCAL ROLE mcp_memory")
-                conn.execute("SELECT count(*) FROM session.raw_archive_search_entry").fetchone()
-                with pytest.raises(psycopg.errors.InsufficientPrivilege):
-                    conn.execute(
-                        "INSERT INTO session.raw_archive_search_entry DEFAULT VALUES"
-                    )
-                conn.execute("ROLLBACK")
-
-                conn.execute("BEGIN")
-                conn.execute("SET LOCAL ROLE mcp_memory_read")
-                with pytest.raises(psycopg.errors.InsufficientPrivilege):
-                    conn.execute("SELECT count(*) FROM session.raw_archive_search_entry")
                 conn.execute("ROLLBACK")
         finally:
             with psycopg.connect(admin_dsn, autocommit=True) as admin:

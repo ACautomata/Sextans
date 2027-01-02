@@ -1,7 +1,7 @@
 """#126 acceptance through public service seams with a deterministic scripted model.
 
-The MCP domain services, Control Plane ASGI app, memory MCP, archive API and
-event objects are exercised at their real HTTP/application boundaries. The
+The MCP domain services, Control Plane ASGI app, built-in memory tools, archive
+API and event objects are exercised at their real HTTP/application boundaries. The
 scripted tool model is intentionally deterministic test input; these tests do
 not measure real-LLM quality or behavior.
 """

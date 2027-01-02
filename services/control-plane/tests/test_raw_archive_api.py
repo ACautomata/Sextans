@@ -442,10 +442,6 @@ class TestRawArchiveApi:
         assert (
             client.get(path, HTTP_AUTHORIZATION=f"Bearer {token(task=uuid4())}").status_code == 403
         )
-        assert (
-            client.get(path, HTTP_AUTHORIZATION=f"Bearer {token(scope='mcp:memory')}").status_code
-            == 401
-        )
         response = client.get(path, HTTP_AUTHORIZATION=f"Bearer {token()}")
         assert response.status_code == 200
         body = response.json()

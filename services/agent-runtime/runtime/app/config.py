@@ -56,8 +56,6 @@ class Settings:
     mcp_formulation_scope: str = "mcp:formulation"
     mcp_templates_url: str = "http://localhost:8006/mcp"
     mcp_templates_scope: str = "mcp:templates"
-    mcp_memory_url: str = "http://localhost:8007/mcp"
-    mcp_memory_scope: str = "mcp:memory"
     mcp_collaboration_url: str = "http://localhost:8008/mcp"
     mcp_collaboration_scope: str = "mcp:collaboration"
     mcp_numerics_url: str = "http://localhost:8014/mcp"
@@ -227,13 +225,6 @@ class Settings:
                 **shared,
             ),
             McpServerConfig(
-                name="memory",
-                url=self.mcp_memory_url,
-                scope=self.mcp_memory_scope,
-                timeout_seconds=self.mcp_timeout_seconds,
-                **shared,
-            ),
-            McpServerConfig(
                 name="numerics",
                 url=self.mcp_numerics_url,
                 scope=self.mcp_numerics_scope,
@@ -340,8 +331,6 @@ class Settings:
             mcp_formulation_scope=env.get("MCP_FORMULATION_SCOPE", "mcp:formulation"),
             mcp_templates_url=env.get("MCP_TEMPLATES_URL", "http://localhost:8006/mcp"),
             mcp_templates_scope=env.get("MCP_TEMPLATES_SCOPE", "mcp:templates"),
-            mcp_memory_url=env.get("MCP_MEMORY_URL", "http://localhost:8007/mcp"),
-            mcp_memory_scope=env.get("MCP_MEMORY_SCOPE", "mcp:memory"),
             mcp_collaboration_url=env.get("MCP_COLLABORATION_URL", "http://localhost:8008/mcp"),
             mcp_collaboration_scope=env.get("MCP_COLLABORATION_SCOPE", "mcp:collaboration"),
             mcp_numerics_url=env.get("MCP_NUMERICS_URL", "http://localhost:8014/mcp"),

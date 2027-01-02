@@ -235,13 +235,6 @@ BEGIN
     IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'control_plane') THEN
         GRANT SELECT, INSERT ON session.raw_archive_search_entry TO control_plane;
     END IF;
-    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'mcp_memory') THEN
-        GRANT USAGE ON SCHEMA session TO mcp_memory;
-        GRANT SELECT ON session.raw_archive_search_entry TO mcp_memory;
-    END IF;
-    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'mcp_memory_read') THEN
-        REVOKE ALL ON session.raw_archive_search_entry FROM mcp_memory_read;
-    END IF;
 END $$;
 """
 
@@ -268,21 +261,6 @@ BEGIN
         GRANT SELECT, INSERT ON session.raw_archive_record TO agent_runtime;
         GRANT EXECUTE ON FUNCTION session.complete_raw_archive_record(uuid) TO agent_runtime;
         REVOKE ALL ON SCHEMA identity FROM agent_runtime;
-    END IF;
-    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'mcp_memory') THEN
-        GRANT USAGE ON SCHEMA identity, session TO mcp_memory;
-        IF to_regclass('identity.user') IS NOT NULL THEN
-            EXECUTE 'GRANT SELECT ON identity.user TO mcp_memory';
-        END IF;
-        IF to_regclass('session.session') IS NOT NULL THEN
-            EXECUTE 'GRANT SELECT ON session.session TO mcp_memory';
-        END IF;
-        IF to_regclass('session.raw_archive_record') IS NOT NULL THEN
-            EXECUTE 'GRANT SELECT ON session.raw_archive_record TO mcp_memory';
-        END IF;
-    END IF;
-    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'mcp_memory_read') THEN
-        REVOKE ALL ON session.raw_archive_record FROM mcp_memory_read;
     END IF;
     IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'control_plane') THEN
         GRANT UPDATE ON session.raw_archive_record TO control_plane;

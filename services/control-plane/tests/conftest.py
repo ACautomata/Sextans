@@ -23,7 +23,7 @@ os.environ.setdefault("POSTGRES_TEST_DB", f"test_sextans_cp_{os.getpid()}")
 
 django.setup()
 
-ControlPlaneTestDatabase.prepare(include_memory=True)
+ControlPlaneTestDatabase.prepare()
 
 
 class TestDatabase:
