@@ -81,6 +81,18 @@ export interface components {
 
 export interface operations {
   "api_admin_audit_logs_retrieve": {
+    parameters: {
+      query: {
+        action?: string;
+        from?: string;
+        limit?: number;
+        offset?: number;
+        outcome?: string;
+        resource_id?: string;
+        resource_type?: string;
+        to?: string;
+      };
+    };
     responses: {
       200: {
         content: {

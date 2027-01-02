@@ -11,6 +11,7 @@ from application.audit.model import (
     AuditAction,
     AuditContext,
     AuditEntry,
+    AuditError,
     AuditForbidden,
     AuditOutcome,
     AuditQuery,
@@ -156,6 +157,13 @@ class TestAudit:
         assert AuditAction.TOOL_CALL_REVIEWED == "tool_call.reviewed"
         assert not any(action.name.startswith("HANDOFF_") for action in AuditAction)
 
+    def test_audit_query_rejects_a_reversed_time_range(self) -> None:
+        start = datetime(2026, 1, 1, tzinfo=UTC)
+        with pytest.raises(AuditError):
+            AuditQuery(created_from=start + timedelta(hours=1), created_to=start)
+        query = AuditQuery(created_from=start, created_to=start)
+        assert query.created_from == query.created_to == start
+
     def test_list_audit_logs_requires_an_active_admin_account(self) -> None:
         repo = InMemoryAuditRepository()
         repo.entries.append(
@@ -244,6 +252,40 @@ class TestAudit:
         page = repo.list_for_tenant(TENANT_A, limit=1, offset=1)
         assert len(page) == 1
         assert page[0].id == all_a[1].id
+
+    @pytest.mark.django_db(databases=["default", "session"])
+    def test_audit_repository_filters_by_time_range(self) -> None:
+        repo = DjangoAuditRepository()
+        recorder = AuditRecorder(repo)
+        base = datetime(2026, 1, 1, 12, 0, tzinfo=UTC)
+        entries = [
+            recorder.record(
+                tenant_id=TENANT_A,
+                actor_id=uuid4(),
+                action=AuditAction.LOGIN,
+                now=base + timedelta(hours=index),
+            )
+            for index in range(3)
+        ]
+
+        window = [entries[2].id, entries[1].id]
+        for listed in (
+            repo.list_for_tenant(
+                TENANT_A,
+                created_from=base + timedelta(hours=1),
+                created_to=base + timedelta(hours=2),
+            ),
+            repo.list_all(
+                created_from=base + timedelta(hours=1),
+                created_to=base + timedelta(hours=2),
+            ),
+        ):
+            assert [entry.id for entry in listed] == window
+
+        after = repo.list_for_tenant(TENANT_A, created_from=base + timedelta(hours=2))
+        assert [entry.id for entry in after] == [entries[2].id]
+        before = repo.list_for_tenant(TENANT_A, created_to=base)
+        assert [entry.id for entry in before] == [entries[0].id]
 
     @pytest.mark.django_db(databases=["default", "session"])
     def test_list_audit_logs_for_an_admin_account_spans_all_tenants(self) -> None:
