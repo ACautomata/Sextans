@@ -3,7 +3,8 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Sequence
-from typing import Any
+from typing import Any, Protocol
+from uuid import UUID
 
 from runtime.app.context import ContextBudget
 from runtime.app.memory.card import (
@@ -13,6 +14,7 @@ from runtime.app.memory.card import (
     MemoryCardState,
 )
 from runtime.app.memory.errors import MemoryInvalidInput, MemoryPinnedBudgetExceeded
+from runtime.app.memory.repository import MemoryCardRepository
 
 DEFAULT_L0_TOKEN_BUDGET = 2000
 L0_HEADER = (
@@ -114,3 +116,23 @@ class MemoryL0Layout:
             ),
             details=details,
         )
+
+
+class MemoryL0Source(Protocol):
+    """Renders the current active pinned memory-card L0 block for one session."""
+
+    async def render(self, *, tenant_id: UUID, session_id: UUID) -> str | None: ...
+
+
+class MemoryL0Reader:
+    """Reads active pinned cards and renders the stable L0 block for one session."""
+
+    def __init__(self, cards: MemoryCardRepository, layout: MemoryL0Layout) -> None:
+        self._cards = cards
+        self._layout = layout
+
+    async def render(self, *, tenant_id: UUID, session_id: UUID) -> str | None:
+        cards = await self._cards.pinned_cards(
+            tenant_id=tenant_id, session_id=session_id
+        )
+        return self._layout.render(cards) or None

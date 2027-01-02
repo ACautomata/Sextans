@@ -394,7 +394,7 @@ class ToolCatalog:
                 ),
                 ToolDefinition(
                     name="memory_index_ignore",
-                    description="明确忽略一条记忆索引建议；只记录 Agent 决策，不创建索引",
+                    description="明确忽略一条记忆建议；只记录 Agent 决策，不写入记忆卡片",
                     mcp_server="runtime",
                     args_schema={
                         "type": "object",

@@ -37,7 +37,6 @@ from runtime.app.events import NullEventWriter
 from runtime.app.execution.stack import ExecutionStack
 from runtime.app.gate.idempotency import InMemoryIdempotencyStore
 from runtime.app.graph import ReActGraph
-from runtime.app.hotnote.postgres import PostgresHotNoteReader
 from runtime.app.llm import ScriptedToolModel
 from runtime.app.main import RuntimeApplication
 from runtime.app.mcp.client import McpServerConfig, McpToolClient, McpToolRegistry
@@ -722,7 +721,6 @@ class RigFactory:
             projection_repository=repo,
             archive_sequence_lookup=PostgresArchiveSequenceLookup(archive_pool),
             archive_content_reader=PostgresArchiveContentReader(archive_pool, objects),
-            hot_note_reader=PostgresHotNoteReader(archive_pool) if with_memory else None,
         )
         compiled = ReActGraph(
             model,

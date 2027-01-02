@@ -236,6 +236,20 @@ class PostgresMemoryCardRepository:
             )
             yield PostgresCardTransaction(conn, tenant_id, session_id)
 
+    async def pinned_cards(
+        self, *, tenant_id: UUID, session_id: UUID
+    ) -> list[MemoryCard]:
+        sql = (
+            f"SELECT {_COLUMNS} FROM runtime_memory.memory_card "
+            "WHERE tenant_id = %s AND session_id = %s "
+            "AND state = 'active' AND pinned = TRUE "
+            "ORDER BY card_key ASC, version ASC"
+        )
+        async with self._pool.connection() as conn, conn.cursor(row_factory=dict_row) as cursor:
+            await cursor.execute(sql, (tenant_id, session_id))
+            rows = await cursor.fetchall()
+        return [self.card_from_row(row) for row in rows]
+
     async def search_cards(
         self,
         card_filter: ActorRecordFilter | None,

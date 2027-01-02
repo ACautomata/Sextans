@@ -43,7 +43,7 @@ class AgentPromptBuilder:
                 "同 key 再写会 supersede 旧版本；pinned 卡片进入 L0 且总量超预算会被拒绝",
                 "- memory_forget(key 或 card_id)：墓碑化记忆卡片，正文不再检索 / 返回 / 注入，"
                 "历史引用保留",
-                "- memory_index_ignore(suggestion_id)：明确忽略一条记忆索引建议",
+                "- memory_index_ignore(suggestion_id)：明确忽略一条记忆建议",
                 "记忆卡片是 Agent 摘要而非原始事实。active + pinned 卡片（按 kind 固定顺序）"
                 "由系统在每次模型调用前自动注入只读 L0 块；系统绝不改写记忆卡片、"
                 "不自动创建或删除卡片；所有卡片写入都必须由你显式调用 memory_write 发起。",

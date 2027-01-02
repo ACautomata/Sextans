@@ -104,11 +104,11 @@ class NullPromptSource:
         return []
 
     def system_block(
-        self, state: dict[str, Any], hot_note_section: str | None = None
+        self, state: dict[str, Any], l0_section: str | None = None
     ) -> str:
         return "系统提示"
 
-    async def hot_note_section(self, state: dict[str, Any]) -> str | None:
+    async def memory_l0_section(self, state: dict[str, Any]) -> str | None:
         return None
 
 
