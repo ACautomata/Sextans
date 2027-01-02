@@ -37,7 +37,9 @@ class RedactingFilter:
     EMAIL_PATTERN = re.compile(
         r"([A-Za-z0-9._%+-])[A-Za-z0-9._%+-]*@([A-Za-z0-9.-]+\.[A-Za-z]{2,})"
     )
-    PHONE_PATTERN = re.compile(r"(?<!\d)(1[3-9]\d)\d{4}(\d{4})(?!\d)")
+    # Phone numbers must stand alone: a digit run inside a longer alphanumeric
+    # token (for example a SHA-256 digest or a UUID) is an identifier, not a phone.
+    PHONE_PATTERN = re.compile(r"(?<![0-9A-Za-z])(1[3-9]\d)\d{4}(\d{4})(?![0-9A-Za-z])")
     STANDARD_ATTRIBUTES = frozenset(
         {
             "args",
