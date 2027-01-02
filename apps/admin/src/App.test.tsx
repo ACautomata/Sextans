@@ -17,6 +17,20 @@ function createApi(overrides: Partial<AdminApi> = {}): AdminApi {
     logout: vi.fn().mockResolvedValue(undefined),
     bootstrapStatus: vi.fn().mockResolvedValue(true),
     bootstrap: vi.fn().mockResolvedValue(ACCOUNT),
+    listTenants: vi.fn().mockResolvedValue([]),
+    listCorpora: vi.fn().mockResolvedValue([]),
+    listDocuments: vi.fn().mockResolvedValue([]),
+    uploadDocument: vi.fn().mockResolvedValue({
+      corpus: {
+        corpus_id: "01900000-0000-7000-8000-000000000010",
+        name: "测试语料库",
+        source_type: "internal_report",
+        visibility: "tenant",
+        allowed_roles: [],
+        document_count: 0,
+      },
+      documents: [],
+    }),
     ...overrides,
   };
 }

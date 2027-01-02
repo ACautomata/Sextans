@@ -1,17 +1,11 @@
 import { useEffect, useState } from "react";
-import type {
-  AdminAccount,
-  AdminApiClient,
-  AdminBootstrapInput,
-} from "@sextans/admin-api-client";
+import type { AdminAccount, AdminBootstrapInput } from "@sextans/admin-api-client";
+import type { AdminApi } from "./api";
 import { BootstrapPage } from "./BootstrapPage";
 import { HomePage } from "./HomePage";
 import { LoginPage } from "./LoginPage";
 
-export type AdminApi = Pick<
-  AdminApiClient,
-  "me" | "login" | "logout" | "bootstrapStatus" | "bootstrap"
->;
+export type { AdminApi } from "./api";
 
 export const ADMIN_ROUTES = {
   home: "/",
@@ -87,5 +81,5 @@ export function App({ api }: AppProps) {
   if (view === "login" || admin === null) {
     return <LoginPage onLogin={handleLogin} />;
   }
-  return <HomePage admin={admin} onLogout={handleLogout} />;
+  return <HomePage admin={admin} api={api} onLogout={handleLogout} />;
 }

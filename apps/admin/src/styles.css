@@ -19,7 +19,7 @@ body {
 }
 
 .admin-shell--home {
-  max-width: 720px;
+  max-width: 960px;
 }
 
 .admin-shell h1 {
@@ -94,4 +94,67 @@ body {
 
 .admin-header h1 {
   margin: 0;
+}
+
+.admin-panel {
+  margin-top: 24px;
+  padding-top: 16px;
+  border-top: 1px solid #e4e7eb;
+}
+
+.admin-panel h2 {
+  margin: 0 0 12px;
+  font-size: 18px;
+}
+
+.admin-fieldset {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin: 0;
+  padding: 12px 14px;
+  border: 1px solid #cbd2d9;
+  border-radius: 8px;
+  font-size: 14px;
+}
+
+.admin-fieldset legend {
+  padding: 0 4px;
+}
+
+.admin-choice {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 14px;
+}
+
+.admin-field select {
+  padding: 10px 12px;
+  border: 1px solid #cbd2d9;
+  border-radius: 8px;
+  font-size: 14px;
+  background: #ffffff;
+}
+
+.admin-documents {
+  margin-top: 32px;
+}
+
+.admin-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 14px;
+}
+
+.admin-table th,
+.admin-table td {
+  padding: 10px 12px;
+  border-bottom: 1px solid #e4e7eb;
+  text-align: left;
+  vertical-align: top;
+}
+
+.admin-muted {
+  color: #7b8794;
 }

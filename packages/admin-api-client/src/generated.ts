@@ -9,6 +9,13 @@ export interface paths {
     get: operations["api_admin_bootstrap_retrieve"];
     post: operations["api_admin_bootstrap_create"];
   };
+  "/api/admin/corpora": {
+    get: operations["api_admin_corpora_retrieve"];
+  };
+  "/api/admin/documents": {
+    get: operations["api_admin_documents_retrieve"];
+    post: operations["api_admin_documents_create"];
+  };
   "/api/admin/login": {
     post: operations["api_admin_login_create"];
   };
@@ -17,6 +24,9 @@ export interface paths {
   };
   "/api/admin/me": {
     get: operations["api_admin_me_retrieve"];
+  };
+  "/api/admin/tenants": {
+    get: operations["api_admin_tenants_retrieve"];
   };
 }
 
@@ -41,8 +51,56 @@ export interface components {
     "AdminBootstrapStatus": {
       initialized: boolean;
     };
+    "AdminCorporaEnvelope": {
+      corpora: components["schemas"]["AdminCorpus"][];
+    };
+    "AdminCorpus": {
+      allowed_roles: string[];
+      corpus_id: string;
+      document_count: number;
+      name: string;
+      source_type: components["schemas"]["SourceTypeEnum"];
+      visibility: components["schemas"]["VisibilityEnum"];
+    };
+    "AdminDocument": {
+      corpus_id: string;
+      created_at: string | null;
+      document_id: string;
+      error: string | null;
+      filename: string;
+      status: components["schemas"]["AdminDocumentStatusEnum"];
+      title: string;
+      updated_at: string | null;
+      version: number;
+    };
+    "AdminDocumentStatusEnum": "pending" | "parsed" | "indexed" | "failed" | "archived";
+    "AdminDocumentsEnvelope": {
+      documents: components["schemas"]["AdminDocument"][];
+    };
     "AdminEnvelope": {
       admin: components["schemas"]["Admin"];
+    };
+    "AdminIngestedDocument": {
+      document_id: string;
+      filename: string;
+      reason: string | null;
+      status: components["schemas"]["AdminIngestedDocumentStatusEnum"];
+      title: string;
+      version: number;
+    };
+    "AdminIngestedDocumentStatusEnum": "pending" | "skipped";
+    "AdminIngestionEnvelope": {
+      corpus: components["schemas"]["AdminCorpus"];
+      documents: components["schemas"]["AdminIngestedDocument"][];
+    };
+    "AdminIngestionRequest": {
+      allowed_roles?: string[];
+      corpus_id?: string | null;
+      corpus_name?: string | null;
+      file: string;
+      tenant_id: string;
+      title?: string | null;
+      visibility?: components["schemas"]["VisibilityEnum"];
     };
     "AdminLoginRequest": {
       password: string;
@@ -50,6 +108,14 @@ export interface components {
     };
     "AdminMeEnvelope": {
       admin: components["schemas"]["Admin"] | null;
+    };
+    "AdminTenant": {
+      id: string;
+      name: string;
+      slug: string;
+    };
+    "AdminTenantsEnvelope": {
+      tenants: components["schemas"]["AdminTenant"][];
     };
     "AuditEntriesEnvelope": {
       entries: components["schemas"]["AuditEntry"][];
@@ -76,6 +142,8 @@ export interface components {
       request_id?: string | null;
     };
     "OutcomeEnum": "success" | "denied" | "error";
+    "SourceTypeEnum": "literature" | "patent" | "internal_report";
+    "VisibilityEnum": "tenant" | "restricted";
   };
 }
 
@@ -134,6 +202,85 @@ export interface operations {
       };
     };
   };
+  "api_admin_corpora_retrieve": {
+    responses: {
+      200: {
+        content: {
+          "application/json": components["schemas"]["AdminCorporaEnvelope"];
+        };
+      };
+      400: {
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      404: {
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      503: {
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+    };
+  };
+  "api_admin_documents_create": {
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["AdminIngestionRequest"];
+        "application/x-www-form-urlencoded": components["schemas"]["AdminIngestionRequest"];
+        "multipart/form-data": components["schemas"]["AdminIngestionRequest"];
+      };
+    };
+    responses: {
+      200: {
+        content: {
+          "application/json": components["schemas"]["AdminIngestionEnvelope"];
+        };
+      };
+      400: {
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      404: {
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      503: {
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+    };
+  };
+  "api_admin_documents_retrieve": {
+    responses: {
+      200: {
+        content: {
+          "application/json": components["schemas"]["AdminDocumentsEnvelope"];
+        };
+      };
+      400: {
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      404: {
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      503: {
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+    };
+  };
   "api_admin_login_create": {
     requestBody: {
       content: {
@@ -175,6 +322,15 @@ export interface operations {
       200: {
         content: {
           "application/json": components["schemas"]["AdminMeEnvelope"];
+        };
+      };
+    };
+  };
+  "api_admin_tenants_retrieve": {
+    responses: {
+      200: {
+        content: {
+          "application/json": components["schemas"]["AdminTenantsEnvelope"];
         };
       };
     };

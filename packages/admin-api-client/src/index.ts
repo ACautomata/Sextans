@@ -6,6 +6,11 @@ export type AdminApiSchemas = components["schemas"];
 export type AdminAccount = AdminApiSchemas["Admin"];
 export type AuditEntry = AdminApiSchemas["AuditEntry"];
 export type AdminErrorResponse = AdminApiSchemas["ErrorResponse"];
+export type AdminTenant = AdminApiSchemas["AdminTenant"];
+export type AdminCorpus = AdminApiSchemas["AdminCorpus"];
+export type AdminDocument = AdminApiSchemas["AdminDocument"];
+export type AdminIngestedDocument = AdminApiSchemas["AdminIngestedDocument"];
+export type AdminIngestionReceipt = AdminApiSchemas["AdminIngestionEnvelope"];
 
 export class AdminApiError extends Error {
   constructor(
@@ -24,6 +29,16 @@ export interface AdminBootstrapInput {
   password: string;
   email?: string;
   displayName?: string;
+}
+
+export interface AdminDocumentUploadInput {
+  tenantId: string;
+  corpusId?: string;
+  corpusName?: string;
+  visibility?: "tenant" | "restricted";
+  allowedRoles?: Array<"member" | "viewer">;
+  title?: string;
+  file: File;
 }
 
 export interface AdminAuditLogQuery {
@@ -73,7 +88,8 @@ export class AdminApiClient {
 
   private async request<T>(path: string, init: RequestInit = {}): Promise<T> {
     const headers = new Headers(init.headers);
-    if (init.body) headers.set("Content-Type", "application/json");
+    const isFormData = typeof FormData !== "undefined" && init.body instanceof FormData;
+    if (init.body && !isFormData) headers.set("Content-Type", "application/json");
     const method = (init.method ?? "GET").toUpperCase();
     if (!["GET", "HEAD", "OPTIONS"].includes(method)) {
       const csrf = readCookie("csrftoken");
@@ -123,6 +139,44 @@ export class AdminApiClient {
       }),
     });
     return data.admin;
+  }
+
+  async listTenants(): Promise<AdminTenant[]> {
+    const data = await this.request<{ tenants: AdminTenant[] }>("/api/admin/tenants");
+    return data.tenants;
+  }
+
+  async listCorpora(tenantId: string): Promise<AdminCorpus[]> {
+    const params = new URLSearchParams({ tenant_id: tenantId });
+    const data = await this.request<{ corpora: AdminCorpus[] }>(
+      `/api/admin/corpora?${params.toString()}`,
+    );
+    return data.corpora;
+  }
+
+  async listDocuments(tenantId: string, corpusId: string): Promise<AdminDocument[]> {
+    const params = new URLSearchParams({ tenant_id: tenantId, corpus_id: corpusId });
+    const data = await this.request<{ documents: AdminDocument[] }>(
+      `/api/admin/documents?${params.toString()}`,
+    );
+    return data.documents;
+  }
+
+  async uploadDocument(input: AdminDocumentUploadInput): Promise<AdminIngestionReceipt> {
+    const body = new FormData();
+    body.set("tenant_id", input.tenantId);
+    if (input.corpusId) body.set("corpus_id", input.corpusId);
+    if (input.corpusName) body.set("corpus_name", input.corpusName);
+    if (input.visibility) body.set("visibility", input.visibility);
+    for (const role of input.allowedRoles ?? []) {
+      body.append("allowed_roles", role);
+    }
+    if (input.title) body.set("title", input.title);
+    body.set("file", input.file);
+    return this.request<AdminIngestionReceipt>("/api/admin/documents", {
+      method: "POST",
+      body,
+    });
   }
 
   async listAuditLogs(query: AdminAuditLogQuery = {}): Promise<AuditEntry[]> {
