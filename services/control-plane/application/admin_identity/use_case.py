@@ -31,7 +31,7 @@ logger = logging.getLogger(__name__)
 class AuthenticateAdmin:
     """Administrator login with the shared password and lockout baseline."""
 
-    INVALID_MESSAGE = "invalid username or password"
+    INVALID_MESSAGE = "管理员账号或口令不正确"
 
     def __init__(
         self, admins: AdminAccountRepository, hasher: PasswordHasher, audit: AuditSink | None = None
@@ -148,17 +148,17 @@ class AdminBootstrapService:
         now: datetime,
     ) -> AdminAccount:
         if self._accounts.has_any():
-            raise SetupAlreadyCompleted("administrator already initialized")
+            raise SetupAlreadyCompleted("管理员账号已初始化")
         state = self._setup.ensure_state()
         if state.is_locked(now):
-            raise SetupLocked("setup token verification is locked", locked_until=state.locked_until)
+            raise SetupLocked("一次性口令验证已被暂时锁定", locked_until=state.locked_until)
         expected = self.ensure_token(log=False)
         if expected is None:
-            raise SetupAlreadyCompleted("administrator already initialized")
+            raise SetupAlreadyCompleted("管理员账号已初始化")
         if not self._token_policy.matches(setup_token, expected):
             self._setup.update_state(lambda current: current.record_failure(now))
             self._record_failure("invalid_setup_token")
-            raise InvalidSetupToken("invalid setup token")
+            raise InvalidSetupToken("一次性口令无效")
         account = AdminAccount.create(
             username=username, email=email, display_name=display_name
         )
@@ -168,7 +168,7 @@ class AdminBootstrapService:
             raise InvalidAdminInput(str(error)) from error
         hashed = replace(account, password_hash=self._hasher.hash(password))
         if not self._setup.complete_bootstrap(hashed):
-            raise SetupAlreadyCompleted("administrator already initialized")
+            raise SetupAlreadyCompleted("管理员账号已初始化")
         self._record_success(hashed)
         return hashed
 

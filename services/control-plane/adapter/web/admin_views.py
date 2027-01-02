@@ -125,7 +125,7 @@ class AdminLoginView(APIView):
         password = request.data.get("password")
         if not isinstance(username, str) or not isinstance(password, str):
             return ApiErrorResponse.build(
-                ErrorCode.INVALID_INPUT, "username and password are required", 400, request
+                ErrorCode.INVALID_INPUT, "需要填写管理员账号与口令", 400, request
             )
         admin = AuthenticateAdmin(
             DjangoAdminAccountRepository(),
@@ -205,7 +205,7 @@ class AdminBootstrapView(APIView):
         if not all(isinstance(value, str) for value in (setup_token, username, password)):
             return ApiErrorResponse.build(
                 ErrorCode.INVALID_INPUT,
-                "setup_token, username and password are required",
+                "需要填写一次性口令、管理员账号与口令",
                 400,
                 request,
             )
@@ -213,11 +213,11 @@ class AdminBootstrapView(APIView):
         display_name = data.get("display_name")
         if email is not None and not isinstance(email, str):
             return ApiErrorResponse.build(
-                ErrorCode.INVALID_INPUT, "email must be a string", 400, request
+                ErrorCode.INVALID_INPUT, "邮箱格式无效", 400, request
             )
         if display_name is not None and not isinstance(display_name, str):
             return ApiErrorResponse.build(
-                ErrorCode.INVALID_INPUT, "display_name must be a string", 400, request
+                ErrorCode.INVALID_INPUT, "显示名称格式无效", 400, request
             )
         try:
             admin = AdminBootstrapServiceFactory(request).build().create(
@@ -230,12 +230,12 @@ class AdminBootstrapView(APIView):
             )
         except SetupAlreadyCompleted:
             return ApiErrorResponse.build(
-                ErrorCode.CONFLICT, "administrator already initialized", 409, request
+                ErrorCode.CONFLICT, "管理员账号已初始化", 409, request
             )
         except SetupLocked as error:
             response = ApiErrorResponse.build(
                 ErrorCode.ACCOUNT_LOCKED,
-                "setup token verification is temporarily locked",
+                "一次性口令验证尝试次数过多，请稍后再试",
                 status.HTTP_429_TOO_MANY_REQUESTS,
                 request,
             )
@@ -246,14 +246,14 @@ class AdminBootstrapView(APIView):
             return response
         except InvalidSetupToken:
             return ApiErrorResponse.build(
-                ErrorCode.FORBIDDEN, "invalid setup token", 403, request
+                ErrorCode.FORBIDDEN, "一次性口令无效", 403, request
             )
         except InvalidAdminInput as error:
             return ApiErrorResponse.build(ErrorCode.INVALID_INPUT, str(error), 400, request)
         except SetupTokenMisconfigured as error:
             logger.error("管理员引导配置无效：%s", error)
             return ApiErrorResponse.build(
-                ErrorCode.INTERNAL, "administrator bootstrap is misconfigured", 500, request
+                ErrorCode.INTERNAL, "管理员引导配置无效", 500, request
             )
         session_key = AdminSessionManager().start(admin)
         rotate_token(request._request)

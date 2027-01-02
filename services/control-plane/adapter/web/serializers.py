@@ -61,6 +61,8 @@ class ApiPayloadSerializer:
             "corpus_id": str(document.corpus_id),
             "title": document.title,
             "filename": document.filename,
+            "archive_path": document.archive_path,
+            "archive_filename": document.archive_filename,
             "status": document.status,
             "error": document.error,
             "version": document.version,

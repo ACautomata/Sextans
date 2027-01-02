@@ -32,7 +32,10 @@ from sextans.contracts import ErrorCode
 
 from adapter.archive.archive_reader import StandardArchiveReader
 from adapter.db.tenant_directory import DjangoTenantDirectory
-from adapter.knowledge.ingestion_client import HttpKnowledgeIngestionGateway
+from adapter.knowledge.ingestion_client import (
+    HttpKnowledgeIngestionGateway,
+    KnowledgeIngestionGatewayFactory,
+)
 from adapter.web.audit import RequestAudit
 from adapter.web.auth import CsrfEnforcer
 from adapter.web.errors import ApiErrorResponse
@@ -60,6 +63,21 @@ CORPUS_ID_PARAMETER = OpenApiParameter(
     required=True,
     description="语料库编号。",
 )
+
+
+class AdminDocumentServices:
+    """Assembles the tenant check and knowledge gateway the admin document views act through."""
+
+    def __init__(self) -> None:
+        self._tenants = TenantOwnership(DjangoTenantDirectory())
+        self._gateway_creator = KnowledgeIngestionGatewayFactory
+
+    @property
+    def tenants(self) -> TenantOwnership:
+        return self._tenants
+
+    def gateway(self) -> HttpKnowledgeIngestionGateway:
+        return self._gateway_creator.create()
 
 
 class AdminRequestReader:
@@ -160,10 +178,9 @@ class AdminCorporaView(APIView):
     )
     def get(self, request):
         reader = AdminRequestReader()
+        services = AdminDocumentServices()
         tenant_id = reader.query_uuid(request, "tenant_id")
-        corpora = ListEnterpriseCorpora(
-            TenantOwnership(DjangoTenantDirectory()), HttpKnowledgeIngestionGateway()
-        ).execute(
+        corpora = ListEnterpriseCorpora(services.tenants, services.gateway()).execute(
             tenant_id, request_id=reader.request_id(request), actor_id=request.admin_account.id
         )
         return Response({"corpora": [ApiSerializer.corpus_summary(item) for item in corpora]})
@@ -187,11 +204,10 @@ class AdminDocumentsView(APIView):
     )
     def get(self, request):
         reader = AdminRequestReader()
+        services = AdminDocumentServices()
         tenant_id = reader.query_uuid(request, "tenant_id")
         corpus_id = reader.query_uuid(request, "corpus_id")
-        documents = ListEnterpriseDocuments(
-            TenantOwnership(DjangoTenantDirectory()), HttpKnowledgeIngestionGateway()
-        ).execute(
+        documents = ListEnterpriseDocuments(services.tenants, services.gateway()).execute(
             tenant_id,
             corpus_id,
             request_id=reader.request_id(request),
@@ -213,6 +229,7 @@ class AdminDocumentsView(APIView):
     def post(self, request):
         CsrfEnforcer.enforce(request)
         reader = AdminRequestReader()
+        services = AdminDocumentServices()
         data = request.data
         tenant_id = reader.data_uuid(data, "tenant_id")
         corpus = CorpusSelection(
@@ -232,8 +249,8 @@ class AdminDocumentsView(APIView):
         upload = DocumentUpload(filename=filename, content=upload_file.read(), title=title)
         policy = DocumentFormatPolicy(max_bytes=settings.ADMIN_DOCUMENT_MAX_BYTES)
         receipt = IngestEnterpriseDocuments(
-            TenantOwnership(DjangoTenantDirectory()),
-            HttpKnowledgeIngestionGateway(),
+            services.tenants,
+            services.gateway(),
             policy,
             self._archive_expander(),
         ).execute(
@@ -244,7 +261,9 @@ class AdminDocumentsView(APIView):
             actor_id=request.admin_account.id,
             title_overrides=title_overrides,
         )
-        self._record_audit(request, tenant_id, receipt)
+        AdminDocumentAudit(request).record_ingestion(
+            tenant_id=tenant_id, actor_id=request.admin_account.id, receipt=receipt
+        )
         return Response(
             {
                 "corpus": ApiSerializer.corpus_summary(receipt.corpus),
@@ -270,13 +289,19 @@ class AdminDocumentsView(APIView):
         )
         return ArchiveExpander(StandardArchiveReader(), limits)
 
-    def _record_audit(self, request, tenant_id: UUID, receipt: IngestionReceipt) -> None:
-        request_audit = RequestAudit.of(request)
-        if request_audit is None:
-            return
-        request_audit.record(
+
+class AdminDocumentAudit:
+    """Records document-management audit entries for the admin portal."""
+
+    def __init__(self, request) -> None:
+        self._audit = RequestAudit.of(request)
+
+    def record_ingestion(
+        self, *, tenant_id: UUID, actor_id: UUID, receipt: IngestionReceipt
+    ) -> None:
+        self._record(
             tenant_id=tenant_id,
-            actor_id=request.admin_account.id,
+            actor_id=actor_id,
             action=AuditAction.DOCUMENT_INGESTED,
             resource_type="corpus",
             resource_id=receipt.corpus.corpus_id,
@@ -302,14 +327,7 @@ class AdminDocumentsView(APIView):
             },
         )
 
-
-class AdminDocumentAudit:
-    """Records document-management audit entries for the admin portal."""
-
-    def __init__(self, request) -> None:
-        self._request = request
-
-    def record(
+    def record_document(
         self,
         *,
         tenant_id: UUID,
@@ -317,10 +335,7 @@ class AdminDocumentAudit:
         action: AuditAction,
         document: DocumentSummary,
     ) -> None:
-        request_audit = RequestAudit.of(self._request)
-        if request_audit is None:
-            return
-        request_audit.record(
+        self._record(
             tenant_id=tenant_id,
             actor_id=actor_id,
             action=action,
@@ -332,6 +347,27 @@ class AdminDocumentAudit:
                 "filename": document.filename,
                 "status": document.status,
             },
+        )
+
+    def _record(
+        self,
+        *,
+        tenant_id: UUID,
+        actor_id: UUID,
+        action: AuditAction,
+        resource_type: str,
+        resource_id: UUID,
+        detail: dict,
+    ) -> None:
+        if self._audit is None:
+            return
+        self._audit.record(
+            tenant_id=tenant_id,
+            actor_id=actor_id,
+            action=action,
+            resource_type=resource_type,
+            resource_id=resource_id,
+            detail=detail,
         )
 
 
@@ -355,17 +391,16 @@ class AdminDocumentRetryView(APIView):
     def post(self, request, document_id: UUID):
         CsrfEnforcer.enforce(request)
         reader = AdminRequestReader()
+        services = AdminDocumentServices()
         tenant_id = reader.data_uuid(request.data, "tenant_id")
         actor_id = request.admin_account.id
-        document = RetryEnterpriseDocument(
-            TenantOwnership(DjangoTenantDirectory()), HttpKnowledgeIngestionGateway()
-        ).execute(
+        document = RetryEnterpriseDocument(services.tenants, services.gateway()).execute(
             tenant_id,
             document_id,
             request_id=reader.request_id(request),
             actor_id=actor_id,
         )
-        AdminDocumentAudit(request).record(
+        AdminDocumentAudit(request).record_document(
             tenant_id=tenant_id,
             actor_id=actor_id,
             action=AuditAction.DOCUMENT_RETRIED,
@@ -394,17 +429,16 @@ class AdminDocumentUnpublishView(APIView):
     def post(self, request, document_id: UUID):
         CsrfEnforcer.enforce(request)
         reader = AdminRequestReader()
+        services = AdminDocumentServices()
         tenant_id = reader.data_uuid(request.data, "tenant_id")
         actor_id = request.admin_account.id
-        document = UnpublishEnterpriseDocument(
-            TenantOwnership(DjangoTenantDirectory()), HttpKnowledgeIngestionGateway()
-        ).execute(
+        document = UnpublishEnterpriseDocument(services.tenants, services.gateway()).execute(
             tenant_id,
             document_id,
             request_id=reader.request_id(request),
             actor_id=actor_id,
         )
-        AdminDocumentAudit(request).record(
+        AdminDocumentAudit(request).record_document(
             tenant_id=tenant_id,
             actor_id=actor_id,
             action=AuditAction.DOCUMENT_UNPUBLISHED,

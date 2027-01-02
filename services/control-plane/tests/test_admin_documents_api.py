@@ -17,7 +17,10 @@ from adapter.db.identity.models import AdminAccount as AdminAccountRow
 from adapter.db.identity.models import Tenant as TenantRow
 from adapter.db.identity.models import User as UserRow
 from adapter.db.session.models import AuditLog as AuditLogRow
-from adapter.knowledge.ingestion_client import HttpKnowledgeIngestionGateway
+from adapter.knowledge.ingestion_client import (
+    HttpKnowledgeIngestionGateway,
+    KnowledgeIngestionGatewayFactory,
+)
 from application.ingestion.archive import ArchiveLimits
 from django.conf import settings
 from django.contrib.auth.hashers import make_password
@@ -174,7 +177,11 @@ class TestAdminDocumentsApi:
     def knowledge(self, monkeypatch):
         fake = FakeKnowledgeService(secret=settings.INTERNAL_JWT_SECRET)
         client = httpx.Client(transport=httpx.MockTransport(fake.handler))
-        monkeypatch.setattr(HttpKnowledgeIngestionGateway, "_shared_client", client)
+        monkeypatch.setattr(
+            KnowledgeIngestionGatewayFactory,
+            "create",
+            lambda: HttpKnowledgeIngestionGateway(client=client),
+        )
         yield fake
         client.close()
 
@@ -225,6 +232,8 @@ class TestAdminDocumentsApi:
             "corpus_id": corpus["corpus_id"],
             "title": "中试报告",
             "filename": "report.pdf",
+            "archive_path": None,
+            "archive_filename": None,
             "status": status,
             "error": error,
             "version": 1,
@@ -298,8 +307,42 @@ class TestAdminDocumentsApi:
         assert listing[0]["filename"] == "report.pdf"
         assert listing[0]["status"] == "failed"
         assert listing[0]["error"] == "不支持的文档格式：pdf"
+        assert listing[0]["archive_path"] is None
+        assert listing[0]["archive_filename"] is None
         assert knowledge.requests[-1]["path"] == "/internal/documents"
         assert knowledge.requests[-1]["query"] == {"corpus_id": corpus["corpus_id"]}
+
+    @pytest.mark.django_db(databases=["default", "session"])
+    def test_admin_document_list_exposes_archive_source_path(
+        self, knowledge: FakeKnowledgeService
+    ) -> None:
+        tenant = self.create_tenant()
+        self.create_admin()
+        corpus = self.seed_corpus_for(knowledge, tenant)
+        knowledge.documents[corpus["corpus_id"]] = [
+            {
+                "document_id": str(uuid4()),
+                "corpus_id": corpus["corpus_id"],
+                "title": "report.md",
+                "filename": "report.md",
+                "archive_path": "docs/report.md",
+                "archive_filename": "bundle.zip",
+                "status": "indexed",
+                "error": None,
+                "version": 1,
+                "created_at": datetime.now(UTC).isoformat(),
+                "updated_at": datetime.now(UTC).isoformat(),
+            }
+        ]
+        client = self.login_admin()
+
+        listed = client.get(
+            f"/api/admin/documents?tenant_id={tenant.id}&corpus_id={corpus['corpus_id']}"
+        )
+        assert listed.status_code == 200
+        document = listed.json()["documents"][0]
+        assert document["archive_path"] == "docs/report.md"
+        assert document["archive_filename"] == "bundle.zip"
 
     @pytest.mark.django_db(databases=["default", "session"])
     def test_admin_uploads_single_document_into_existing_corpus(
@@ -657,7 +700,11 @@ class TestAdminArchiveIngestion:
     def knowledge(self, monkeypatch):
         fake = FakeKnowledgeService(secret=settings.INTERNAL_JWT_SECRET)
         client = httpx.Client(transport=httpx.MockTransport(fake.handler))
-        monkeypatch.setattr(HttpKnowledgeIngestionGateway, "_shared_client", client)
+        monkeypatch.setattr(
+            KnowledgeIngestionGatewayFactory,
+            "create",
+            lambda: HttpKnowledgeIngestionGateway(client=client),
+        )
         yield fake
         client.close()
 
@@ -753,7 +800,7 @@ class TestAdminArchiveIngestion:
             "report.md",
             "overview.html",
         ]
-        assert [item["title"] for item in body["documents"]] == ["report", "overview"]
+        assert [item["title"] for item in body["documents"]] == ["report.md", "overview.html"]
         assert [item["status"] for item in body["documents"]] == ["pending", "pending"]
         skipped = {item["path"]: item for item in body["skipped"]}
         assert set(skipped) == {"docs/notes.txt", "docs/nested.zip", "docs/empty.md"}
@@ -764,8 +811,8 @@ class TestAdminArchiveIngestion:
 
         sent = knowledge.requests[-1]["json"]["documents"]
         assert [(item["filename"], item["title"]) for item in sent] == [
-            ("report.md", "report"),
-            ("overview.html", "overview"),
+            ("report.md", "report.md"),
+            ("overview.html", "overview.html"),
         ]
         assert sent[0]["metadata"] == {
             "archive_filename": "bundle.zip",
@@ -798,7 +845,7 @@ class TestAdminArchiveIngestion:
         body = response.json()
         assert body["archive"] == {"filename": archive_name, "kind": "tar.gz"}
         assert [item["filename"] for item in body["documents"]] == ["report.md"]
-        assert body["documents"][0]["title"] == "report"
+        assert body["documents"][0]["title"] == "report.md"
         assert body["skipped"] == [
             {
                 "path": "notes.txt",

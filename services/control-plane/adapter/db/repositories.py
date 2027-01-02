@@ -56,7 +56,7 @@ class DjangoUserRepository:
         )
 
     @staticmethod
-    def _tenant_from_row(row: TenantRow) -> Tenant:
+    def tenant_from_row(row: TenantRow) -> Tenant:
         return Tenant(id=row.id, name=row.name, slug=row.slug, status=row.status)
 
     def find_by_username(self, username: str) -> User | None:
@@ -97,11 +97,11 @@ class DjangoUserRepository:
 
     def find_tenant(self, tenant_id: UUID) -> Tenant | None:
         row = TenantRow.objects.using("default").filter(id=tenant_id).first()
-        return self._tenant_from_row(row) if row else None
+        return self.tenant_from_row(row) if row else None
 
     def find_tenant_by_slug(self, slug: str) -> Tenant | None:
         row = TenantRow.objects.using("default").filter(slug=slug).first()
-        return self._tenant_from_row(row) if row else None
+        return self.tenant_from_row(row) if row else None
 
     def record_login_failure(self, user_id: UUID, now: datetime) -> User:
         with transaction.atomic(using="default"):
@@ -195,7 +195,7 @@ class DjangoAdminAccountRepository:
 
     def find_tenant_by_slug(self, slug: str) -> Tenant | None:
         row = TenantRow.objects.using("default").filter(slug=slug).first()
-        return DjangoUserRepository._tenant_from_row(row) if row else None
+        return DjangoUserRepository.tenant_from_row(row) if row else None
 
     def create_tenant_admin(self, tenant: Tenant, admin: AdminAccount) -> None:
         try:

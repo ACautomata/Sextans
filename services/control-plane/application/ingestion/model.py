@@ -81,6 +81,8 @@ class DocumentSummary:
     version: int
     created_at: datetime | None
     updated_at: datetime | None
+    archive_path: str | None = None
+    archive_filename: str | None = None
 
 
 @dataclass(frozen=True)

@@ -13,6 +13,25 @@ MAX_FAILED_LOGINS = 5
 LOCKOUT_MINUTES = 15
 
 
+@dataclass(frozen=True)
+class LoginLockoutPolicy:
+    """Shared consecutive-failure lockout rule for admin login and setup verification."""
+
+    max_failures: int = MAX_FAILED_LOGINS
+    lockout_minutes: int = LOCKOUT_MINUTES
+
+    def is_locked(self, locked_until: datetime | None, now: datetime) -> bool:
+        return locked_until is not None and locked_until > now
+
+    def locked_until(self, failures: int, now: datetime) -> datetime | None:
+        if failures < self.max_failures:
+            return None
+        return now + timedelta(minutes=self.lockout_minutes)
+
+
+LOGIN_LOCKOUT_POLICY = LoginLockoutPolicy()
+
+
 class AdminIdentityError(Exception):
     pass
 
@@ -74,7 +93,7 @@ class AdminAccount:
     ) -> AdminAccount:
         clean_username = username.strip()
         if not clean_username:
-            raise InvalidAdminInput("username is required")
+            raise InvalidAdminInput("需要填写管理员账号")
         clean_email = email.strip() if email is not None else None
         clean_display_name = display_name.strip() if display_name is not None else None
         return cls(
@@ -90,17 +109,18 @@ class AdminAccount:
         return True
 
     def is_locked(self, now: datetime) -> bool:
-        return self.locked_until is not None and self.locked_until > now
+        return LOGIN_LOCKOUT_POLICY.is_locked(self.locked_until, now)
 
     def can_login(self, now: datetime) -> bool:
         return self.is_active and not self.is_locked(now)
 
     def record_login_failure(self, now: datetime) -> AdminAccount:
         count = self.failed_login_count + 1
-        locked_until = (
-            now + timedelta(minutes=LOCKOUT_MINUTES) if count >= MAX_FAILED_LOGINS else None
+        return replace(
+            self,
+            failed_login_count=count,
+            locked_until=LOGIN_LOCKOUT_POLICY.locked_until(count, now),
         )
-        return replace(self, failed_login_count=count, locked_until=locked_until)
 
     def record_login_success(self, now: datetime) -> AdminAccount:
         return replace(self, failed_login_count=0, locked_until=None, last_login_at=now)
@@ -115,14 +135,15 @@ class AdminSetupState:
     locked_until: datetime | None = None
 
     def is_locked(self, now: datetime) -> bool:
-        return self.locked_until is not None and self.locked_until > now
+        return LOGIN_LOCKOUT_POLICY.is_locked(self.locked_until, now)
 
     def record_failure(self, now: datetime) -> AdminSetupState:
         count = self.failed_attempts + 1
-        locked_until = (
-            now + timedelta(minutes=LOCKOUT_MINUTES) if count >= MAX_FAILED_LOGINS else None
+        return replace(
+            self,
+            failed_attempts=count,
+            locked_until=LOGIN_LOCKOUT_POLICY.locked_until(count, now),
         )
-        return replace(self, failed_attempts=count, locked_until=locked_until)
 
     def with_token(self, token: str) -> AdminSetupState:
         return replace(self, setup_token=token)
@@ -141,10 +162,10 @@ class AdminSetupTokenPolicy:
         if not isinstance(token, str) or any(
             unicodedata.category(character) in ("Cc", "Cs") for character in token
         ):
-            raise SetupTokenMisconfigured("ADMIN_SETUP_TOKEN contains invalid characters")
+            raise SetupTokenMisconfigured("ADMIN_SETUP_TOKEN 含无效字符")
         if len(token) < self.MIN_LENGTH:
             raise SetupTokenMisconfigured(
-                f"ADMIN_SETUP_TOKEN must be at least {self.MIN_LENGTH} characters"
+                f"ADMIN_SETUP_TOKEN 长度至少为 {self.MIN_LENGTH} 个字符"
             )
         return token
 

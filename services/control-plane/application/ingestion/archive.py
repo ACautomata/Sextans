@@ -256,13 +256,12 @@ class ArchiveExpander:
         pending: list[tuple[str, str, bytes]],
         title_overrides: Mapping[str, str],
     ) -> tuple[DocumentUpload, ...]:
-        stem_counts: dict[str, int] = {}
+        filename_counts: dict[str, int] = {}
         for _, filename, _ in pending:
-            stem = PurePosixPath(filename).stem
-            stem_counts[stem] = stem_counts.get(stem, 0) + 1
+            filename_counts[filename] = filename_counts.get(filename, 0) + 1
         documents: list[DocumentUpload] = []
         for path, filename, content in pending:
-            title = self._title_for(path, filename, stem_counts, title_overrides)
+            title = self._title_for(path, filename, filename_counts, title_overrides)
             documents.append(
                 DocumentUpload(
                     filename=filename,
@@ -280,7 +279,7 @@ class ArchiveExpander:
         self,
         path: str,
         filename: str,
-        stem_counts: dict[str, int],
+        filename_counts: dict[str, int],
         title_overrides: Mapping[str, str],
     ) -> str:
         override = title_overrides.get(path)
@@ -288,11 +287,10 @@ class ArchiveExpander:
             override = title_overrides.get(filename)
         if override is not None and override.strip():
             return override.strip()
-        stem = PurePosixPath(filename).stem
-        if stem_counts.get(stem, 0) > 1:
+        if filename_counts.get(filename, 0) > 1:
             suffix = PurePosixPath(path).suffix
             return path[: len(path) - len(suffix)] if suffix else path
-        return stem
+        return filename
 
     def _size_label(self, limit: int) -> str:
         for unit, suffix in ((1024**3, "GB"), (1024**2, "MB"), (1024, "KB")):

@@ -85,6 +85,8 @@ class AdminDocumentSerializer(serializers.Serializer):
     corpus_id = serializers.CharField()
     title = serializers.CharField()
     filename = serializers.CharField()
+    archive_path = serializers.CharField(allow_null=True)
+    archive_filename = serializers.CharField(allow_null=True)
     status = serializers.ChoiceField(
         choices=["pending", "parsed", "indexed", "failed", "archived"]
     )

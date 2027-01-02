@@ -151,7 +151,7 @@ class TestAdminApi:
         )
         assert second.status_code == 409
         assert second.json()["code"] == "CONFLICT"
-        assert second.json()["message"] == "administrator already initialized"
+        assert second.json()["message"] == "管理员账号已初始化"
         assert AdminAccountRow.objects.using("default").count() == 1
 
     @pytest.mark.django_db(databases=["default", "session"])

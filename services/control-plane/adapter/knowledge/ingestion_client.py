@@ -1,9 +1,7 @@
 from __future__ import annotations
 
-import atexit
 import base64
 import logging
-import threading
 from datetime import datetime
 from typing import Any
 from uuid import UUID
@@ -32,35 +30,21 @@ logger = logging.getLogger(__name__)
 class HttpKnowledgeIngestionGateway:
     """Calls the knowledge service internal HTTP API with an internal JWT (knowledge:ingest)."""
 
-    _shared_client: httpx.Client | None = None
-    _client_lock = threading.Lock()
-
     def __init__(
         self,
         base_url: str | None = None,
         secret: str | None = None,
         scope: str | None = None,
         client: httpx.Client | None = None,
+        timeout: float = 60.0,
     ) -> None:
         self._base_url = (base_url or settings.KNOWLEDGE_INTERNAL_URL).rstrip("/")
         self._secret = secret or settings.INTERNAL_JWT_SECRET
         self._scope = scope or settings.KNOWLEDGE_INGEST_SCOPE
-        self._client = client
+        self._client = client if client is not None else httpx.Client(timeout=timeout)
 
-    @classmethod
-    def shared_client(cls) -> httpx.Client:
-        with cls._client_lock:
-            if cls._shared_client is None:
-                cls._shared_client = httpx.Client(timeout=60.0)
-            return cls._shared_client
-
-    @classmethod
-    def close_shared_client(cls) -> None:
-        with cls._client_lock:
-            client = cls._shared_client
-            cls._shared_client = None
-        if client is not None:
-            client.close()
+    def close(self) -> None:
+        self._client.close()
 
     def list_corpora(
         self, tenant_id: UUID, *, request_id: str, actor_id: UUID
@@ -182,9 +166,8 @@ class HttpKnowledgeIngestionGateway:
             scope=self._scope,
         )
         headers = {"Authorization": f"Bearer {token}", "X-Request-ID": request_id}
-        client = self._client if self._client is not None else self.shared_client()
         try:
-            response = client.request(
+            response = self._client.request(
                 method,
                 f"{self._base_url}{path}",
                 headers=headers,
@@ -269,6 +252,8 @@ class HttpKnowledgeIngestionGateway:
                 version=int(item.get("version") or 1),
                 created_at=self._timestamp(item.get("created_at")),
                 updated_at=self._timestamp(item.get("updated_at")),
+                archive_path=self._text(item.get("archive_path")),
+                archive_filename=self._text(item.get("archive_filename")),
             )
         except (KeyError, TypeError, ValueError) as exc:
             raise KnowledgeIngestionUnavailable("知识库服务返回了无效的文档") from exc
@@ -287,6 +272,12 @@ class HttpKnowledgeIngestionGateway:
         except (KeyError, TypeError, ValueError) as exc:
             raise KnowledgeIngestionUnavailable("知识库服务返回了无效的文档") from exc
 
+    def _text(self, raw: Any) -> str | None:
+        if raw is None:
+            return None
+        text = str(raw)
+        return text or None
+
     def _timestamp(self, raw: Any) -> datetime | None:
         if raw is None:
             return None
@@ -296,4 +287,11 @@ class HttpKnowledgeIngestionGateway:
             return None
 
 
-atexit.register(HttpKnowledgeIngestionGateway.close_shared_client)
+class KnowledgeIngestionGatewayCreator:
+    """Creates the knowledge ingestion gateway used by the admin document portal."""
+
+    def create(self) -> HttpKnowledgeIngestionGateway:
+        return HttpKnowledgeIngestionGateway()
+
+
+KnowledgeIngestionGatewayFactory = KnowledgeIngestionGatewayCreator()

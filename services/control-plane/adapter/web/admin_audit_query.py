@@ -4,7 +4,7 @@ from collections.abc import Mapping
 from datetime import UTC, datetime
 from uuid import UUID
 
-from application.audit.model import AUDIT_OUTCOMES, AuditQuery
+from application.audit.model import AUDIT_OUTCOMES, AuditError, AuditQuery
 
 
 class InvalidAuditLogQuery(Exception):
@@ -17,21 +17,20 @@ class AdminAuditLogQueryParser:
     def parse(self, params: Mapping[str, str]) -> AuditQuery:
         outcome = params.get("outcome")
         if outcome is not None and outcome not in AUDIT_OUTCOMES:
-            raise InvalidAuditLogQuery("invalid outcome")
-        created_from = self._parse_time("from", params.get("from"))
-        created_to = self._parse_time("to", params.get("to"))
-        if created_from is not None and created_to is not None and created_from > created_to:
-            raise InvalidAuditLogQuery("from must not be after to")
-        return AuditQuery(
-            action=params.get("action"),
-            resource_type=params.get("resource_type"),
-            resource_id=self._parse_uuid(params.get("resource_id")),
-            outcome=outcome,
-            created_from=created_from,
-            created_to=created_to,
-            limit=self._parse_integer("limit", params.get("limit"), default=50),
-            offset=self._parse_integer("offset", params.get("offset"), default=0),
-        )
+            raise InvalidAuditLogQuery("结果筛选值无效")
+        try:
+            return AuditQuery(
+                action=params.get("action"),
+                resource_type=params.get("resource_type"),
+                resource_id=self._parse_uuid(params.get("resource_id")),
+                outcome=outcome,
+                created_from=self._parse_time("开始时间", params.get("from")),
+                created_to=self._parse_time("结束时间", params.get("to")),
+                limit=self._parse_integer("每页条数", params.get("limit"), default=50),
+                offset=self._parse_integer("偏移量", params.get("offset"), default=0),
+            )
+        except AuditError as error:
+            raise InvalidAuditLogQuery("开始时间不能晚于结束时间") from error
 
     def _parse_uuid(self, raw: str | None) -> UUID | None:
         if not raw:
@@ -39,7 +38,7 @@ class AdminAuditLogQueryParser:
         try:
             return UUID(raw)
         except ValueError as error:
-            raise InvalidAuditLogQuery("invalid resource_id") from error
+            raise InvalidAuditLogQuery("资源编号格式无效") from error
 
     def _parse_time(self, name: str, raw: str | None) -> datetime | None:
         if not raw:
@@ -47,7 +46,7 @@ class AdminAuditLogQueryParser:
         try:
             parsed = datetime.fromisoformat(raw)
         except ValueError as error:
-            raise InvalidAuditLogQuery(f"invalid {name}") from error
+            raise InvalidAuditLogQuery(f"{name}格式无效") from error
         if parsed.tzinfo is None:
             return parsed.replace(tzinfo=UTC)
         return parsed
@@ -58,4 +57,4 @@ class AdminAuditLogQueryParser:
         try:
             return int(raw)
         except ValueError as error:
-            raise InvalidAuditLogQuery(f"invalid {name}") from error
+            raise InvalidAuditLogQuery(f"{name}格式无效") from error
