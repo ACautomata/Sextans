@@ -137,7 +137,6 @@ export function Workspace({
         tenantId: activeSession?.tenant_id ?? null,
         reviews: stream.reviews,
         artifacts: stream.artifacts,
-        hotNote: null,
         teamBoard,
         rawArchiveRecords,
         activities: stream.collaboration.activities,
