@@ -4,6 +4,7 @@ from datetime import datetime
 from uuid import UUID
 
 from application.audit.model import AuditEntry
+from application.compaction.model import CompactionSetting
 from application.identity.model import InvalidIdentityInput, Tenant, User
 from application.session.model import (
     TERMINAL_TOOL_CALL_STATUSES,
@@ -24,6 +25,7 @@ from adapter.db.event_repository import DjangoEventRepository
 from adapter.db.goal_safety import GoalSafety
 from adapter.db.identity.models import Tenant as TenantRow
 from adapter.db.identity.models import User as UserRow
+from adapter.db.identity.models import UserCompactionSetting as UserCompactionSettingRow
 from adapter.db.identity.models import UserIdentity as UserIdentityRow
 from adapter.db.session.models import AuditLog as AuditLogRow
 from adapter.db.session.models import Goal, TaskEvent
@@ -146,6 +148,37 @@ class DjangoUserRepository:
                 last_login_at=updated.last_login_at,
             )
         return updated
+
+
+class DjangoCompactionSettingRepository:
+    @staticmethod
+    def _setting_from_row(row: UserCompactionSettingRow) -> CompactionSetting:
+        return CompactionSetting(
+            trigger_fraction=row.trigger_fraction,
+            tail_fraction=row.tail_fraction,
+            updated_at=row.updated_at,
+        )
+
+    def find_for_user(self, tenant_id: UUID, user_id: UUID) -> CompactionSetting | None:
+        row = (
+            UserCompactionSettingRow.objects.using("default")
+            .filter(tenant_id=tenant_id, user_id=user_id)
+            .first()
+        )
+        return self._setting_from_row(row) if row is not None else None
+
+    def save_for_user(
+        self, tenant_id: UUID, user_id: UUID, setting: CompactionSetting
+    ) -> CompactionSetting:
+        row, _ = UserCompactionSettingRow.objects.using("default").update_or_create(
+            user_id=user_id,
+            defaults={
+                "tenant_id": tenant_id,
+                "trigger_fraction": setting.trigger_fraction,
+                "tail_fraction": setting.tail_fraction,
+            },
+        )
+        return self._setting_from_row(row)
 
 
 class DjangoPasswordHasher:

@@ -75,3 +75,28 @@ class UserIdentity(models.Model):
                 fields=["provider", "subject"], name="user_identity_provider_subject_unique"
             )
         ]
+
+
+class UserCompactionSetting(models.Model):
+    """One context-compaction setting per user, shared by all their research tasks."""
+
+    user = models.OneToOneField(
+        User, on_delete=models.CASCADE, primary_key=True, db_column="user_id"
+    )
+    tenant_id = models.UUIDField()
+    trigger_fraction = models.FloatField()
+    tail_fraction = models.FloatField()
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        app_label = "identity_db"
+        db_table = "user_compaction_setting"
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(trigger_fraction__gt=0, trigger_fraction__lte=1)
+                & models.Q(tail_fraction__gt=0)
+                & models.Q(tail_fraction__lt=models.F("trigger_fraction")),
+                name="user_compaction_setting_range_valid",
+            )
+        ]

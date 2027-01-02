@@ -17,6 +17,7 @@ from application.artifact.model import (
     UnsupportedArtifactType,
 )
 from application.audit.model import AuditForbidden
+from application.compaction.model import InvalidCompactionSettings
 from application.identity.model import AccountLocked, InvalidCredentials
 from application.session.confirmation import ConfirmationOutsideTask
 from application.session.model import (
@@ -143,6 +144,10 @@ class ApiExceptionHandler:
                 UnsupportedArtifactType,
             ),
         ):
+            return ApiErrorResponse.build(
+                ErrorCode.INVALID_INPUT, str(exc), status.HTTP_400_BAD_REQUEST, request
+            )
+        if isinstance(exc, InvalidCompactionSettings):
             return ApiErrorResponse.build(
                 ErrorCode.INVALID_INPUT, str(exc), status.HTTP_400_BAD_REQUEST, request
             )
