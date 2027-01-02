@@ -1843,12 +1843,54 @@ class TestMemoryPermissions:
         assert admin_write["ok"] is False
         assert admin_write["error"]["code"] == "PERMISSION_DENIED"
 
+        admin_forget = await harness.forget(admin, {"key": "note/admin"})
+        assert admin_forget["ok"] is False
+        assert admin_forget["error"]["code"] == "PERMISSION_DENIED"
+
         viewer = MemoryTestRuntime.context(
             tenant_id, owner_id, session_id, role="viewer"
         )
         viewer_search = await harness.search(viewer, {"query": "归属测试"})
-        assert viewer_search["ok"] is False
-        assert viewer_search["error"]["code"] == "PERMISSION_DENIED"
+        assert viewer_search["ok"] is True
+        viewer_read = await harness.read(viewer, {"start_sequence": 1})
+        assert viewer_read["ok"] is True
+        viewer_query = await harness.query(
+            viewer, {"sql": "SELECT key FROM memory_card"}
+        )
+        assert viewer_query["ok"] is True
+        viewer_write = await harness.write(
+            viewer,
+            {
+                "key": "note/viewer",
+                "kind": "note",
+                "value": "只读角色写入",
+                "refs": [str(record)],
+            },
+        )
+        assert viewer_write["ok"] is False
+        assert viewer_write["error"]["code"] == "PERMISSION_DENIED"
+        viewer_forget = await harness.forget(viewer, {"key": "note/viewer"})
+        assert viewer_forget["ok"] is False
+        assert viewer_forget["error"]["code"] == "PERMISSION_DENIED"
+
+        non_owner_viewer = MemoryTestRuntime.context(
+            tenant_id, other_user, session_id, role="viewer"
+        )
+        non_owner_viewer_search = await harness.search(
+            non_owner_viewer, {"query": "归属测试"}
+        )
+        assert non_owner_viewer_search["ok"] is True
+        non_owner_viewer_write = await harness.write(
+            non_owner_viewer,
+            {
+                "key": "note/viewer",
+                "kind": "note",
+                "value": "只读角色写入",
+                "refs": [str(record)],
+            },
+        )
+        assert non_owner_viewer_write["ok"] is False
+        assert non_owner_viewer_write["error"]["code"] == "PERMISSION_DENIED"
 
         teammate_id = uuid4()
         teammate = MemoryTestRuntime.context(
