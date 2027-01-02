@@ -1,10 +1,24 @@
 from __future__ import annotations
 
+from application.admin_identity.model import AdminAccount
 from application.archive.model import RawArchiveAnomaly, RawArchiveRecord, RawArchiveStatus
 from application.artifact.export import ArtifactExport
 from application.artifact.model import Artifact
 from application.audit.model import AuditEntry
-from application.identity.model import User
+from application.compaction.model import (
+    DEFAULT_TAIL_FRACTION,
+    DEFAULT_TRIGGER_FRACTION,
+    CompactionSetting,
+    ContextBudget,
+)
+from application.identity.model import Tenant, User
+from application.ingestion.model import (
+    ArchiveSkip,
+    ArchiveSummary,
+    CorpusSummary,
+    DocumentSummary,
+    RegisteredDocument,
+)
 from application.session.model import Message, Session
 
 
@@ -19,6 +33,62 @@ class ApiPayloadSerializer:
             "display_name": user.display_name,
             "role": user.role,
         }
+
+    def admin(self, admin: AdminAccount) -> dict:
+        return {
+            "id": str(admin.id),
+            "username": admin.username,
+            "email": admin.email,
+            "display_name": admin.display_name,
+        }
+
+    def admin_tenant(self, tenant: Tenant) -> dict:
+        return {"id": str(tenant.id), "name": tenant.name, "slug": tenant.slug}
+
+    def corpus_summary(self, corpus: CorpusSummary) -> dict:
+        return {
+            "corpus_id": str(corpus.corpus_id),
+            "name": corpus.name,
+            "source_type": corpus.source_type,
+            "visibility": corpus.visibility,
+            "allowed_roles": list(corpus.allowed_roles),
+            "document_count": corpus.document_count,
+        }
+
+    def document_summary(self, document: DocumentSummary) -> dict:
+        return {
+            "document_id": str(document.document_id),
+            "corpus_id": str(document.corpus_id),
+            "title": document.title,
+            "filename": document.filename,
+            "archive_path": document.archive_path,
+            "archive_filename": document.archive_filename,
+            "status": document.status,
+            "error": document.error,
+            "version": document.version,
+            "created_at": document.created_at.isoformat() if document.created_at else None,
+            "updated_at": document.updated_at.isoformat() if document.updated_at else None,
+        }
+
+    def registered_document(self, document: RegisteredDocument) -> dict:
+        return {
+            "document_id": str(document.document_id),
+            "title": document.title,
+            "filename": document.filename,
+            "status": document.status,
+            "reason": document.reason,
+            "version": document.version,
+        }
+
+    def archive_skip(self, skip: ArchiveSkip) -> dict:
+        return {
+            "path": skip.path,
+            "filename": skip.filename,
+            "reason": skip.reason,
+        }
+
+    def archive_summary(self, archive: ArchiveSummary) -> dict:
+        return {"filename": archive.filename, "kind": archive.kind}
 
     def session(self, session: Session) -> dict:
         return {
@@ -155,6 +225,18 @@ class ApiPayloadSerializer:
             else:
                 roots.append(node)
         return roots
+
+    def compaction_settings(self, setting: CompactionSetting, budget: ContextBudget) -> dict:
+        return {
+            "trigger_fraction": setting.trigger_fraction,
+            "tail_fraction": setting.tail_fraction,
+            "default_trigger_fraction": DEFAULT_TRIGGER_FRACTION,
+            "default_tail_fraction": DEFAULT_TAIL_FRACTION,
+            "output_reserve_tokens": budget.output_reserve_tokens,
+            "input_budget_tokens": budget.input_budget_tokens,
+            "context_window_tokens": budget.context_window_tokens,
+            "updated_at": setting.updated_at.isoformat() if setting.updated_at else None,
+        }
 
     def audit_entry(self, entry: AuditEntry) -> dict:
         return {

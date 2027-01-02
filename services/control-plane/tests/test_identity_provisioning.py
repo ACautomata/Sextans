@@ -9,8 +9,8 @@ from pathlib import Path
 from uuid import uuid4
 
 import pytest
+from adapter.db.identity.models import AdminAccount as AdminAccountRow
 from adapter.db.identity.models import Tenant as TenantRow
-from adapter.db.identity.models import User as UserRow
 from django.contrib.auth.hashers import check_password, make_password
 from django.core.management import call_command
 from django.core.management.base import CommandError
@@ -80,6 +80,8 @@ class TestIdentityProvisioning:
 
     @pytest.mark.django_db(databases=["default", "session"])
     def test_create_tenant_admin_creates_active_tenant_and_login_ready_admin(self) -> None:
+        # The command provisions a tenant and an administrator account for the
+        # management portal; the workbench no longer has an admin role.
         slug = f"acme-{uuid4().hex[:8]}"
         username = f"admin-{uuid4().hex[:8]}"
         stdout = StringIO()
@@ -93,28 +95,29 @@ class TestIdentityProvisioning:
         tenant = TenantRow.objects.using("default").get(slug=slug)
         assert tenant.name == "艾克米材料"
         assert tenant.status == "active"
-        user = UserRow.objects.using("default").get(username=username)
-        assert user.tenant_id == tenant.id
-        assert user.role == "admin"
-        assert user.email == "admin@acme.test"
-        assert user.display_name == "初始管理员"
-        assert user.is_active is True
-        assert user.password_hash != ADMIN_PASSWORD
-        assert user.password_hash.startswith("argon2$argon2id$")
-        assert check_password(ADMIN_PASSWORD, user.password_hash)
+        admin = AdminAccountRow.objects.using("default").get(username=username)
+        assert admin.email == "admin@acme.test"
+        assert admin.display_name == "初始管理员"
+        assert admin.is_active is True
+        assert admin.password_hash != ADMIN_PASSWORD
+        assert admin.password_hash.startswith("argon2$argon2id$")
+        assert check_password(ADMIN_PASSWORD, admin.password_hash)
         assert slug in stdout.getvalue()
         assert username in stdout.getvalue()
         assert ADMIN_PASSWORD not in stdout.getvalue()
 
-        response = Client().post(
-            "/api/auth/login",
+        client = Client()
+        me = client.get("/api/admin/me")
+        assert me.status_code == 200 and me.json()["admin"] is None
+        response = client.post(
+            "/api/admin/login",
             data=json.dumps({"username": username, "password": ADMIN_PASSWORD}),
             content_type="application/json",
             REMOTE_ADDR="10.2.0.1",
         )
         assert response.status_code == 200
-        assert response.json()["user"]["role"] == "admin"
-        assert response.json()["user"]["tenant_id"] == str(tenant.id)
+        assert response.json()["admin"]["username"] == username
+        assert "admin_sessionid" in response.cookies
 
     @pytest.mark.django_db(databases=["default", "session"])
     def test_create_tenant_admin_reads_password_from_environment(
@@ -129,8 +132,8 @@ class TestIdentityProvisioning:
             *self.tenant_admin_args(tenant_slug=slug, username=username, password=None),
         )
 
-        user = UserRow.objects.using("default").get(username=username)
-        assert check_password(ENV_PASSWORD, user.password_hash)
+        admin = AdminAccountRow.objects.using("default").get(username=username)
+        assert check_password(ENV_PASSWORD, admin.password_hash)
 
     @pytest.mark.django_db(databases=["default", "session"])
     def test_create_tenant_admin_reads_password_from_stdin(
@@ -151,8 +154,8 @@ class TestIdentityProvisioning:
             stdout=stdout,
         )
 
-        user = UserRow.objects.using("default").get(username=username)
-        assert check_password(STDIN_PASSWORD, user.password_hash)
+        admin = AdminAccountRow.objects.using("default").get(username=username)
+        assert check_password(STDIN_PASSWORD, admin.password_hash)
         assert STDIN_PASSWORD not in stdout.getvalue()
 
     @pytest.mark.django_db(databases=["default", "session"])
@@ -169,9 +172,9 @@ class TestIdentityProvisioning:
             ),
         )
 
-        user = UserRow.objects.using("default").get(username=username)
-        assert check_password(STDIN_PASSWORD, user.password_hash)
-        assert not check_password(ENV_PASSWORD, user.password_hash)
+        admin = AdminAccountRow.objects.using("default").get(username=username)
+        assert check_password(STDIN_PASSWORD, admin.password_hash)
+        assert not check_password(ENV_PASSWORD, admin.password_hash)
 
     @pytest.mark.django_db(databases=["default", "session"])
     def test_explicit_password_takes_precedence_over_environment(self, monkeypatch) -> None:
@@ -184,9 +187,9 @@ class TestIdentityProvisioning:
             *self.tenant_admin_args(tenant_slug=slug, username=username),
         )
 
-        user = UserRow.objects.using("default").get(username=username)
-        assert check_password(ADMIN_PASSWORD, user.password_hash)
-        assert not check_password(ENV_PASSWORD, user.password_hash)
+        admin = AdminAccountRow.objects.using("default").get(username=username)
+        assert check_password(ADMIN_PASSWORD, admin.password_hash)
+        assert not check_password(ENV_PASSWORD, admin.password_hash)
 
     @pytest.mark.django_db(databases=["default", "session"])
     def test_password_stdin_preserves_spaces_around_password(self, monkeypatch) -> None:
@@ -203,9 +206,9 @@ class TestIdentityProvisioning:
             ),
         )
 
-        user = UserRow.objects.using("default").get(username=username)
-        assert check_password(padded, user.password_hash)
-        assert not check_password(padded.strip(), user.password_hash)
+        admin = AdminAccountRow.objects.using("default").get(username=username)
+        assert check_password(padded, admin.password_hash)
+        assert not check_password(padded.strip(), admin.password_hash)
 
     @pytest.mark.django_db(databases=["default", "session"])
     def test_password_stdin_rejects_terminal_input(self, monkeypatch) -> None:
@@ -223,7 +226,7 @@ class TestIdentityProvisioning:
             )
 
         assert not TenantRow.objects.using("default").filter(slug=slug).exists()
-        assert not UserRow.objects.using("default").filter(username=username).exists()
+        assert not AdminAccountRow.objects.using("default").filter(username=username).exists()
 
     @pytest.mark.django_db(databases=["default", "session"])
     @pytest.mark.parametrize("stdin_text", ["", "\n", "   \n"])
@@ -244,7 +247,7 @@ class TestIdentityProvisioning:
             )
 
         assert not TenantRow.objects.using("default").filter(slug=slug).exists()
-        assert not UserRow.objects.using("default").filter(username=username).exists()
+        assert not AdminAccountRow.objects.using("default").filter(username=username).exists()
 
     @pytest.mark.django_db(databases=["default", "session"])
     def test_password_and_password_stdin_are_mutually_exclusive(self, monkeypatch) -> None:
@@ -278,8 +281,8 @@ class TestIdentityProvisioning:
             *self.tenant_admin_args(tenant_slug=slug, username=username, password=None),
         )
 
-        user = UserRow.objects.using("default").get(username=username)
-        assert check_password(PROMPT_PASSWORD, user.password_hash)
+        admin = AdminAccountRow.objects.using("default").get(username=username)
+        assert check_password(PROMPT_PASSWORD, admin.password_hash)
         assert len(prompt.prompts) == 2
         assert "Admin password" in prompt.prompts[0]
         assert "Confirm" in prompt.prompts[1]
@@ -300,7 +303,7 @@ class TestIdentityProvisioning:
             )
 
         assert not TenantRow.objects.using("default").filter(slug=slug).exists()
-        assert not UserRow.objects.using("default").filter(username=username).exists()
+        assert not AdminAccountRow.objects.using("default").filter(username=username).exists()
 
     @pytest.mark.django_db(databases=["default", "session"])
     def test_environment_password_takes_precedence_over_interactive_prompt(
@@ -318,8 +321,8 @@ class TestIdentityProvisioning:
             *self.tenant_admin_args(tenant_slug=slug, username=username, password=None),
         )
 
-        user = UserRow.objects.using("default").get(username=username)
-        assert check_password(ENV_PASSWORD, user.password_hash)
+        admin = AdminAccountRow.objects.using("default").get(username=username)
+        assert check_password(ENV_PASSWORD, admin.password_hash)
         assert prompt.prompts == []
 
     @pytest.mark.django_db(databases=["default", "session"])
@@ -335,17 +338,12 @@ class TestIdentityProvisioning:
             )
 
         assert TenantRow.objects.using("default").filter(slug=slug).count() == 1
-        assert not UserRow.objects.using("default").filter(username=username).exists()
+        assert not AdminAccountRow.objects.using("default").filter(username=username).exists()
 
     @pytest.mark.django_db(databases=["default", "session"])
     def test_create_tenant_admin_rejects_existing_username_case_insensitively(self) -> None:
-        other = TenantRow.objects.using("default").create(
-            name="其他租户", slug=f"other-{uuid4().hex[:8]}"
-        )
-        UserRow.objects.using("default").create(
-            tenant=other,
+        AdminAccountRow.objects.using("default").create(
             username="Occupied",
-            role="member",
             password_hash=make_password("demo1234"),
         )
         slug = f"new-{uuid4().hex[:8]}"
@@ -381,7 +379,7 @@ class TestIdentityProvisioning:
             call_command("create_tenant_admin", *args)
 
         assert not TenantRow.objects.using("default").filter(slug=slug).exists()
-        assert not UserRow.objects.using("default").filter(username=username).exists()
+        assert not AdminAccountRow.objects.using("default").filter(username=username).exists()
 
     @pytest.mark.django_db(databases=["default", "session"])
     @pytest.mark.parametrize(
@@ -403,7 +401,7 @@ class TestIdentityProvisioning:
 
         assert "password" in str(failure.value)
         assert not TenantRow.objects.using("default").filter(slug=slug).exists()
-        assert not UserRow.objects.using("default").filter(username=username).exists()
+        assert not AdminAccountRow.objects.using("default").filter(username=username).exists()
 
     @pytest.mark.django_db(databases=["default", "session"])
     def test_create_tenant_admin_loads_extra_blocklist_file(
@@ -425,7 +423,7 @@ class TestIdentityProvisioning:
             )
 
         assert not TenantRow.objects.using("default").filter(slug=slug).exists()
-        assert not UserRow.objects.using("default").filter(username=username).exists()
+        assert not AdminAccountRow.objects.using("default").filter(username=username).exists()
 
     @pytest.mark.django_db(databases=["default", "session"])
     def test_create_tenant_admin_rejects_unreadable_blocklist_file(

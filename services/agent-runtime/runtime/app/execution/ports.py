@@ -37,6 +37,23 @@ class OverflowDetector(Protocol):
     def is_context_overflow(self, exc: BaseException) -> bool: ...
 
 
+class ContextUsageReporter(Protocol):
+    """Reports one pre-model-call 上下文用量 estimate; failures must not block calls."""
+
+    async def report(
+        self,
+        *,
+        tenant_id: str,
+        user_id: str,
+        session_id: str,
+        request_id: str,
+        actor_kind: str,
+        actor_id: str,
+        tokens: int,
+        input_budget_tokens: int,
+    ) -> None: ...
+
+
 class DeclarationPublisher(Protocol):
     async def publish(
         self,

@@ -602,43 +602,6 @@ test.describe("统一研发工作台 #125 真实多服务 API", () => {
     }, memberTaskId);
     expect(viewerDenied).toEqual({ message: 403, adjustment: 403, create: 403 });
 
-    await logout(page);
-    await login(page, "admin", "admin1234");
-    await expect(page.getByText("管理员", { exact: true })).toBeVisible();
-    await selectTask(page, "新会话");
-    await expect(page.getByPlaceholder("仅任务所有者可操作，管理员只读查看")).toBeDisabled();
-    await expect(page.getByRole("button", { name: "新建研发任务" })).toBeVisible();
-    const adminDenied = await page.evaluate(async (taskId) => {
-      const csrf = decodeURIComponent(
-        document.cookie.split("; ").find((item) => item.startsWith("csrftoken="))?.split("=")[1] ?? "",
-      );
-      const message = await fetch(`/api/sessions/${taskId}/messages`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "X-CSRFToken": csrf },
-        body: JSON.stringify({ content: "管理员越权写入" }),
-      });
-      const adjustment = await fetch(`/api/sessions/${taskId}/team-adjustments`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "X-CSRFToken": csrf },
-        body: JSON.stringify({
-          content: "管理员越权调整",
-          task_id: null,
-          expected_task_version: null,
-          idempotency_key: `admin-${Date.now()}`,
-        }),
-      });
-      return { message: message.status, adjustment: adjustment.status };
-    }, memberTaskId);
-    expect(adminDenied).toEqual({ message: 403, adjustment: 403 });
-    const ownTask = page.waitForResponse(
-      (response) =>
-        response.request().method() === "POST" &&
-        new URL(response.url()).pathname === "/api/sessions",
-    );
-    await page.getByRole("button", { name: "新建研发任务" }).click();
-    expect((await ownTask).status()).toBe(201);
-    await expect(page.getByRole("heading", { name: "新会话" })).toBeVisible();
-    await expect(page.getByLabel("研发目标")).toBeEnabled();
   });
 });
 

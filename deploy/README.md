@@ -17,7 +17,8 @@
 
 | 服务 | 内部端口 | 暴露 | 说明 |
 | --- | --- | --- | --- |
-| `web` | 80 | `127.0.0.1:8080` | nginx 统一入口（前端 + `/api` 反代） |
+| `web` | 80 | `127.0.0.1:8080` | nginx 统一入口（工作台前端 + `/api` 反代） |
+| `admin` | 80 | `127.0.0.1:8081` | 管理端 nginx 入口（管理端前端 + `/api/admin` 反代） |
 | `control-plane` | 8000 | `127.0.0.1:8000` | Django 控制面（REST + SSE） |
 | `control-plane-celery-worker` | 无 | 内部 | Celery worker（审计留存清理、Outbox 补发） |
 | `agent-runtime` | 8001 | 内部 | FastAPI + LangGraph |
@@ -37,7 +38,7 @@
 | `prometheus` | 9090 | `127.0.0.1:9090` | 可选 `monitoring` profile |
 | `grafana` | 3000 | `127.0.0.1:3000` | 可选 `monitoring` profile |
 
-启动顺序由 `depends_on: condition: service_healthy` 保证：基础设施（PostgreSQL、Redis、MinIO 含 bucket 初始化）先行，随后 MCP 服务、agent-runtime、control-plane、worker 与 web。全部常驻服务均配置 healthcheck，并统一使用 Docker `json-file` 日志驱动（单文件 50MB、保留 5 个）。
+启动顺序由 `depends_on: condition: service_healthy` 保证：基础设施（PostgreSQL、Redis、MinIO 含 bucket 初始化）先行，随后 MCP 服务、agent-runtime、control-plane、worker、web 与 admin。全部常驻服务均配置 healthcheck，并统一使用 Docker `json-file` 日志驱动（单文件 50MB、保留 5 个）。
 
 ## HTTPS 与反向代理
 
@@ -53,14 +54,14 @@ CSRF_TRUSTED_ORIGINS=https://sextans.example.com
 
 | 拓扑 | 入口路径 | 客户端 IP 解析 | 配置 |
 | --- | --- | --- | --- |
-| 仅内置 nginx（默认） | 客户端 → nginx → control-plane | nginx 在 `X-Forwarded-For` 后追加客户端地址，控制面从右向左取第一个不可信跳 | 默认即可：只信任内置 nginx 的静态地址 `<WEB_EDGE_IP>/32`（默认 `172.28.0.2/32`） |
-| 一层外部可信负载均衡 | 客户端 → 外部 L7 LB → nginx → control-plane | LB 必须写入或追加 `X-Forwarded-For`；nginx 用 `$proxy_add_x_forwarded_for` 追加 LB 地址；控制面逐跳跳过可信代理后取客户端 | 在 `TRUSTED_PROXY_CIDRS` 中同时列出 nginx 静态地址与 LB 的 CIDR，例如 `172.28.0.2/32,10.8.0.10/32` |
+| 仅内置 nginx（默认） | 客户端 → nginx → control-plane | nginx 在 `X-Forwarded-For` 后追加客户端地址，控制面从右向左取第一个不可信跳 | 默认即可：只信任内置 nginx 的静态地址 `<WEB_EDGE_IP>/32` 与 `<ADMIN_EDGE_IP>/32`（默认 `172.28.0.2/32,172.28.0.3/32`） |
+| 一层外部可信负载均衡 | 客户端 → 外部 L7 LB → nginx → control-plane | LB 必须写入或追加 `X-Forwarded-For`；nginx 用 `$proxy_add_x_forwarded_for` 追加 LB 地址；控制面逐跳跳过可信代理后取客户端 | 在 `TRUSTED_PROXY_CIDRS` 中同时列出 nginx 静态地址与 LB 的 CIDR，例如 `172.28.0.2/32,172.28.0.3/32,10.8.0.10/32` |
 
 解析规则：
 
 - nginx 以 `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;` 追加自己看到的对端地址（`X-Real-IP` 为 `$remote_addr`），不再把客户端自带的 `X-Forwarded-For` 当作可信来源。
-- compose 在固定子网的 `edge` 网络上为 nginx 指定静态地址 `WEB_EDGE_IP`（默认 `172.28.0.2`），并在 `edge.ipam.config` 中声明动态地址范围 `COMPOSE_IP_RANGE`（默认 `172.28.0.128/25`，排除默认 `.2`），因此直接 `docker compose up`（`make up`、`docker compose --profile vllm up` 等开发流程）也不会把静态地址动态分给其他容器；`postgres` initdb 自动执行 `01-schemas.sql`、幂等的 `03-existing-database-provisioning.sql` 与 `04-mcp-databases.sql`（依赖业务表的 `02-runtime-least-privilege.sql` 由安装/升级脚本在迁移后重放；安装/升级/恢复脚本在迁移前也会重放幂等的 `03` 与 `04`，确保已有数据卷创建缺失的 MCP 独立数据库；控制面基线迁移的授权段也由 schema owner 授予 runtime 所需的 session 表权限，因此仅用 compose 启动的新库同样具备所需权限），且 `agent-runtime` 在 `control-plane` 健康后启动，全新数据库也能由普通 `docker compose up` 正常启动；控制面的默认信任值由 `WEB_EDGE_IP` 推导为 `/32`，避免 Docker 动态分配地址变化导致信任失效或被迫放宽整段网段。非 compose（独立进程）部署时控制面的 `TRUSTED_PROXY_CIDRS` 默认为空，即只使用 `REMOTE_ADDR`、不信任任何转发头；请显式填写实际 nginx 地址的 `/32` 或最小 CIDR。
-- 升级、回滚与全新安装时的网络拓扑重建：本版本把固定子网从 `default` 网络移到 `edge` 并为 `web` 指定静态地址 `WEB_EDGE_IP`，`edge` 网络同时通过 `COMPOSE_IP_RANGE` 声明排除该地址的动态 `ip_range`。`upgrade.sh` 与 `rollback.sh` 会比较已安装与目标 `docker-compose.yml` 的网络拓扑（网络、IPAM `subnet`/`ip_range`、服务网络归属与静态 `ipv4_address`）；检测到变化时按旧定义执行 `docker compose down --remove-orphans`（保留命名数据卷，会有短暂停服），并由 `network_topology.py web-address` 采用显式 `COMPOSE_IP_RANGE` 或计算排除静态 `WEB_EDGE_IP` 的动态范围，预建 Compose 复用的 `edge` 网络后再启动基础设施、继续迁移或重启；`install.sh` 全新安装同样预建该网络并校验已有网络的 `subnet`/`ip_range`（见下文安装流程）。
+- compose 在固定子网的 `edge` 网络上为工作台 nginx 指定静态地址 `WEB_EDGE_IP`（默认 `172.28.0.2`）、为管理端 nginx 指定静态地址 `ADMIN_EDGE_IP`（默认 `172.28.0.3`），并在 `edge.ipam.config` 中声明动态地址范围 `COMPOSE_IP_RANGE`（默认 `172.28.0.128/25`，排除默认 `.2` 与 `.3`），因此直接 `docker compose up`（`make up`、`docker compose --profile vllm up` 等开发流程）也不会把静态地址动态分给其他容器；`postgres` initdb 自动执行 `01-schemas.sql`、幂等的 `03-existing-database-provisioning.sql` 与 `04-mcp-databases.sql`（依赖业务表的 `02-runtime-least-privilege.sql` 由安装/升级脚本在迁移后重放；安装/升级/恢复脚本在迁移前也会重放幂等的 `03` 与 `04`，确保已有数据卷创建缺失的 MCP 独立数据库；控制面基线迁移的授权段也由 schema owner 授予 runtime 所需的 session 表权限，因此仅用 compose 启动的新库同样具备所需权限），且 `agent-runtime` 在 `control-plane` 健康后启动，全新数据库也能由普通 `docker compose up` 正常启动；控制面的默认信任值由 `WEB_EDGE_IP` 与 `ADMIN_EDGE_IP` 分别推导为两个 `/32`，避免 Docker 动态分配地址变化导致信任失效或被迫放宽整段网段。非 compose（独立进程）部署时控制面的 `TRUSTED_PROXY_CIDRS` 默认为空，即只使用 `REMOTE_ADDR`、不信任任何转发头；请显式填写实际 nginx 地址的 `/32` 或最小 CIDR。
+- 升级、回滚与全新安装时的网络拓扑重建：本版本把固定子网从 `default` 网络移到 `edge` 并为 `web` 与 `admin` 分别指定静态地址 `WEB_EDGE_IP` 与 `ADMIN_EDGE_IP`，`edge` 网络同时通过 `COMPOSE_IP_RANGE` 声明排除这些静态地址的动态 `ip_range`。`upgrade.sh` 与 `rollback.sh` 会比较已安装与目标 `docker-compose.yml` 的网络拓扑（网络、IPAM `subnet`/`ip_range`、服务网络归属与静态 `ipv4_address`）；检测到变化时按旧定义执行 `docker compose down --remove-orphans`（保留命名数据卷，会有短暂停服），并由 `network_topology.py web-address` 采用显式 `COMPOSE_IP_RANGE` 或计算排除静态 `WEB_EDGE_IP` 的动态范围，预建 Compose 复用的 `edge` 网络后再启动基础设施、继续迁移或重启；`install.sh` 全新安装同样预建该网络并校验已有网络的 `subnet`/`ip_range`（见下文安装流程）。
 - 控制面只信任 `TRUSTED_PROXY_CIDRS` 中的代理：`REMOTE_ADDR` 不在其中时直接返回 `REMOTE_ADDR` 并忽略所有转发头（直接访问 `control-plane` 的 `127.0.0.1:8000` 或业务容器直连都走这条路径）。
 - `REMOTE_ADDR` 是可信代理时，控制面从右向左逐跳验证 `X-Forwarded-For`：只有仍在名单中的代理才继续向左，第一个不可信地址即客户端；左侧客户端伪造的跳不会被采纳；遇到无法解析的跳时失败闭合，停在最后一个可信代理。`X-Forwarded-For` 为空时才回退到 `X-Real-IP`。
 - 登录限流键与审计 IP 复用同一次解析结果（登录同时按客户端 IP 与用户名限流）。
@@ -70,7 +71,7 @@ CSRF_TRUSTED_ORIGINS=https://sextans.example.com
 
 - 两层及以上 L7 代理/CDN 链（例如 CDN → WAF → LB → nginx）默认不承诺支持。只有每一层都按顺序追加 `X-Forwarded-For` 且全部显式列入 `TRUSTED_PROXY_CIDRS` 时才可能还原真实客户端，否则客户端地址会折叠为最近的未知中间跳。
 - 覆盖或清空 `X-Forwarded-For`、或只设置 `X-Real-IP` 的外部代理不保证还原客户端 IP（会退化为该代理地址）。
-- 不要将 `COMPOSE_SUBNET`（整个 compose 边缘网络）或业务容器网段写入 `TRUSTED_PROXY_CIDRS`。业务容器与 nginx 同在 `edge` 网络，而控制面默认只信任 nginx 的静态地址 `WEB_EDGE_IP/32`；因此普通业务容器即使能访问控制面，也不能伪造客户端 IP 来绕过登录限流或污染审计。
+- 不要将 `COMPOSE_SUBNET`（整个 compose 边缘网络）或业务容器网段写入 `TRUSTED_PROXY_CIDRS`。业务容器与 nginx 同在 `edge` 网络，而控制面默认只信任两个 nginx 的静态地址 `WEB_EDGE_IP/32` 与 `ADMIN_EDGE_IP/32`；因此普通业务容器即使能访问控制面，也不能伪造客户端 IP 来绕过登录限流或污染审计。
 
 配置示例：
 
@@ -79,16 +80,18 @@ CSRF_TRUSTED_ORIGINS=https://sextans.example.com
 COMPOSE_SUBNET=172.28.0.0/24
 COMPOSE_IP_RANGE=172.28.0.128/25
 WEB_EDGE_IP=172.28.0.2
-# TRUSTED_PROXY_CIDRS=172.28.0.2/32
+ADMIN_EDGE_IP=172.28.0.3
+# TRUSTED_PROXY_CIDRS=172.28.0.2/32,172.28.0.3/32
 
 # 修改 compose 边缘子网以避免宿主机网段冲突：同步调整 nginx 静态地址。
-# TRUSTED_PROXY_CIDRS 留空时自动推导为 <WEB_EDGE_IP>/32。
+# TRUSTED_PROXY_CIDRS 留空时自动推导为 <WEB_EDGE_IP>/32,<ADMIN_EDGE_IP>/32。
 COMPOSE_SUBNET=10.50.0.0/24
 COMPOSE_IP_RANGE=10.50.0.128/25
 WEB_EDGE_IP=10.50.0.2
+ADMIN_EDGE_IP=10.50.0.3
 
 # 内置 nginx 前再加一层可信 L7 负载均衡：
-TRUSTED_PROXY_CIDRS=172.28.0.2/32,10.8.0.10/32
+TRUSTED_PROXY_CIDRS=172.28.0.2/32,172.28.0.3/32,10.8.0.10/32
 ```
 
 - `SECURE_PROXY_SSL_HEADER` 格式为 `Header-Name:value`（默认关闭/留空）。仅当控制面只能经由受信反代访问时启用；`X-Forwarded-Proto: https` 会被识别为安全请求（`request.is_secure() == True`）。
@@ -187,7 +190,7 @@ sha256sum -c sextans-offline-0.1.0.tar.gz.sha256
 sudo ./deploy/offline/install.sh --package sextans-offline-0.1.0.tar.gz
 ```
 
-安装脚本依次执行：解压（如需）→ 只读子网预检 → 校验 `SHA256SUMS` 与 `manifest.json` → 持久安装到安装目录 → 初始化 `.env` → `docker load -i images.tar` → 用 `deploy/upgrade/network_topology.py web-address` 按目标 compose 解析静态 `WEB_EDGE_IP` 与生效的动态 `COMPOSE_IP_RANGE`（显式值优先，否则计算排除 `.2` 的 `.128/25` 半段；默认 compose 已声明该范围），导出生效的 `COMPOSE_SUBNET`/`COMPOSE_IP_RANGE`/`WEB_EDGE_IP` 供后续 compose 调用使用；若本项目的 `<project>_edge` 网络尚不存在则以 `docker network create --driver bridge --subnet ... --ip-range ... --label com.docker.compose.project=... --label com.docker.compose.network=edge ...` 预建 Compose 将复用的 `edge` 网络，若已存在则先通过 `network_topology.py check-network-ipam` 校验其 `subnet`/`ip_range` 与目标一致，不一致时失败闭合并提示 `docker network rm` 或对齐 `.env` → 执行 `docker compose -p "$COMPOSE_PROJECT_NAME" up -d --no-build --pull never --no-deps postgres redis minio-permissions minio`（`web` 不放入基础设施批次，动态地址均避开静态 `WEB_EDGE_IP`；`minio-init` 也不放入该批）→ 用 `deploy/offline/healthcheck.py --services postgres,redis,minio` 等待基础设施健康 → 单独执行 `up -d --no-build --pull never --no-deps minio-init` → 校验 bind mount、执行数据库初始化/迁移 → `docker compose -p "$COMPOSE_PROJECT_NAME" up -d --no-build --pull never` 启动其余服务（`web` 以静态 `WEB_EDGE_IP` 加入）→ 执行 `up -d --no-build --pull never --no-deps --force-recreate web`（让 nginx 在控制面启动后重新解析上游）→ 等待全部服务健康（`deploy/offline/healthcheck.py`）→ operations preflight。`--dry-run` 只打印将执行的命令（预检仍会运行，但只做只读探测）；`--skip-health` 跳过基础设施与最终健康检查等待。
+安装脚本依次执行：解压（如需）→ 只读子网预检 → 校验 `SHA256SUMS` 与 `manifest.json` → 持久安装到安装目录 → 初始化 `.env` → `docker load -i images.tar` → 用 `deploy/upgrade/network_topology.py web-address` 按目标 compose 解析静态 `WEB_EDGE_IP` 与生效的动态 `COMPOSE_IP_RANGE`（并导出同子网相邻的 `ADMIN_EDGE_IP`）（显式值优先，否则计算排除 `.2` 的 `.128/25` 半段；默认 compose 已声明该范围），导出生效的 `COMPOSE_SUBNET`/`COMPOSE_IP_RANGE`/`WEB_EDGE_IP`/`ADMIN_EDGE_IP` 供后续 compose 调用使用；若本项目的 `<project>_edge` 网络尚不存在则以 `docker network create --driver bridge --subnet ... --ip-range ... --label com.docker.compose.project=... --label com.docker.compose.network=edge ...` 预建 Compose 将复用的 `edge` 网络，若已存在则先通过 `network_topology.py check-network-ipam` 校验其 `subnet`/`ip_range` 与目标一致，不一致时失败闭合并提示 `docker network rm` 或对齐 `.env` → 执行 `docker compose -p "$COMPOSE_PROJECT_NAME" up -d --no-build --pull never --no-deps postgres redis minio-permissions minio`（`web` 不放入基础设施批次，动态地址均避开静态 `WEB_EDGE_IP`；`minio-init` 也不放入该批）→ 用 `deploy/offline/healthcheck.py --services postgres,redis,minio` 等待基础设施健康 → 单独执行 `up -d --no-build --pull never --no-deps minio-init` → 校验 bind mount、执行数据库初始化/迁移 → `docker compose -p "$COMPOSE_PROJECT_NAME" up -d --no-build --pull never` 启动其余服务（`web` 以静态 `WEB_EDGE_IP` 加入）→ 依次执行 `up -d --no-build --pull never --no-deps --force-recreate web` 与 `--force-recreate admin`（让两个 nginx 在控制面启动后重新解析上游）→ 等待全部服务健康（`deploy/offline/healthcheck.py`）→ operations preflight。`--dry-run` 只打印将执行的命令（预检仍会运行，但只做只读探测）；`--skip-health` 跳过基础设施与最终健康检查等待。
 
 - 启动任何容器前会运行 `deploy/offline/subnet_preflight.py`：按 `<install-dir>/.env`（不存在时用包内 `.env.example`）→ `--env-file` 覆盖文件 → 当前 shell 环境的优先级解析 `COMPOSE_SUBNET` / `COMPOSE_IP_RANGE` / `WEB_EDGE_IP`，校验三者均为合法 IPv4 CIDR/地址、`COMPOSE_IP_RANGE` 位于 `COMPOSE_SUBNET` 内且不包含 `WEB_EDGE_IP`、`WEB_EDGE_IP` 在子网内且不是网络/广播地址，并只读探测 Docker 已有网络、Docker daemon 默认 address pool 与宿主机路由表。非法配置、与已有 Docker 网络或宿主路由的冲突会在加载镜像和启动容器前失败（与 daemon 默认 address pool 的重叠，如默认 `172.28.0.0/24` 落在标准 daemon 池 `172.17.0.0/12` 内，只输出 `preflight notice` 并给出建议而不阻止安装，因为显式 compose 子网仍可正常创建），并提示应修改的 `.env` 路径、冲突对象及可用的示例值（如 `COMPOSE_SUBNET=10.50.0.0/24`、`COMPOSE_IP_RANGE=10.50.0.128/25`、`WEB_EDGE_IP=10.50.0.2`）；自定义 `COMPOSE_SUBNET` 但未设置 `COMPOSE_IP_RANGE` 时默认的 `172.28.0.128/25` 会因不在子网内被拒绝，错误信息会给出精确的 `COMPOSE_IP_RANGE=<目标子网半段>` 修复值。同一 `COMPOSE_PROJECT_NAME` 已存在且 `subnet` 与 `ip_range` 均一致的 `edge` 网络才视为可复用；缺少或不匹配 `ip_range` 的网络会被拒绝并提示 `docker network rm` 或对齐 `.env`。Docker daemon 不可达或宿主机路由表无法读取时只输出 `preflight notice` 并继续，不会误报冲突。
 
@@ -204,7 +207,7 @@ sudo ./deploy/offline/install.sh --package sextans-offline-0.1.0.tar.gz
 
 ## 初始化租户与管理员账号
 
-关闭 `SEED_DEMO` 后不会自动创建演示租户与账号。首次部署或需要新建租户时，在安装目录下通过控制面容器执行 `create_tenant_admin` 管理命令，一次创建处于 `active` 状态的租户和该租户的初始 `admin` 账号：
+关闭 `SEED_DEMO` 后不会自动创建演示租户与账号。首次部署或需要新建租户时，在安装目录下通过控制面容器执行 `create_tenant_admin` 管理命令，一次创建处于 `active` 状态的租户和一个管理员账号（独立于工作台用户表，不占用工作台角色）：
 
 ```bash
 docker compose -p "$COMPOSE_PROJECT_NAME" exec control-plane python manage.py create_tenant_admin \
@@ -236,7 +239,12 @@ docker compose -p "$COMPOSE_PROJECT_NAME" exec control-plane python manage.py cr
   3. **环境变量 `SEXTANS_ADMIN_PASSWORD`**：优先级低于显式选项、高于交互提示，适合由容器编排器的秘密机制注入。注意进程环境对同用户进程可见（Linux `/proc/<pid>/environ`、`ps e` 等）并会继承给子进程；`docker compose exec -e SEXTANS_ADMIN_PASSWORD=...` 会把口令写入 shell 历史并出现在宿主进程参数中，**不能避免 shell 历史**，请勿使用该形式。
   4. **`--password`**：仅为兼容保留；口令会进入 shell 历史、进程参数与进程列表，不安全，文档示例与自动化均不建议使用。
 - 依据与决策记录（核查日期 2026-12-27）：NIST SP 800-63B-4（2025-07-31，https://doi.org/10.6028/NIST.SP.800-63B-4）、OWASP Authentication Cheat Sheet 与 Password Storage Cheat Sheet；Anthropic 公开的 Claude Code Security/Authentication 文档与 API key 最佳实践；OpenAI 公开的 `Keeping your OpenAI account secure`、`Advanced Account Security`（2026-04-30）与 `openai/skills` 安全基线；SecLists（MIT）。Anthropic 与 OpenAI 均未公开面向第三方的专用口令散列算法，本实现采用 NIST/OWASP 通用基线 + Django Argon2id；仓库 `docs/security/admin-credential-policy.md` 记录了事实、厂商特定方案与本项目建议的区分。
-- 创建完成后即可使用该管理员账号在登录页登录。
+- 管理端入口为 `http://localhost:8081`（`ADMIN_HOST_PORT` 默认 `8081`，绑定 `127.0.0.1`），与工作台入口 `http://localhost:8080` 分开；管理端 nginx 同源转发 `/api/` 到 `control-plane`，登录与管理 API 位于 `/api/admin/*`。创建完成后可使用该管理员账号登录管理端；管理端使用独立的 `admin_sessionid` 会话 cookie，不能登录工作台。
+- 首次创建管理员也可以通过管理端引导流程完成：控制面容器启动时在日志打印一次性引导口令（可用 `ADMIN_SETUP_TOKEN` 预先指定，否则每次启动生成并持久化到 `admin_setup` 表），在管理端引导页提交该口令创建首个管理员账号；首个管理员创建成功后引导关闭，后续请求返回「已初始化」（409 CONFLICT）。
+- 获取一次性引导口令：
+  - 查看控制面启动日志：`docker compose -p "$COMPOSE_PROJECT_NAME" logs control-plane | grep "一次性引导口令"`（日志行形如「管理员引导一次性 setup 口令：<口令>」；若已配置 `ADMIN_SETUP_TOKEN`，直接使用该值）。
+  - 或运行管理命令：`docker compose -p "$COMPOSE_PROJECT_NAME" exec control-plane python manage.py admin_setup_token`（已存在管理员时输出 `administrator already initialized; bootstrap is closed`）。
+- 管理端服务与工作台共用 `edge` 网络静态地址分配与超时配置，但使用独立镜像 `sextans-admin`（离线包 `BUILT_IMAGES` 包含 `sextans-admin:${SEXTANS_VERSION}`）和独立 nginx 配置 `deploy/compose/nginx/admin.conf`；镜像构建与 `web` 一样在离线构建阶段完成。
 
 ## 备份与恢复
 
@@ -341,7 +349,7 @@ sudo ./deploy/backup/restore.sh --target-time "2026-12-19 08:30:00+00"
 4. 在迁移与重启前，把已校验包中的部署定义同步到安装目录：`docker-compose.yml`、`deploy/`（nginx、initdb、pgBackRest 配置、entrypoint 等 bind mount 文件）、`VERSION`、`CHANGELOG.md`、`README.md`、`.env.example`。同步先写入安装目录内的临时目录并逐个校验 SHA256，再原子替换；旧部署定义保存在 `<install-dir>/.sextans-previous-deploy/`。`.env` 不会被包覆盖，生产值保持不变，只按现有规则更新 `SEXTANS_VERSION`；安装目录缺少 `.env` 时拒绝继续，避免回退到开发默认值。
 5. 若上一步前检测到 compose 网络拓扑变化：升级/回滚脚本已在同步与备份前用 `deploy/upgrade/network_topology.py web-address` 解析目标静态 `WEB_EDGE_IP` 与动态范围（优先采用目标 compose/`.env` 的显式 `COMPOSE_IP_RANGE`，否则计算排除该地址的半段并校验范围位于子网内且不含静态地址；回滚包为动态 `web` 的旧拓扑时退出码 4，跳过网络预建），并导出对应的 `COMPOSE_SUBNET`/`COMPOSE_IP_RANGE`/`WEB_EDGE_IP` 供后续 compose 调用使用。先用同步保存的旧定义 `<install-dir>/.sextans-previous-deploy/docker-compose.yml` 执行 `docker compose -p "$COMPOSE_PROJECT_NAME" -f ... down --remove-orphans`（不带 `-v`，命名数据卷保留；现有容器会停止，带来一次短暂停服），随后以 `docker network create --driver bridge --subnet <目标子网> --ip-range <生效动态范围> --label com.docker.compose.project="$COMPOSE_PROJECT_NAME" --label com.docker.compose.network=edge <project>_edge` 预建 Compose 将复用的 `edge` 网络，再用新 compose 执行 `up -d --no-build --pull never --no-deps postgres redis minio-permissions minio`（所有动态地址落在静态 `WEB_EDGE_IP` 之外；`web` 不放入基础设施批次；`minio-init` 也不放入该批，避免在 `minio` 健康前启动），再运行 `deploy/offline/healthcheck.py --services postgres,redis,minio` 等待基础设施健康，之后单独执行 `up -d --no-build --pull never --no-deps minio-init`。拓扑无变化时跳过本步，原有流程完全不变。
 6. 之后所有步骤（initdb SQL、数据库迁移、健康检查、operations preflight、冒烟）都使用同步后的 compose 与部署文件：在迁移前重放 `03-existing-database-provisioning.sql` 与 `04-mcp-databases.sql`，控制面 `python manage.py migrate`（default + session），随后各 MCP 服务 `alembic upgrade head`（compound-library、molecule-properties、knowledge、formulation-rules、experiment-templates、numerics、planning；`solver-worker` 复用 numerics 镜像但绝不执行迁移）。
-7. 按依赖顺序滚动重启应用服务（MCP → agent-runtime → control-plane → worker → web；基础设施保持运行）。若拓扑变化，滚动重启跳过 `web`，结束后再执行 `up -d --no-build --pull never --no-deps --force-recreate web`：此时 `control-plane` 已恢复，`web` 才以静态 `WEB_EDGE_IP` 启动并让 nginx 在启动时解析当前 `control-plane` 上游，正常代理 `/healthz`、`/readyz` 与 `/api/`。
+7. 按依赖顺序滚动重启应用服务（MCP → agent-runtime → control-plane → worker → web → admin；基础设施保持运行）。若拓扑变化，滚动重启跳过 `web` 与 `admin`，结束后再依次执行 `up -d --no-build --pull never --no-deps --force-recreate web` 与 `--force-recreate admin`：此时 `control-plane` 已恢复，两个 nginx 才以各自的静态地址启动并让 nginx 在启动时解析当前 `control-plane` 上游，正常代理 `/healthz`、`/readyz` 与 `/api/`。
 8. 等待全部服务健康（`deploy/offline/healthcheck.py`）。
 9. 冒烟验证（`deploy/upgrade/smoke.sh`：web `/healthz` `/readyz` `/`、控制面 `/metrics`）。
 
@@ -352,7 +360,7 @@ sudo ./deploy/backup/restore.sh --target-time "2026-12-19 08:30:00+00"
 - 若拓扑变化并已执行 `down --remove-orphans`，同一恢复提示会说明现有容器已被停止且命名数据卷保留（没有 `-v`）；重跑 `upgrade.sh` 或回滚都会重新创建网络并启动服务，已写入的数据仍在命名卷中。
 - 升级完成后 `SEXTANS_VERSION=<新版本>` 已自动写入 `<install-dir>/.env`，无需手工修改；后续 `docker compose` 命令在安装目录执行并显式设置 `COMPOSE_PROJECT_NAME`。
 
-`rollback.sh --package <上一版离线包>` 先校验包 manifest；与升级相同，若安装目录存在 `.env` 且回滚包包含 `docker-compose.yml`，会先比较已安装与回滚包的网络拓扑（读取/解析失败直接中止），拓扑变化时用 `subnet_preflight.py --ignore-project-networks` 做只读子网预检。回滚包是尚未包含这些脚本的旧版本时，`network_topology.py` 与 `subnet_preflight.py` 从安装目录（升级后同步的新版本部署树）解析。随后加载上一版镜像，并在重启前把该包的 `docker-compose.yml`、`deploy/` 与版本元数据同步回安装目录，同时把 `.env` 中的 `SEXTANS_VERSION` 改回上一版：镜像与部署配置始终属于同一匹配版本，不会把新版本 compose、nginx/initdb/pgBackRest 配置留给旧镜像。若检测到拓扑变化，同步成功后按旧定义执行 `down --remove-orphans`（不带 `-v`，命名数据卷保留）；若回滚包目标 `web` 带静态 `WEB_EDGE_IP`，先按与升级相同的 `web-address` 预解析结果（显式 `COMPOSE_IP_RANGE` 优先，否则排除静态地址的半段）导出并预建匹配的 `edge` 网络（回滚到类似 `0.3.1` 的动态 `web` 旧拓扑时无静态地址/`COMPOSE_IP_RANGE`，跳过预建），再用回滚包 compose 执行 `up -d --no-build --pull never --no-deps postgres redis minio-permissions minio`（`web` 与 `minio-init` 不在该批，后者在基础设施健康后单独启动）并等待基础设施健康；随后按逆序重启应用服务（拓扑变化时跳过 `web`），并在重启结束后执行 `--force-recreate web`（此时控制面已恢复，nginx 解析当前上游），再做健康检查与冒烟验证，不执行 down migration，也不修改数据卷。回滚中途失败时同样给出恢复路径（拓扑重建后还会说明容器已被停止、数据卷保留），并把回滚前（较新版本）的定义保存在 `<install-dir>/.sextans-previous-deploy/`。若新版本迁移不兼容、数据需要回退，使用 `deploy/backup/restore.sh --target-time ...` 做 PITR。首版不做蓝绿/灰度。
+`rollback.sh --package <上一版离线包>` 先校验包 manifest；与升级相同，若安装目录存在 `.env` 且回滚包包含 `docker-compose.yml`，会先比较已安装与回滚包的网络拓扑（读取/解析失败直接中止），拓扑变化时用 `subnet_preflight.py --ignore-project-networks` 做只读子网预检。回滚包是尚未包含这些脚本的旧版本时，`network_topology.py` 与 `subnet_preflight.py` 从安装目录（升级后同步的新版本部署树）解析。随后加载上一版镜像，并在重启前把该包的 `docker-compose.yml`、`deploy/` 与版本元数据同步回安装目录，同时把 `.env` 中的 `SEXTANS_VERSION` 改回上一版：镜像与部署配置始终属于同一匹配版本，不会把新版本 compose、nginx/initdb/pgBackRest 配置留给旧镜像。若检测到拓扑变化，同步成功后按旧定义执行 `down --remove-orphans`（不带 `-v`，命名数据卷保留）；若回滚包目标 `web` 带静态 `WEB_EDGE_IP`，先按与升级相同的 `web-address` 预解析结果（显式 `COMPOSE_IP_RANGE` 优先，否则排除静态地址的半段）导出并预建匹配的 `edge` 网络（回滚到类似 `0.3.1` 的动态 `web` 旧拓扑时无静态地址/`COMPOSE_IP_RANGE`，跳过预建），再用回滚包 compose 执行 `up -d --no-build --pull never --no-deps postgres redis minio-permissions minio`（`web` 与 `minio-init` 不在该批，后者在基础设施健康后单独启动）并等待基础设施健康；随后按逆序重启应用服务（拓扑变化时跳过 `web` 与 `admin`），并在重启结束后依次执行 `--force-recreate web` 与 `--force-recreate admin`（此时控制面已恢复，两个 nginx 解析当前上游），再做健康检查与冒烟验证，不执行 down migration，也不修改数据卷。回滚中途失败时同样给出恢复路径（拓扑重建后还会说明容器已被停止、数据卷保留），并把回滚前（较新版本）的定义保存在 `<install-dir>/.sextans-previous-deploy/`。若新版本迁移不兼容、数据需要回退，使用 `deploy/backup/restore.sh --target-time ...` 做 PITR。首版不做蓝绿/灰度。
 
 从尚未包含部署定义同步的旧版本升级时（安装目录中的旧 `upgrade.sh` 不会读取新包 compose），先校验新包并把新包中的升级脚本一次性更新到安装目录，再按上面的方式执行升级；此后升级与回滚自动同步，无需重复：
 

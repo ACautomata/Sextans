@@ -93,7 +93,6 @@ class TestGoalApi:
         cancel = f"{url}/{goal['id']}/cancel"
         for actor, status in (
             (users.create(tenant=tenant, role="viewer"), 403),
-            (users.create(tenant=tenant, role="admin"), 403),
             (users.create(tenant=tenant), 403),
             (users.create(tenant=tenants.create()), 404),
         ):

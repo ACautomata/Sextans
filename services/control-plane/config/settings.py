@@ -5,6 +5,12 @@ import os
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
+from application.compaction.model import (
+    DEFAULT_CONTEXT_WINDOW_TOKENS,
+    DEFAULT_OUTPUT_RESERVE_TOKENS,
+    ContextBudget,
+    InvalidContextBudget,
+)
 from application.session.model import (
     DEFAULT_MAX_MESSAGE_CONTENT_LENGTH,
     DEFAULT_MAX_SESSION_TITLE_LENGTH,
@@ -46,6 +52,7 @@ MIDDLEWARE = [
     "adapter.web.middleware.TenantMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",
     "adapter.web.middleware.SessionAuthMiddleware",
+    "adapter.web.middleware.AdminSessionAuthMiddleware",
     "adapter.web.middleware.AuthorizationMiddleware",
     "adapter.web.middleware.AuditMiddleware",
     "adapter.web.middleware.RateLimitMiddleware",
@@ -271,6 +278,29 @@ REST_FRAMEWORK = {
 SPECTACULAR_SETTINGS = {"TITLE": "Sextans Control Plane API", "VERSION": "0.1.0"}
 
 AGENT_RUNTIME_URL = os.environ.get("AGENT_RUNTIME_URL", "http://localhost:8001")
+# Knowledge service internal HTTP API (admin portal document ingestion). The control
+# plane talks to it with an internal JWT (scope KNOWLEDGE_INGEST_SCOPE) and never
+# connects to the knowledge database.
+KNOWLEDGE_INTERNAL_URL = os.environ.get("KNOWLEDGE_INTERNAL_URL", "http://localhost:8004")
+KNOWLEDGE_INGEST_SCOPE = os.environ.get("KNOWLEDGE_INGEST_SCOPE", "knowledge:ingest")
+ADMIN_DOCUMENT_MAX_BYTES = int(
+    os.environ.get("ADMIN_DOCUMENT_MAX_BYTES", str(100 * 1024 * 1024))
+)
+# 管理端压缩包批量录入的安全边界（ADR 0024）：整包大小、解压总量、文件数、
+# 单文件大小与压缩比上限；超限即整次上传被拒。
+ADMIN_ARCHIVE_MAX_BYTES = int(
+    os.environ.get("ADMIN_ARCHIVE_MAX_BYTES", str(200 * 1024 * 1024))
+)
+ADMIN_ARCHIVE_MAX_EXTRACTED_BYTES = int(
+    os.environ.get("ADMIN_ARCHIVE_MAX_EXTRACTED_BYTES", str(1024 * 1024 * 1024))
+)
+ADMIN_ARCHIVE_MAX_FILES = int(os.environ.get("ADMIN_ARCHIVE_MAX_FILES", "500"))
+ADMIN_ARCHIVE_MAX_FILE_BYTES = int(
+    os.environ.get("ADMIN_ARCHIVE_MAX_FILE_BYTES", str(100 * 1024 * 1024))
+)
+ADMIN_ARCHIVE_MAX_COMPRESSION_RATIO = int(
+    os.environ.get("ADMIN_ARCHIVE_MAX_COMPRESSION_RATIO", "100")
+)
 _INTERNAL_JWT_SECRET = os.environ.get("INTERNAL_JWT_SECRET")
 if not _INTERNAL_JWT_SECRET:
     if not DEBUG:
@@ -390,8 +420,63 @@ class RunTimingConfig:
 
 SESSION_RUN_LEASE_SECONDS, RUN_TIMEOUT_SECONDS = RunTimingConfig().from_env(os.environ)
 
+
+class ContextBudgetConfig:
+    """Derives the read-only input budget and context window from the shared env vars."""
+
+    def from_env(self, environ: Mapping[str, str]) -> ContextBudget:
+        window = self._positive(
+            "CONTEXT_WINDOW_TOKENS",
+            environ.get("CONTEXT_WINDOW_TOKENS", ""),
+            DEFAULT_CONTEXT_WINDOW_TOKENS,
+        )
+        reserve = self._positive(
+            "LLM_MAX_OUTPUT_TOKENS",
+            environ.get("LLM_MAX_OUTPUT_TOKENS", ""),
+            DEFAULT_OUTPUT_RESERVE_TOKENS,
+        )
+        raw_budget = environ.get("CONTEXT_MAX_TOKENS", "").strip()
+        if raw_budget:
+            budget = self._positive("CONTEXT_MAX_TOKENS", raw_budget, 0)
+        else:
+            budget = window - reserve
+            if budget <= 0:
+                raise InvalidContextBudget(
+                    "CONTEXT_WINDOW_TOKENS must be greater than LLM_MAX_OUTPUT_TOKENS "
+                    f"({window} <= {reserve})"
+                )
+        return ContextBudget(
+            context_window_tokens=window,
+            output_reserve_tokens=reserve,
+            input_budget_tokens=budget,
+        )
+
+    @staticmethod
+    def _positive(name: str, raw: str, default: int) -> int:
+        if not raw:
+            return default
+        try:
+            value = int(raw)
+        except ValueError as error:
+            raise InvalidContextBudget(
+                f"{name}={raw!r} must be a positive integer"
+            ) from error
+        if value <= 0:
+            raise InvalidContextBudget(f"{name}={raw!r} must be a positive integer")
+        return value
+
+
+# Read-only context window and input budget the workbench shows next to the user's
+# compaction setting; agent-runtime reads the same variables for its own budget.
+CONTEXT_BUDGET = ContextBudgetConfig().from_env(os.environ)
+
 # AuditLog retention is 180 days; purging is an operational partition task.
 AUDIT_RETENTION_DAYS = int(os.environ.get("AUDIT_RETENTION_DAYS", "180"))
+
+# One-time first-administrator setup token. When empty, the control plane generates
+# one from a secure RNG and persists it with the not-yet-initialised state; the
+# operator-supplied value is used verbatim and must meet the minimum strength.
+ADMIN_SETUP_TOKEN = os.environ.get("ADMIN_SETUP_TOKEN", "")
 
 # OIDC (Authorization Code + PKCE). Disabled unless issuer and client id are set.
 OIDC_ISSUER = os.environ.get("OIDC_ISSUER", "")

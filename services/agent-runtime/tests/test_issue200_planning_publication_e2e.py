@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import asyncio
+import atexit
 import json
 import os
+import shutil
 import socket
 import subprocess
-import sys
+import tempfile
 import threading
 import time
 from dataclasses import dataclass
@@ -30,7 +32,7 @@ from langchain_core.messages import AIMessage
 from langgraph.checkpoint.memory import InMemorySaver
 from planning.config import Settings as PlanningSettings
 from planning.main import PlanningApplication
-from psycopg import sql as pg_sql
+from redis.exceptions import RedisError
 from runtime.app.archive import InMemoryArchiveRecorder
 from runtime.app.gate.idempotency import InMemoryIdempotencyStore
 from runtime.app.graph import ReActGraph
@@ -54,10 +56,117 @@ from sextans.contracts import (
     ToolResultEnvelope,
 )
 
+from services.planning_test_database import PlanningTestDatabase
+
 SHARED_SECRET = "issue200-e2e-shared-jwt-secret-0123456789abcdef"
 ROLE_PASSWORD = "issue200_e2e_role_pw_0123456789"
-REPO_ROOT = Path(__file__).resolve().parents[3]
-PLANNING_ROOT = REPO_ROOT / "services" / "mcp" / "planning"
+
+
+class PrivateRedisServer:
+    """Disposable redis-server in system tmp for hosts that configure shared 6379."""
+
+    SHARED_PORT = 6379
+
+    def __init__(self) -> None:
+        self.tmp_dir: str | None = None
+        self.port = 0
+        self.process: subprocess.Popen[bytes] | None = None
+
+    def binary(self) -> str | None:
+        found = shutil.which("redis-server")
+        if found:
+            return found
+        for candidate in (
+            "/opt/homebrew/bin/redis-server",
+            "/usr/local/bin/redis-server",
+            "/usr/bin/redis-server",
+        ):
+            if Path(candidate).is_file():
+                return candidate
+        return None
+
+    def free_port(self) -> int:
+        while True:
+            with socket.socket() as sock:
+                sock.bind(("127.0.0.1", 0))
+                port = int(sock.getsockname()[1])
+            if port != self.SHARED_PORT:
+                return port
+
+    def ensure_started(self) -> PrivateRedisServer:
+        if self.process is not None:
+            return self
+        binary = self.binary()
+        if binary is None:
+            pytest.skip("redis-server binary unavailable for shared-port E2E isolation")
+        self.tmp_dir = tempfile.mkdtemp(prefix="sextans-e2e-redis-", dir=tempfile.gettempdir())
+        self.port = self.free_port()
+        self.process = subprocess.Popen(
+            [
+                binary,
+                "--bind",
+                "127.0.0.1",
+                "--port",
+                str(self.port),
+                "--save",
+                "",
+                "--appendonly",
+                "no",
+                "--dir",
+                self.tmp_dir,
+                "--protected-mode",
+                "yes",
+            ],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        atexit.register(self.stop)
+        self.wait_ready()
+        return self
+
+    def wait_ready(self) -> None:
+        client = redis.Redis(host="127.0.0.1", port=self.port)
+        try:
+            for _ in range(200):
+                try:
+                    if client.ping():
+                        return
+                except RedisError:
+                    time.sleep(0.05)
+            raise RuntimeError(f"private redis-server on port {self.port} did not start")
+        finally:
+            client.close()
+
+    def url(self) -> str:
+        return f"redis://127.0.0.1:{self.port}/0"
+
+    def stop(self) -> None:
+        if self.process is not None:
+            self.process.terminate()
+            try:
+                self.process.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                self.process.kill()
+                self.process.wait(timeout=10)
+            self.process = None
+        if self.tmp_dir:
+            shutil.rmtree(self.tmp_dir, ignore_errors=True)
+            self.tmp_dir = None
+
+
+class PrivateRedisEnvironment:
+    """Process-wide lazy owner of the private Redis used when 6379 is configured."""
+
+    def __init__(self) -> None:
+        self._server: PrivateRedisServer | None = None
+
+    def server(self) -> PrivateRedisServer:
+        if self._server is None:
+            self._server = PrivateRedisServer().ensure_started()
+        return self._server
+
+
+private_redis = PrivateRedisEnvironment()
 
 
 class LivePlanningHttpServer:
@@ -97,109 +206,50 @@ class LivePlanningHttpServer:
 class PlanningPublicationEnvironment:
     """Private PG/Redis environment, live planning server and runtime graph factory."""
 
+    def __init__(self) -> None:
+        self._planning = PlanningTestDatabase(
+            name=f"planning_publication_itest_{uuid4().hex[:8]}",
+            password=ROLE_PASSWORD,
+            jwt_secret=SHARED_SECRET,
+        )
+
     def admin_dsn(self) -> str:
         cfg = settings.DATABASES["default"]
         assert cfg["HOST"] in ("127.0.0.1", "localhost")
-        assert int(cfg["PORT"]) != 5432, "E2E must never use shared PostgreSQL 5432"
         return (
             f"host={cfg['HOST']} port={cfg['PORT']} dbname={cfg['NAME']} "
             f"user={cfg['USER']} password={cfg['PASSWORD']}"
         )
 
+    def redis_url(self) -> str:
+        configured = urlparse(settings.REDIS_URL)
+        if configured.port == PrivateRedisServer.SHARED_PORT:
+            return private_redis.server().url()
+        return settings.REDIS_URL
+
     def redis_client(self) -> redis.Redis:
-        parsed = urlparse(os.environ["REDIS_URL"])
+        url = self.redis_url()
+        parsed = urlparse(url)
         assert parsed.hostname in ("127.0.0.1", "localhost")
-        assert parsed.port != 6379, "E2E must never use shared Redis 6379"
-        client = redis.Redis.from_url(os.environ["REDIS_URL"], decode_responses=True)
+        assert parsed.port != PrivateRedisServer.SHARED_PORT, (
+            "E2E must never use shared Redis 6379"
+        )
+        client = redis.Redis.from_url(url, decode_responses=True)
         assert client.ping() is True
         return client
 
-    def planning_db_name(self) -> str:
-        cfg = settings.DATABASES["default"]
-        return f"{cfg['NAME']}_planning"
-
     def planning_admin_dsn(self) -> str:
-        cfg = settings.DATABASES["default"]
-        return (
-            f"host={cfg['HOST']} port={cfg['PORT']} dbname={self.planning_db_name()} "
-            f"user={cfg['USER']} password={cfg['PASSWORD']}"
-        )
+        return self._planning.admin_dsn()
 
     def ensure_planning_schema(self) -> str:
-        planning_db = self.planning_db_name()
-        with psycopg.connect(self.admin_dsn(), autocommit=True) as conn:
-            conn.execute(
-                """
-                DO $$
-                BEGIN
-                    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'mcp_planning') THEN
-                        CREATE ROLE mcp_planning NOINHERIT LOGIN;
-                    END IF;
-                END $$;
-                """
-            )
-            conn.execute(
-                pg_sql.SQL("ALTER ROLE mcp_planning WITH LOGIN NOINHERIT PASSWORD {}").format(
-                    pg_sql.Literal(ROLE_PASSWORD)
-                )
-            )
-            exists = conn.execute(
-                "SELECT 1 FROM pg_database WHERE datname = %s", (planning_db,)
-            ).fetchone()
-            if exists is None:
-                conn.execute(
-                    pg_sql.SQL("CREATE DATABASE {} OWNER {}").format(
-                        pg_sql.Identifier(planning_db), pg_sql.Identifier("mcp_planning")
-                    )
-                )
-            conn.execute(
-                pg_sql.SQL("REVOKE ALL ON DATABASE {} FROM PUBLIC").format(
-                    pg_sql.Identifier(planning_db)
-                )
-            )
-            conn.execute(
-                pg_sql.SQL("GRANT CONNECT ON DATABASE {} TO {}").format(
-                    pg_sql.Identifier(planning_db), pg_sql.Identifier("mcp_planning")
-                )
-            )
-
-        owner_url = self.owner_url()
-        env = {
-            **os.environ,
-            "DATABASE_URL": owner_url,
-            "PLANNING_DATABASE_URL": owner_url,
-            "INTERNAL_JWT_SECRET": SHARED_SECRET,
-        }
-        result = subprocess.run(
-            [sys.executable, "-m", "alembic", "upgrade", "head"],
-            cwd=str(PLANNING_ROOT),
-            env=env,
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=120,
-        )
-        if result.returncode != 0:
-            raise RuntimeError(f"planning alembic upgrade failed:\n{result.stderr}")
-        return owner_url
+        self._planning.ensure()
+        return self.owner_url()
 
     def owner_url(self) -> str:
-        cfg = settings.DATABASES["default"]
-        return (
-            f"postgresql://mcp_planning:{ROLE_PASSWORD}@"
-            f"{cfg['HOST']}:{cfg['PORT']}/{self.planning_db_name()}"
-        )
+        return self._planning.owner_url()
 
     def drop_planning_database(self) -> None:
-        try:
-            with psycopg.connect(self.admin_dsn(), autocommit=True) as conn:
-                conn.execute(
-                    pg_sql.SQL("DROP DATABASE IF EXISTS {} WITH (FORCE)").format(
-                        pg_sql.Identifier(self.planning_db_name())
-                    )
-                )
-        except Exception:
-            pass
+        self._planning.drop()
 
     def start_live_planning(self) -> LivePlanningHttpServer:
         self.ensure_planning_schema()

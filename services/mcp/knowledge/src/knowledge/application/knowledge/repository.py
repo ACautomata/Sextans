@@ -18,6 +18,10 @@ from knowledge.application.knowledge.model import (
 class KnowledgeRepository(Protocol):
     async def list_corpora(self, tenant_id: UUID, role: str | None) -> list[Corpus]: ...
 
+    async def list_all_corpora(self, tenant_id: UUID) -> list[Corpus]: ...
+
+    async def list_documents(self, tenant_id: UUID, corpus_id: UUID) -> list[Document]: ...
+
     async def find_corpus_by_name(self, tenant_id: UUID, name: str) -> Corpus | None: ...
 
     async def get_corpus(self, tenant_id: UUID, corpus_id: UUID) -> Corpus | None: ...
@@ -111,6 +115,12 @@ class RepositoryHandle:
 
     async def list_corpora(self, tenant_id: UUID, role: str | None) -> list[Corpus]:
         return await self.current.list_corpora(tenant_id, role)
+
+    async def list_all_corpora(self, tenant_id: UUID) -> list[Corpus]:
+        return await self.current.list_all_corpora(tenant_id)
+
+    async def list_documents(self, tenant_id: UUID, corpus_id: UUID) -> list[Document]:
+        return await self.current.list_documents(tenant_id, corpus_id)
 
     async def find_corpus_by_name(self, tenant_id: UUID, name: str) -> Corpus | None:
         return await self.current.find_corpus_by_name(tenant_id, name)

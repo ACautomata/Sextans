@@ -7,9 +7,14 @@ from dataclasses import dataclass
 from urllib.parse import unquote, urlparse
 
 from psycopg.conninfo import make_conninfo
+from sextans.common import SessionEventStream
 from sextans.llm.provider import ProviderSettings
 
-from runtime.app.compaction.model import CompactionConfig
+from runtime.app.compaction.model import (
+    DEFAULT_TAIL_FRACTION,
+    DEFAULT_TRIGGER_FRACTION,
+    CompactionConfig,
+)
 from runtime.app.context import (
     DEFAULT_CHECKPOINT_SESSION_TOOL_RESULT_MAX_CHARS,
     DEFAULT_CHECKPOINT_TOOL_RESULT_MAX_CHARS,
@@ -70,8 +75,8 @@ class Settings:
     mcp_retry_backoff_seconds: float = 0.2
     mcp_call_budget_seconds: float = 40.0
     max_concurrent_runs: int = 8
-    event_stream_maxlen: int = 1000
-    event_stream_ttl_seconds: int = 3600
+    event_stream_maxlen: int = SessionEventStream.REPLAY_MAXLEN
+    event_stream_ttl_seconds: int = SessionEventStream.REPLAY_TTL_SECONDS
     inflight_reconcile_interval_seconds: float = 30.0
     context_window_tokens: int = DEFAULT_CONTEXT_WINDOW_TOKENS
     context_max_tokens: int = DEFAULT_MAX_TOKENS
@@ -99,8 +104,8 @@ class Settings:
     draft_gvisor_template_rootfs: str = "/opt/sextans-sandbox/rootfs"
     draft_gvisor_bundle_root: str = "/var/lib/sextans/draft-sandbox"
     draft_gvisor_cgroup_parent: str = "sextans-draft"
-    compact_trigger_fraction: float = 0.70
-    compact_tail_fraction: float = 0.20
+    compact_trigger_fraction: float = DEFAULT_TRIGGER_FRACTION
+    compact_tail_fraction: float = DEFAULT_TAIL_FRACTION
     compact_sync_p95_target_ms: int = 500
     compact_failure_threshold: int = 3
     memory_l0_max_tokens: int = 2000
@@ -347,8 +352,12 @@ class Settings:
             mcp_retry_backoff_seconds=float(env.get("MCP_RETRY_BACKOFF_SECONDS", "0.2")),
             mcp_call_budget_seconds=float(env.get("MCP_CALL_BUDGET_SECONDS", "40")),
             max_concurrent_runs=int(env.get("MAX_CONCURRENT_RUNS", "8")),
-            event_stream_maxlen=int(env.get("EVENT_STREAM_MAXLEN", "1000")),
-            event_stream_ttl_seconds=int(env.get("EVENT_STREAM_TTL_SECONDS", "3600")),
+            event_stream_maxlen=int(
+                env.get("EVENT_STREAM_MAXLEN", str(SessionEventStream.REPLAY_MAXLEN))
+            ),
+            event_stream_ttl_seconds=int(
+                env.get("EVENT_STREAM_TTL_SECONDS", str(SessionEventStream.REPLAY_TTL_SECONDS))
+            ),
             inflight_reconcile_interval_seconds=float(
                 env.get("INFLIGHT_RECONCILE_INTERVAL_SECONDS", "30")
             ),
@@ -407,8 +416,12 @@ class Settings:
             draft_gvisor_cgroup_parent=env.get(
                 "DRAFT_GVISOR_CGROUP_PARENT", "sextans-draft"
             ),
-            compact_trigger_fraction=cls._float_env(env, "COMPACT_TRIGGER_FRACTION", 0.70),
-            compact_tail_fraction=cls._float_env(env, "COMPACT_TAIL_FRACTION", 0.20),
+            compact_trigger_fraction=cls._float_env(
+                env, "COMPACT_TRIGGER_FRACTION", DEFAULT_TRIGGER_FRACTION
+            ),
+            compact_tail_fraction=cls._float_env(
+                env, "COMPACT_TAIL_FRACTION", DEFAULT_TAIL_FRACTION
+            ),
             compact_sync_p95_target_ms=cls._int_env(env, "COMPACT_SYNC_P95_TARGET_MS", 500),
             compact_failure_threshold=cls._int_env(env, "COMPACT_FAILURE_THRESHOLD", 3),
             memory_l0_max_tokens=cls._int_env(env, "MEMORY_L0_MAX_TOKENS", 2000),

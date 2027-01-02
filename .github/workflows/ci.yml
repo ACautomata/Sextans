@@ -70,11 +70,14 @@ jobs:
             api_client:
               - 'services/control-plane/**'
               - 'packages/api-client/**'
+              - 'packages/admin-api-client/**'
               - 'pyproject.toml'
               - 'uv.lock'
             web:
               - 'apps/web/**'
+              - 'apps/admin/**'
               - 'packages/api-client/**'
+              - 'packages/admin-api-client/**'
               - 'packages/contracts/schemas/**'
               - 'services/agent-runtime/runtime/app/presentation/generated/**'
               - 'package.json'
@@ -285,7 +288,7 @@ jobs:
       - run: uv run python packages/api-client/generator.py --check
 
   web:
-    name: Web lint, typecheck, component tests & build
+    name: Web & admin lint, typecheck, component tests & build
     needs: changes
     if: needs.changes.outputs.web == 'true'
     runs-on: ubuntu-latest

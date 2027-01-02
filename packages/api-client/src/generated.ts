@@ -2,9 +2,6 @@
 // Do not edit by hand; run `make api-client` to regenerate.
 
 export interface paths {
-  "/api/admin/audit-logs": {
-    get: operations["api_admin_audit_logs_retrieve"];
-  };
   "/api/auth/login": {
     post: operations["api_auth_login_create"];
   };
@@ -19,6 +16,10 @@ export interface paths {
   };
   "/api/auth/oidc/login": {
     get: operations["api_auth_oidc_login_retrieve"];
+  };
+  "/api/compaction-settings": {
+    get: operations["api_compaction_settings_retrieve"];
+    put: operations["api_compaction_settings_update"];
   };
   "/api/sessions": {
     get: operations["api_sessions_retrieve"];
@@ -192,23 +193,6 @@ export interface components {
     "ArtifactsEnvelope": {
       artifacts: components["schemas"]["Artifact"][];
     };
-    "AuditEntriesEnvelope": {
-      entries: components["schemas"]["AuditEntry"][];
-    };
-    "AuditEntry": {
-      action: string;
-      actor_id: string | null;
-      created_at: string;
-      detail: Record<string, unknown>;
-      id: string;
-      ip: string | null;
-      outcome: components["schemas"]["OutcomeEnum"];
-      request_id: string | null;
-      resource_id: string | null;
-      resource_type: string | null;
-      tenant_id: string;
-      user_agent: string | null;
-    };
     "AuthMeEnvelope": {
       user: components["schemas"]["User"] | null;
     };
@@ -216,6 +200,23 @@ export interface components {
       cancelled: boolean;
     };
     "CodeEnum": "INVALID_INPUT" | "NOT_FOUND" | "DATA_MISSING" | "TIMEOUT" | "UPSTREAM_UNAVAILABLE" | "RATE_LIMITED" | "ACCOUNT_LOCKED" | "RUNTIME_CAPACITY_EXCEEDED" | "UNAUTHENTICATED" | "FORBIDDEN" | "CONFLICT" | "INTERNAL";
+    "CompactionSettings": {
+      context_window_tokens: number;
+      default_tail_fraction: number;
+      default_trigger_fraction: number;
+      input_budget_tokens: number;
+      output_reserve_tokens: number;
+      tail_fraction: number;
+      trigger_fraction: number;
+      updated_at: string | null;
+    };
+    "CompactionSettingsEnvelope": {
+      compaction_settings: components["schemas"]["CompactionSettings"];
+    };
+    "CompactionSettingsUpdate": {
+      tail_fraction: number;
+      trigger_fraction: number;
+    };
     "ContentBlock": {
       text: string;
       type: string;
@@ -380,7 +381,6 @@ export interface components {
       messages: components["schemas"]["Message"][];
     };
     "ModeEnum": "auto" | "manual";
-    "OutcomeEnum": "success" | "denied" | "error";
     "PatchedArtifactDecisionRequest": {
       action?: components["schemas"]["ActionEnum"];
       payload?: Record<string, unknown> | null;
@@ -580,21 +580,12 @@ export interface components {
       tenant_id: string;
       username: string;
     };
-    "UserRoleEnum": "admin" | "member" | "viewer";
+    "UserRoleEnum": "member" | "viewer";
     "ValidationStateEnum": "verified" | "failed" | "indeterminate" | "unverified";
   };
 }
 
 export interface operations {
-  "api_admin_audit_logs_retrieve": {
-    responses: {
-      200: {
-        content: {
-          "application/json": components["schemas"]["AuditEntriesEnvelope"];
-        };
-      };
-    };
-  };
   "api_auth_login_create": {
     requestBody: {
       content: {
@@ -648,6 +639,31 @@ export interface operations {
   "api_auth_oidc_login_retrieve": {
     responses: {
       200: {};
+    };
+  };
+  "api_compaction_settings_retrieve": {
+    responses: {
+      200: {
+        content: {
+          "application/json": components["schemas"]["CompactionSettingsEnvelope"];
+        };
+      };
+    };
+  };
+  "api_compaction_settings_update": {
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["CompactionSettingsUpdate"];
+        "application/x-www-form-urlencoded": components["schemas"]["CompactionSettingsUpdate"];
+        "multipart/form-data": components["schemas"]["CompactionSettingsUpdate"];
+      };
+    };
+    responses: {
+      200: {
+        content: {
+          "application/json": components["schemas"]["CompactionSettingsEnvelope"];
+        };
+      };
     };
   };
   "api_sessions_archive_create": {

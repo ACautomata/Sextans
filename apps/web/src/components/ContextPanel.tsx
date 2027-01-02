@@ -1,5 +1,6 @@
 import type {
   Artifact,
+  CompactionSettings,
   MemoryCard,
   Message,
   RawArchiveAnomaly,
@@ -19,10 +20,12 @@ import {
   collectCapabilities,
   displayTitle,
 } from "../domain";
+import { ContextCompactionBlock, type CompactionSettingsInput } from "./ContextCompactionBlock";
 import { TeamPanel } from "./TeamPanel";
 import { LegacySurfaceReplay } from "../generative-ui/LegacySurfaceReplay";
 import type { FreeViewDataResolver } from "../generative-ui/legacy/data";
 import type { GeneratedInterfaceRecord } from "../generative-ui/types";
+import type { ContextUsage } from "../stream";
 
 export function ContextPanel({
   session,
@@ -35,6 +38,10 @@ export function ContextPanel({
   rawArchiveRecords = null,
   memoryCards = [],
   memoryCardsError = null,
+  contextUsage = null,
+  compactionSettings = null,
+  compactionSettingsError = null,
+  onSaveCompactionSettings,
   teammates = [],
   teamBoard = { tasks: [], messages: [] },
   legacySurfaceInterfaces = [],
@@ -54,6 +61,12 @@ export function ContextPanel({
   rawArchiveRecords?: RawArchiveRecord[] | null;
   memoryCards?: MemoryCard[];
   memoryCardsError?: string | null;
+  contextUsage?: ContextUsage | null;
+  compactionSettings?: CompactionSettings | null;
+  compactionSettingsError?: string | null;
+  onSaveCompactionSettings?: (
+    input: CompactionSettingsInput,
+  ) => Promise<CompactionSettings>;
   teammates?: Teammate[];
   teamBoard?: TeamBoard;
   legacySurfaceInterfaces?: readonly GeneratedInterfaceRecord[];
@@ -74,6 +87,13 @@ export function ContextPanel({
   return (
     <aside className="context-pane" aria-label="上下文面板">
       <h2 className="pane-title">上下文面板</h2>
+
+      <ContextCompactionBlock
+        usage={contextUsage}
+        settings={compactionSettings}
+        settingsError={compactionSettingsError}
+        onSaveSettings={onSaveCompactionSettings}
+      />
 
       {onCancelTeammate && (
         <TeamPanel

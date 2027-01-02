@@ -14,6 +14,7 @@ from runtime.app.compaction.model import (
     CompactionAttempt,
     CompactionCircuit,
     CompactionConfig,
+    CompactionConfigError,
     CompactionScope,
     CompactionView,
     ContextProjection,
@@ -25,11 +26,18 @@ from runtime.app.compaction.ports import (
     ArchiveSequenceLookup,
     CanonicalContentReader,
     CompactionBudget,
+    CompactionSettingsReader,
     CompactionTrajectory,
     ProjectionAlgorithm,
     ProjectionAlgorithmRegistry,
 )
 from runtime.app.compaction.repository import ProjectionRepository
+from runtime.app.compaction.settings import (
+    DEFAULT_FRACTION_LABEL,
+    DEFAULT_TAIL_FRACTION,
+    DEFAULT_TRIGGER_FRACTION,
+    UserCompactionSettings,
+)
 from runtime.app.compaction.validation import ProjectionValidator
 from runtime.app.metrics import RuntimeMetrics
 
@@ -49,6 +57,7 @@ class ContextCompactor:
         context_budget: CompactionBudget,
         content_reader: CanonicalContentReader,
         algorithm_registry: ProjectionAlgorithmRegistry,
+        settings_reader: CompactionSettingsReader | None = None,
     ) -> None:
         self._config = config
         self._repository = repository
@@ -56,7 +65,7 @@ class ContextCompactor:
         self._trajectory = trajectory
         self._budget = context_budget
         self._content_reader = content_reader
-        self._policy = CompactionPolicy(config, context_budget)
+        self._settings_reader = settings_reader
         self._builder: ProjectionAlgorithm = algorithm_registry.resolve()
         self._circuits: dict[str, CompactionCircuit] = {}
         self._validator = ProjectionValidator(
@@ -87,7 +96,8 @@ class ContextCompactor:
             actor_kind=str(state.get("actor_kind") or "main_assistant"),
             actor_id=str(state.get("actor_id") or "main"),
         )
-        fitted_system = self._policy.fit_system(system_prompt, schemas)
+        policy = CompactionPolicy(await self._effective_config(state), self._budget)
+        fitted_system = policy.fit_system(system_prompt, schemas)
         try:
             active = await self._repository.get_active(scope.thread_id)
         except Exception:
@@ -107,17 +117,17 @@ class ContextCompactor:
         probe_messages = (
             current_view_messages if current_view_messages is not None else messages
         )
-        context_tokens = self._policy.estimate_prompt_tokens(
+        context_tokens = policy.estimate_prompt_tokens(
             fitted_system, schemas, probe_messages
         )
-        triggered = self._policy.should_compact(
+        triggered = policy.should_compact(
             trigger_source=trigger_source,
             context_tokens=context_tokens,
             force=force,
         )
         if not triggered:
             if active is not None and current_view_messages is not None:
-                if self._policy.tokens_within_input_budget(context_tokens):
+                if policy.tokens_within_input_budget(context_tokens):
                     return CompactionView(
                         system_prompt=fitted_system,
                         messages=current_view_messages,
@@ -125,7 +135,7 @@ class ContextCompactor:
                         compacted_now=False,
                     )
                 return self._previous_view(
-                    fitted_system, active, messages, schemas
+                    fitted_system, active, messages, schemas, policy
                 )
             return None
 
@@ -144,13 +154,13 @@ class ContextCompactor:
             RuntimeMetrics.record_compaction(
                 trigger_source=trigger_source, outcome="circuit_open"
             )
-            return self._previous_view(fitted_system, active, messages, schemas)
+            return self._previous_view(fitted_system, active, messages, schemas, policy)
         circuit = gate.circuit
         if gate.recovered:
             await self._save_circuit(circuit)
-        selection = self._policy.select_tail(state, min_index=base_index)
-        if not self._policy.can_advance(selection.tail_start_index, base_index):
-            return self._previous_view(fitted_system, active, messages, schemas)
+        selection = policy.select_tail(state, min_index=base_index)
+        if not policy.can_advance(selection.tail_start_index, base_index):
+            return self._previous_view(fitted_system, active, messages, schemas, policy)
 
         attempt = CompactionAttempt(
             state=state,
@@ -180,6 +190,7 @@ class ContextCompactor:
         except CandidateBuildError as exc:
             return await self._handle_failure(
                 attempt,
+                policy=policy,
                 candidate=None,
                 reason_code="projection_build_failed",
                 detail=exc.detail,
@@ -187,6 +198,7 @@ class ContextCompactor:
         except Exception:
             return await self._handle_failure(
                 attempt,
+                policy=policy,
                 candidate=None,
                 reason_code="projection_build_failed",
                 detail="build_candidate",
@@ -196,11 +208,11 @@ class ContextCompactor:
         compacted_system = self._fit_compaction_system(
             fitted_system, schemas, view_messages
         )
-        tokens_after = self._policy.estimate_prompt_tokens(
+        tokens_after = policy.estimate_prompt_tokens(
             compacted_system, schemas, view_messages
         )
-        if not self._policy.tokens_within_input_budget(tokens_after):
-            return self._previous_view(fitted_system, active, messages, schemas)
+        if not policy.tokens_within_input_budget(tokens_after):
+            return self._previous_view(fitted_system, active, messages, schemas, policy)
         projection = replace(projection, tokens_after=tokens_after)
 
         slots_stored = ()
@@ -214,6 +226,7 @@ class ContextCompactor:
         if persisted is None:
             return await self._handle_failure(
                 attempt,
+                policy=policy,
                 candidate=projection,
                 reason_code="projection_persist_failed",
                 detail="save_candidate",
@@ -232,6 +245,7 @@ class ContextCompactor:
         if not validation.ok:
             return await self._handle_failure(
                 attempt,
+                policy=policy,
                 candidate=persisted,
                 reason_code="projection_validation_failed",
                 detail=validation.code,
@@ -242,6 +256,7 @@ class ContextCompactor:
         except Exception:
             return await self._handle_failure(
                 attempt,
+                policy=policy,
                 candidate=persisted,
                 reason_code="projection_persist_failed",
                 detail="activate",
@@ -273,6 +288,7 @@ class ContextCompactor:
                 )
             return await self._handle_failure(
                 attempt,
+                policy=policy,
                 candidate=persisted,
                 reason_code="compacted_archive_failed",
                 detail="context.compacted",
@@ -318,6 +334,50 @@ class ContextCompactor:
         current = await self._load_circuit(thread_id)
         await self._save_circuit(current.recovered())
 
+    async def _effective_config(self, state: dict[str, Any]) -> CompactionConfig:
+        """Apply the current user's 压缩阈值 and 保留比例 over deployment defaults."""
+        if self._settings_reader is None:
+            return self._config
+        settings = await self._user_settings(state)
+        try:
+            return replace(
+                self._config,
+                trigger_fraction=settings.trigger_fraction,
+                tail_fraction=settings.tail_fraction,
+            )
+        except CompactionConfigError as exc:
+            logger.warning(
+                "compaction settings for user %s are invalid, falling back to defaults %s: %s",
+                state.get("user_id"),
+                DEFAULT_FRACTION_LABEL,
+                exc,
+            )
+            return replace(
+                self._config,
+                trigger_fraction=DEFAULT_TRIGGER_FRACTION,
+                tail_fraction=DEFAULT_TAIL_FRACTION,
+            )
+
+    async def _user_settings(self, state: dict[str, Any]) -> UserCompactionSettings:
+        reader = self._settings_reader
+        if reader is None:
+            return UserCompactionSettings.default()
+        try:
+            return await reader.settings_for(
+                tenant_id=str(state.get("tenant_id") or ""),
+                user_id=str(state.get("user_id") or ""),
+                session_id=str(state.get("session_id") or ""),
+                request_id=str(state.get("request_id") or state.get("run_id") or ""),
+            )
+        except Exception as exc:
+            logger.warning(
+                "compaction settings read failed for user %s, falling back to defaults %s: %s",
+                state.get("user_id"),
+                DEFAULT_FRACTION_LABEL,
+                exc,
+            )
+            return UserCompactionSettings.default()
+
     async def _input_watermark(
         self,
         state: dict[str, Any],
@@ -350,6 +410,7 @@ class ContextCompactor:
         self,
         attempt: CompactionAttempt,
         *,
+        policy: CompactionPolicy,
         candidate: ContextProjection | None,
         reason_code: str,
         detail: str,
@@ -359,6 +420,7 @@ class ContextCompactor:
             attempt.active,
             attempt.messages,
             attempt.schemas,
+            policy,
         )
         fallback_view = (
             "previous_projection" if previous_view is not None else "deterministic_trim"
@@ -379,7 +441,7 @@ class ContextCompactor:
             threshold=self._config.failure_threshold,
         )
         await self._save_circuit(updated)
-        tokens_before = self._policy.estimate_prompt_tokens(
+        tokens_before = policy.estimate_prompt_tokens(
             attempt.fitted_system, attempt.schemas, attempt.messages
         )
         duration_ms = round(max(0.0, (time.monotonic() - attempt.started) * 1000), 3)
@@ -661,6 +723,7 @@ class ContextCompactor:
         active: ContextProjection | None,
         messages: list[AnyMessage],
         schemas: list[dict[str, Any]],
+        policy: CompactionPolicy,
     ) -> CompactionView | None:
         if active is None:
             return None
@@ -670,7 +733,7 @@ class ContextCompactor:
         projection_message = active.to_message()
         tail = self._budget.normalize_tool_outputs(messages[offset:])
         view_messages = [projection_message, *tail]
-        if self._policy.within_input_budget(system_prompt, schemas, view_messages):
+        if policy.within_input_budget(system_prompt, schemas, view_messages):
             return CompactionView(
                 system_prompt=system_prompt,
                 messages=view_messages,
@@ -685,7 +748,7 @@ class ContextCompactor:
         )
         fitted = self._budget.fit(system_prompt, tail, extra_tokens=extra_tokens)
         fitted_messages = [projection_message, *fitted.messages]
-        if not self._policy.within_input_budget(
+        if not policy.within_input_budget(
             fitted.system_prompt, schemas, fitted_messages
         ):
             return None

@@ -100,7 +100,12 @@ class RedisEventWriter:
         }
     )
 
-    def __init__(self, redis_url: str, maxlen: int = 1000, ttl_seconds: int = 3600) -> None:
+    def __init__(
+        self,
+        redis_url: str,
+        maxlen: int = SessionEventStream.REPLAY_MAXLEN,
+        ttl_seconds: int = SessionEventStream.REPLAY_TTL_SECONDS,
+    ) -> None:
         self._client = aioredis.from_url(redis_url, decode_responses=True)
         self._maxlen = maxlen
         self._ttl_seconds = ttl_seconds

@@ -17,7 +17,7 @@ class RequestTeamAdjustment:
         self._board = board
 
     def execute(self, scope: CollaborationScope, request) -> None:
-        if scope.role not in {"admin", "member"}:
+        if scope.role != "member":
             raise CollaborationForbidden("a viewer cannot request team adjustments")
         if request.task_id is not None:
             task = self._board.get(scope, request.task_id)

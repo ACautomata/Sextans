@@ -54,6 +54,7 @@ BUILT_IMAGES=(
   "sextans-numerics:${VERSION}"
   "sextans-planning:${VERSION}"
   "sextans-web:${VERSION}"
+  "sextans-admin:${VERSION}"
   "sextans-operations:${VERSION}"
 )
 THIRD_PARTY_IMAGES=(

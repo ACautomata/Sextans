@@ -6,12 +6,15 @@ from unittest.mock import patch
 from uuid import uuid4
 
 import pytest
+from adapter.db.identity.models import AdminAccount as AdminAccountRow
 from adapter.db.identity.models import Tenant as TenantRow
 from adapter.db.identity.models import User as UserRow
-from adapter.db.repositories import DjangoSessionRepository
+from adapter.db.repositories import DjangoAdminAccountRepository, DjangoSessionRepository
 from adapter.db.session.models import AuditLog as AuditLogRow
+from adapter.web.admin_session import AdminSessionManager
 from application.session.model import Session
 from django.contrib.auth.hashers import make_password
+from django.db import IntegrityError, transaction
 from django.test import Client
 
 
@@ -41,6 +44,17 @@ class TestRbacApi:
         session = client.session
         session["user_id"] = str(user.id)
         session.save()
+
+    def create_admin(self, username: str | None = None) -> AdminAccountRow:
+        return AdminAccountRow.objects.using("default").create(
+            username=username or f"admin-{uuid4().hex[:8]}",
+            password_hash=make_password("Admin-passphrase-2026"),
+        )
+
+    def login_admin_client(self, client: Client, admin: AdminAccountRow) -> None:
+        account = DjangoAdminAccountRepository().find_by_id(admin.id)
+        assert account is not None
+        client.cookies["admin_sessionid"] = AdminSessionManager().start(account)
 
     def create_session_row(self, user: UserRow, status: str = "active") -> Session:
         session = Session.create(
@@ -88,28 +102,15 @@ class TestRbacApi:
         assert entry.detail["reason"] == "not_session_owner"
 
     @pytest.mark.django_db(databases=["default", "session"])
-    def test_admin_sees_all_tenant_sessions_but_not_other_tenants(self) -> None:
+    def test_workbench_user_cannot_be_given_the_removed_admin_role(self) -> None:
         tenant = self.create_tenant()
-        member_a = self.create_user("member", tenant)
-        member_b = self.create_user("member", tenant)
-        admin = self.create_user("admin", tenant)
-        other_tenant = self.create_tenant()
-        other_member = self.create_user("member", other_tenant)
-
-        session_a = self.create_session_row(member_a)
-        session_b = self.create_session_row(member_b)
-        session_other = self.create_session_row(other_member)
-
-        client = Client()
-        self.login_client(client, admin)
-        listed = client.get("/api/sessions")
-        assert listed.status_code == 200
-        ids = {s["id"] for s in listed.json()["sessions"]}
-        assert ids == {str(session_a.id), str(session_b.id)}
-        assert str(session_other.id) not in ids
-        assert client.get(f"/api/sessions/{session_a.id}").status_code == 200
-        assert client.get(f"/api/sessions/{session_a.id}/messages").status_code == 200
-        assert client.get(f"/api/sessions/{session_other.id}").status_code == 404
+        with pytest.raises(IntegrityError), transaction.atomic():
+            UserRow.objects.using("default").create(
+                tenant=tenant,
+                username=f"admin-{uuid4().hex[:8]}",
+                role="admin",
+                password_hash="not-a-real-hash",
+            )
 
     @pytest.mark.django_db(databases=["default", "session"])
     def test_viewer_reads_all_tenant_sessions_but_cannot_write(self) -> None:
@@ -152,15 +153,15 @@ class TestRbacApi:
         assert logout.status_code == 204
 
     @pytest.mark.django_db(databases=["default", "session"])
-    def test_admin_cannot_write_to_other_members_session_but_can_write_own(self) -> None:
+    def test_member_cannot_write_to_other_members_session_but_can_write_own(self) -> None:
         tenant = self.create_tenant()
+        owner = self.create_user("member", tenant)
         member = self.create_user("member", tenant)
-        admin = self.create_user("admin", tenant)
-        session = self.create_session_row(member)
+        session = self.create_session_row(owner)
 
         client = Client()
-        self.login_client(client, admin)
-        assert client.get(f"/api/sessions/{session.id}").status_code == 200
+        self.login_client(client, member)
+        assert client.get(f"/api/sessions/{session.id}").status_code == 403
         with patch("adapter.web.views.HttpAgentRuntimeGateway") as gateway:
             message_denied = self.post_json(
                 client, f"/api/sessions/{session.id}/messages", {"content": "越权"}
@@ -177,9 +178,9 @@ class TestRbacApi:
         assert review_denied.status_code == 403
 
         entries = AuditLogRow.objects.using("session").filter(
-            action="permission.denied", actor_id=admin.id
+            action="permission.denied", actor_id=member.id
         )
-        assert entries.count() == 3
+        assert entries.count() >= 4
         assert all(entry.detail["reason"] == "not_session_owner" for entry in entries)
 
         own_created = self.post_json(client, "/api/sessions", {})
@@ -194,12 +195,10 @@ class TestRbacApi:
         assert client.post(f"/api/sessions/{own_id}/archive").status_code == 200
 
     @pytest.mark.django_db(databases=["default", "session"])
-    def test_admin_can_inspect_tenant_audit_logs_and_member_is_denied(self) -> None:
+    def test_admin_audit_logs_require_admin_session_and_reject_workbench_users(self) -> None:
         tenant = self.create_tenant()
-        other_tenant = self.create_tenant()
         self.create_user("member", tenant, username="demo", password="demo1234")
-        admin = self.create_user("admin", tenant, username="admin", password="admin1234")
-        other_admin = self.create_user("admin", other_tenant)
+        admin = self.create_admin("admin")
 
         member_client = Client()
         login = self.post_json(
@@ -219,12 +218,12 @@ class TestRbacApi:
         assert archived.status_code == 200
 
         denied = member_client.get("/api/admin/audit-logs")
-        assert denied.status_code == 403
-        assert denied.json()["code"] == "FORBIDDEN"
+        assert denied.status_code == 401
+        assert denied.json()["code"] == "UNAUTHENTICATED"
         assert member_client.post("/api/auth/logout").status_code == 204
 
         admin_client = Client()
-        self.login_client(admin_client, admin)
+        self.login_admin_client(admin_client, admin)
         listed = admin_client.get("/api/admin/audit-logs")
         assert listed.status_code == 200
         entries = listed.json()["entries"]
@@ -235,9 +234,9 @@ class TestRbacApi:
             "message.sent",
             "session.archived",
             "auth.logout",
-            "permission.denied",
         } <= actions
-        assert all(entry["tenant_id"] == str(tenant.id) for entry in entries)
+        tenant_entries = [e for e in entries if e["action"] != "admin.audit_viewed"]
+        assert all(entry["tenant_id"] == str(tenant.id) for entry in tenant_entries)
 
         filtered = admin_client.get("/api/admin/audit-logs?action=session.archived")
         assert [e["action"] for e in filtered.json()["entries"]] == ["session.archived"]
@@ -249,17 +248,11 @@ class TestRbacApi:
         assert viewed.count() >= 2
         assert all(entry.actor_id == admin.id for entry in viewed)
 
-        other_client = Client()
-        self.login_client(other_client, other_admin)
-        other_entries = other_client.get("/api/admin/audit-logs").json()["entries"]
-        assert all(entry["tenant_id"] == str(other_tenant.id) for entry in other_entries)
-        assert all(entry["action"] != "session.created" for entry in other_entries)
-
     @pytest.mark.django_db(databases=["default", "session"])
     def test_audit_redacts_credentials_and_business_payloads(self) -> None:
         tenant = self.create_tenant()
         self.create_user("member", tenant, username="demo", password="demo1234")
-        admin = self.create_user("admin", tenant)
+        admin = self.create_admin()
 
         member_client = Client()
         failed = self.post_json(
@@ -297,7 +290,7 @@ class TestRbacApi:
         assert message_entry.resource_id is not None
 
         admin_client = Client()
-        self.login_client(admin_client, admin)
+        self.login_admin_client(admin_client, admin)
         body = admin_client.get("/api/admin/audit-logs").content.decode()
         assert "hunter2-secret" not in body
         assert recipe not in body

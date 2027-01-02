@@ -12,6 +12,7 @@ export type Teammate = ApiSchemas["Teammate"];
 export type TeamBoard = ApiSchemas["TeamBoardEnvelope"];
 export type TeamTask = ApiSchemas["TeamTask"];
 export type TeamMessage = ApiSchemas["TeamMessage"];
+export type CompactionSettings = ApiSchemas["CompactionSettings"];
 
 export type RunState = "idle" | "running" | "interrupted" | "waiting" | "cancelled" | "archive_failed";
 
@@ -133,7 +134,8 @@ export type SSEEventType =
   | "operation.completed"
   | "goal.changed"
   | "team.board.updated"
-  | "interface.generated";
+  | "interface.generated"
+  | "context.usage.updated";
 
 export interface SSEEvent {
   schema_version: string;
@@ -236,6 +238,19 @@ export interface InterruptResolvedData {
   interrupt_id: string;
   action: InterruptAction;
   decisions: ReviewDecisionData[];
+}
+
+export interface ContextUsageData {
+  /** 上下文用量：完整装配 prompt 的 token 估算值 */
+  tokens: number;
+  /** 输入预算 */
+  input_budget_tokens: number;
+  /** 压缩阈值 */
+  trigger_fraction: number;
+  /** 保留比例 */
+  tail_fraction: number;
+  actor_kind?: "main_assistant" | "teammate";
+  actor_id?: string;
 }
 
 export interface ToolCallStartedData {
@@ -352,6 +367,24 @@ export class ApiClient {
   async lineage(): Promise<LineageTreeNode[]> {
     const data = await this.request<{ roots: LineageTreeNode[] }>("/api/sessions/lineage");
     return data.roots;
+  }
+
+  async getCompactionSettings(): Promise<CompactionSettings> {
+    const data = await this.request<ApiSchemas["CompactionSettingsEnvelope"]>(
+      "/api/compaction-settings",
+    );
+    return data.compaction_settings;
+  }
+
+  async saveCompactionSettings(input: {
+    trigger_fraction: number;
+    tail_fraction: number;
+  }): Promise<CompactionSettings> {
+    const data = await this.request<ApiSchemas["CompactionSettingsEnvelope"]>(
+      "/api/compaction-settings",
+      { method: "PUT", body: JSON.stringify(input) },
+    );
+    return data.compaction_settings;
   }
 
   async listGoals(sessionId: string): Promise<Goal[]> {

@@ -161,6 +161,16 @@ class TestDeployArtifacts:
         assert "try_files $uri /index.html;" in config
         assert "log_format json_escape escape=json" in config
 
+    def test_admin_nginx_routes_api_health_and_spa_fallback(self) -> None:
+        config = (ROOT / "deploy/compose/nginx/admin.conf").read_text(encoding="utf-8")
+        assert "location /api/" in config
+        assert "proxy_pass http://control-plane:8000;" in config
+        assert "location = /healthz" in config
+        assert "location = /readyz" in config
+        assert "try_files $uri /index.html;" in config
+        assert "log_format json_escape escape=json" in config
+        assert "proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;" in config
+
     def test_nginx_appends_peer_address_to_forwarded_for(self) -> None:
         config = (ROOT / "deploy/compose/nginx/nginx.conf").read_text(encoding="utf-8")
         assert "proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;" in config
@@ -174,10 +184,12 @@ class TestDeployArtifacts:
         assert ipam_config["ip_range"] == "${COMPOSE_IP_RANGE:-172.28.0.128/25}"
         web_networks = compose["services"]["web"]["networks"]
         assert web_networks["edge"]["ipv4_address"] == "${WEB_EDGE_IP:-172.28.0.2}"
+        admin_networks = compose["services"]["admin"]["networks"]
+        assert admin_networks["edge"]["ipv4_address"] == "${ADMIN_EDGE_IP:-172.28.0.3}"
         env = compose["services"]["control-plane"]["environment"]
-        assert (
-            env["TRUSTED_PROXY_CIDRS"]
-            == "${TRUSTED_PROXY_CIDRS:-${WEB_EDGE_IP:-172.28.0.2}/32}"
+        assert env["TRUSTED_PROXY_CIDRS"] == (
+            "${TRUSTED_PROXY_CIDRS:-"
+            "${WEB_EDGE_IP:-172.28.0.2}/32,${ADMIN_EDGE_IP:-172.28.0.3}/32}"
         )
         trusted_default = env["TRUSTED_PROXY_CIDRS"]
         assert "/24" not in trusted_default
@@ -199,9 +211,17 @@ class TestDeployArtifacts:
 
     def test_env_example_documents_safe_trusted_proxy_defaults(self) -> None:
         env_example = (ROOT / ".env.example").read_text(encoding="utf-8")
-        for name in ("COMPOSE_SUBNET", "COMPOSE_IP_RANGE", "WEB_EDGE_IP", "TRUSTED_PROXY_CIDRS"):
+        for name in (
+            "COMPOSE_SUBNET",
+            "COMPOSE_IP_RANGE",
+            "WEB_EDGE_IP",
+            "ADMIN_EDGE_IP",
+            "ADMIN_HOST_PORT",
+            "TRUSTED_PROXY_CIDRS",
+        ):
             assert name in env_example, name
         assert "WEB_EDGE_IP=172.28.0.2" in env_example
+        assert "ADMIN_EDGE_IP=172.28.0.3" in env_example
         assert "COMPOSE_IP_RANGE=172.28.0.128/25" in env_example
         assert "TRUSTED_PROXY_CIDRS=172.28.0.2/32" in env_example
         assert "TRUSTED_PROXY_CIDRS=172.28.0.0/24" not in env_example
@@ -447,6 +467,7 @@ class TestDeployArtifacts:
         migrate_index = output.index("manage.py migrate")
         start_all_index = output.index("up -d --no-build --pull never\n")
         web_recreate_index = output.index("--no-deps --force-recreate web")
+        admin_recreate_index = output.index("--no-deps --force-recreate admin")
         final_health_index = output.rindex("healthcheck.py --timeout")
         operations_index = output.index("--profile operations")
         assert (
@@ -459,6 +480,7 @@ class TestDeployArtifacts:
             < migrate_index
             < start_all_index
             < web_recreate_index
+            < admin_recreate_index
             < final_health_index
             < operations_index
         )
@@ -912,8 +934,10 @@ class TestDeployArtifacts:
         ).read_text(encoding="utf-8")
         assert 'WEB_EDGE_IP="10.${SUBNET_SECOND}.${SUBNET_THIRD}.2"' in script
         assert "export WEB_EDGE_IP\n" in script
-        assert 'export TRUSTED_PROXY_CIDRS="${WEB_EDGE_IP}/32"' in script
+        assert 'ADMIN_EDGE_IP="10.${SUBNET_SECOND}.${SUBNET_THIRD}.3"' in script
+        assert 'export TRUSTED_PROXY_CIDRS="${WEB_EDGE_IP}/32,${ADMIN_EDGE_IP}/32"' in script
         assert "WEB_EDGE_IP=${WEB_EDGE_IP}" in script
+        assert "ADMIN_EDGE_IP=${ADMIN_EDGE_IP}" in script
         assert "TRUSTED_PROXY_CIDRS=${COMPOSE_SUBNET}" not in script
 
     def test_final_acceptance_script_refuses_shared_projects(self) -> None:

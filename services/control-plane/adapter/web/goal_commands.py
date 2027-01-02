@@ -70,7 +70,7 @@ class GoalCommandsView(APIView):
                 pk=task.user_id,
                 tenant_id=task.tenant_id,
                 is_active=True,
-                role__in=["admin", "member"],
+                role="member",
             ).exists()
         ):
             return Response(status=403)

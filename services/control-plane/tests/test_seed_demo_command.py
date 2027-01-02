@@ -16,5 +16,5 @@ class TestSeedDemoCommand:
 
         assert set(
             UserRow.objects.using("default").values_list("username", flat=True)
-        ) >= {"demo", "admin", "viewer"}
+        ) == {"demo", "viewer"}
         assert SessionRow.objects.using("session").count() == 0

@@ -48,6 +48,8 @@ class SessionEventStreamKeys:
 
     REGISTRY_KEY = "session:events:streams"
     DURABLE_REGISTRY_KEY = "session:events:durable:streams"
+    REPLAY_MAXLEN = 1000
+    REPLAY_TTL_SECONDS = 3600
 
     def key(self, session_id: object) -> str:
         return f"session:{session_id}:events"

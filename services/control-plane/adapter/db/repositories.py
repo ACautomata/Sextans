@@ -3,7 +3,9 @@ from __future__ import annotations
 from datetime import datetime
 from uuid import UUID
 
+from application.admin_identity.model import AdminAccount, AdminSetupState
 from application.audit.model import AuditEntry
+from application.compaction.model import CompactionSetting
 from application.identity.model import InvalidIdentityInput, Tenant, User
 from application.session.model import (
     TERMINAL_TOOL_CALL_STATUSES,
@@ -22,8 +24,11 @@ from sextans.contracts import InterruptResponse
 
 from adapter.db.event_repository import DjangoEventRepository
 from adapter.db.goal_safety import GoalSafety
+from adapter.db.identity.models import AdminAccount as AdminAccountRow
+from adapter.db.identity.models import AdminSetup as AdminSetupRow
 from adapter.db.identity.models import Tenant as TenantRow
 from adapter.db.identity.models import User as UserRow
+from adapter.db.identity.models import UserCompactionSetting as UserCompactionSettingRow
 from adapter.db.identity.models import UserIdentity as UserIdentityRow
 from adapter.db.session.models import AuditLog as AuditLogRow
 from adapter.db.session.models import Goal, TaskEvent
@@ -51,7 +56,7 @@ class DjangoUserRepository:
         )
 
     @staticmethod
-    def _tenant_from_row(row: TenantRow) -> Tenant:
+    def tenant_from_row(row: TenantRow) -> Tenant:
         return Tenant(id=row.id, name=row.name, slug=row.slug, status=row.status)
 
     def find_by_username(self, username: str) -> User | None:
@@ -92,33 +97,11 @@ class DjangoUserRepository:
 
     def find_tenant(self, tenant_id: UUID) -> Tenant | None:
         row = TenantRow.objects.using("default").filter(id=tenant_id).first()
-        return self._tenant_from_row(row) if row else None
+        return self.tenant_from_row(row) if row else None
 
     def find_tenant_by_slug(self, slug: str) -> Tenant | None:
         row = TenantRow.objects.using("default").filter(slug=slug).first()
-        return self._tenant_from_row(row) if row else None
-
-    def create_tenant_admin(self, tenant: Tenant, admin: User) -> None:
-        try:
-            with transaction.atomic(using="default"):
-                TenantRow.objects.using("default").create(
-                    id=tenant.id,
-                    name=tenant.name,
-                    slug=tenant.slug,
-                    status=tenant.status,
-                )
-                UserRow.objects.using("default").create(
-                    id=admin.id,
-                    tenant_id=admin.tenant_id,
-                    username=admin.username,
-                    email=admin.email,
-                    password_hash=admin.password_hash,
-                    display_name=admin.display_name,
-                    role=admin.role,
-                    is_active=admin.is_active,
-                )
-        except IntegrityError as error:
-            raise InvalidIdentityInput("tenant slug or username already exists") from error
+        return self.tenant_from_row(row) if row else None
 
     def record_login_failure(self, user_id: UUID, now: datetime) -> User:
         with transaction.atomic(using="default"):
@@ -146,6 +129,186 @@ class DjangoUserRepository:
                 last_login_at=updated.last_login_at,
             )
         return updated
+
+
+class DjangoAdminAccountRepository:
+    @staticmethod
+    def _admin_from_row(row: AdminAccountRow) -> AdminAccount:
+        return AdminAccount(
+            id=row.id,
+            username=row.username,
+            password_hash=row.password_hash,
+            is_active=row.is_active,
+            email=row.email,
+            display_name=row.display_name,
+            failed_login_count=row.failed_login_count,
+            locked_until=row.locked_until,
+            last_login_at=row.last_login_at,
+        )
+
+    def find_by_username(self, username: str) -> AdminAccount | None:
+        row = (
+            AdminAccountRow.objects.using("default")
+            .annotate(username_lower=Lower("username"))
+            .filter(username_lower=username.strip().lower())
+            .first()
+        )
+        return self._admin_from_row(row) if row else None
+
+    def find_by_id(self, admin_id: UUID) -> AdminAccount | None:
+        row = AdminAccountRow.objects.using("default").filter(id=admin_id).first()
+        return self._admin_from_row(row) if row else None
+
+    def has_any(self) -> bool:
+        return AdminAccountRow.objects.using("default").exists()
+
+    def record_login_failure(self, admin_id: UUID, now: datetime) -> AdminAccount:
+        with transaction.atomic(using="default"):
+            row = AdminAccountRow.objects.using("default").select_for_update().get(id=admin_id)
+            updated = self._admin_from_row(row).record_login_failure(now)
+            AdminAccountRow.objects.using("default").filter(id=admin_id).update(
+                failed_login_count=updated.failed_login_count,
+                locked_until=updated.locked_until,
+            )
+        return updated
+
+    def save_login_success(self, admin: AdminAccount, now: datetime) -> AdminAccount | None:
+        with transaction.atomic(using="default"):
+            row = (
+                AdminAccountRow.objects.using("default")
+                .select_for_update()
+                .filter(id=admin.id)
+                .first()
+            )
+            if row is None:
+                return None
+            current = self._admin_from_row(row)
+            if current.is_locked(now):
+                return None
+            updated = current.record_login_success(now)
+            AdminAccountRow.objects.using("default").filter(id=admin.id).update(
+                failed_login_count=updated.failed_login_count,
+                locked_until=updated.locked_until,
+                last_login_at=updated.last_login_at,
+            )
+        return updated
+
+    def find_tenant_by_slug(self, slug: str) -> Tenant | None:
+        row = TenantRow.objects.using("default").filter(slug=slug).first()
+        return DjangoUserRepository.tenant_from_row(row) if row else None
+
+    def create_tenant_admin(self, tenant: Tenant, admin: AdminAccount) -> None:
+        try:
+            with transaction.atomic(using="default"):
+                TenantRow.objects.using("default").create(
+                    id=tenant.id,
+                    name=tenant.name,
+                    slug=tenant.slug,
+                    status=tenant.status,
+                )
+                AdminAccountRow.objects.using("default").create(
+                    id=admin.id,
+                    username=admin.username,
+                    email=admin.email,
+                    password_hash=admin.password_hash,
+                    display_name=admin.display_name,
+                    is_active=admin.is_active,
+                )
+        except IntegrityError as error:
+            raise InvalidIdentityInput("tenant slug or username already exists") from error
+
+
+class DjangoAdminSetupRepository:
+    @staticmethod
+    def _state_from_row(row: AdminSetupRow) -> AdminSetupState:
+        return AdminSetupState(
+            setup_token=row.setup_token,
+            failed_attempts=row.failed_attempts,
+            locked_until=row.locked_until,
+        )
+
+    @staticmethod
+    def _write(row: AdminSetupRow, state: AdminSetupState) -> AdminSetupRow:
+        row.setup_token = state.setup_token
+        row.failed_attempts = state.failed_attempts
+        row.locked_until = state.locked_until
+        row.save(update_fields=["setup_token", "failed_attempts", "locked_until", "updated_at"])
+        return row
+
+    def ensure_state(self) -> AdminSetupState:
+        row, _ = AdminSetupRow.objects.using("default").get_or_create(pk=1)
+        return self._state_from_row(row)
+
+    def load_state(self) -> AdminSetupState | None:
+        row = AdminSetupRow.objects.using("default").filter(pk=1).first()
+        return self._state_from_row(row) if row else None
+
+    def update_state(self, mutate) -> AdminSetupState:
+        with transaction.atomic(using="default"):
+            AdminSetupRow.objects.using("default").get_or_create(pk=1)
+            row = AdminSetupRow.objects.using("default").select_for_update().get(pk=1)
+            updated = mutate(self._state_from_row(row))
+            self._write(row, updated)
+        return updated
+
+    def claim_setup_token(self, candidate: str) -> tuple[AdminSetupState, bool]:
+        with transaction.atomic(using="default"):
+            AdminSetupRow.objects.using("default").get_or_create(pk=1)
+            row = AdminSetupRow.objects.using("default").select_for_update().get(pk=1)
+            state = self._state_from_row(row)
+            if state.setup_token:
+                return state, False
+            claimed = state.with_token(candidate)
+            self._write(row, claimed)
+            return claimed, True
+
+    def complete_bootstrap(self, admin: AdminAccount) -> bool:
+        with transaction.atomic(using="default"):
+            AdminSetupRow.objects.using("default").get_or_create(pk=1)
+            row = AdminSetupRow.objects.using("default").select_for_update().get(pk=1)
+            if AdminAccountRow.objects.using("default").exists():
+                return False
+            AdminAccountRow.objects.using("default").create(
+                id=admin.id,
+                username=admin.username,
+                email=admin.email,
+                password_hash=admin.password_hash,
+                display_name=admin.display_name,
+                is_active=admin.is_active,
+            )
+            self._write(row, self._state_from_row(row).closed())
+        return True
+
+
+class DjangoCompactionSettingRepository:
+    @staticmethod
+    def _setting_from_row(row: UserCompactionSettingRow) -> CompactionSetting:
+        return CompactionSetting(
+            trigger_fraction=row.trigger_fraction,
+            tail_fraction=row.tail_fraction,
+            updated_at=row.updated_at,
+        )
+
+    def find_for_user(self, tenant_id: UUID, user_id: UUID) -> CompactionSetting | None:
+        row = (
+            UserCompactionSettingRow.objects.using("default")
+            .filter(tenant_id=tenant_id, user_id=user_id)
+            .first()
+        )
+        return self._setting_from_row(row) if row is not None else None
+
+    def save_for_user(
+        self, tenant_id: UUID, user_id: UUID, setting: CompactionSetting
+    ) -> CompactionSetting:
+        row, _ = UserCompactionSettingRow.objects.using("default").update_or_create(
+            user_id=user_id,
+            defaults={
+                "tenant_id": tenant_id,
+                "trigger_fraction": setting.trigger_fraction,
+                "tail_fraction": setting.tail_fraction,
+            },
+        )
+        return self._setting_from_row(row)
 
 
 class DjangoPasswordHasher:
@@ -815,10 +978,62 @@ class DjangoAuditRepository:
         resource_type: str | None = None,
         resource_id: UUID | None = None,
         outcome: str | None = None,
+        created_from: datetime | None = None,
+        created_to: datetime | None = None,
         limit: int = 50,
         offset: int = 0,
     ) -> list[AuditEntry]:
         qs = AuditLogRow.objects.using("session").filter(tenant_id=tenant_id)
+        return self._list(
+            qs,
+            action=action,
+            resource_type=resource_type,
+            resource_id=resource_id,
+            outcome=outcome,
+            created_from=created_from,
+            created_to=created_to,
+            limit=limit,
+            offset=offset,
+        )
+
+    def list_all(
+        self,
+        *,
+        action: str | None = None,
+        resource_type: str | None = None,
+        resource_id: UUID | None = None,
+        outcome: str | None = None,
+        created_from: datetime | None = None,
+        created_to: datetime | None = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> list[AuditEntry]:
+        qs = AuditLogRow.objects.using("session").all()
+        return self._list(
+            qs,
+            action=action,
+            resource_type=resource_type,
+            resource_id=resource_id,
+            outcome=outcome,
+            created_from=created_from,
+            created_to=created_to,
+            limit=limit,
+            offset=offset,
+        )
+
+    def _list(
+        self,
+        qs,
+        *,
+        action: str | None,
+        resource_type: str | None,
+        resource_id: UUID | None,
+        outcome: str | None,
+        created_from: datetime | None,
+        created_to: datetime | None,
+        limit: int,
+        offset: int,
+    ) -> list[AuditEntry]:
         if action is not None:
             qs = qs.filter(action=action)
         if resource_type is not None:
@@ -827,6 +1042,10 @@ class DjangoAuditRepository:
             qs = qs.filter(resource_id=resource_id)
         if outcome is not None:
             qs = qs.filter(outcome=outcome)
+        if created_from is not None:
+            qs = qs.filter(created_at__gte=created_from)
+        if created_to is not None:
+            qs = qs.filter(created_at__lte=created_to)
         rows = qs.order_by("-created_at", "-id")[offset : offset + limit]
         return [self._entry_from_row(row) for row in rows]
 

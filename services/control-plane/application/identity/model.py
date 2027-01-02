@@ -6,7 +6,7 @@ from uuid import UUID
 
 from sextans.common import Uuid7
 
-ROLES = ("admin", "member", "viewer")
+ROLES = ("member", "viewer")
 MAX_FAILED_LOGINS = 5
 LOCKOUT_MINUTES = 15
 
@@ -106,10 +106,10 @@ class User:
         return self.is_active and not self.is_locked(now)
 
     def can_create_session(self) -> bool:
-        return self.is_active and self.role in ("admin", "member")
+        return self.is_active and self.role == "member"
 
     def can_view_all_sessions(self) -> bool:
-        return self.role in ("admin", "viewer")
+        return self.role == "viewer"
 
     def can_access_session(self, session_owner_id: UUID, session_tenant_id: UUID) -> bool:
         if session_tenant_id != self.tenant_id:

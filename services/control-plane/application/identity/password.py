@@ -36,8 +36,8 @@ class PasswordPolicy:
         password: str,
         *,
         username: str,
-        tenant_slug: str,
-        tenant_name: str,
+        tenant_slug: str = "",
+        tenant_name: str = "",
     ) -> None:
         if not isinstance(password, str):
             raise InvalidIdentityInput("password must be a string")

@@ -28,9 +28,11 @@ class TeamEventStream:
             created_at=datetime.now(UTC),
         )
         key = SessionEventStream.key(envelope.research_task_id)
-        self._redis.xadd(key, {"event": event.model_dump_json()}, maxlen=1000, approximate=False)
-        self._redis.expire(key, 3600)
-        self._redis.zadd(SessionEventStream.registry_key(), {key: time.time() + 3600})
+        maxlen = SessionEventStream.REPLAY_MAXLEN
+        ttl_seconds = SessionEventStream.REPLAY_TTL_SECONDS
+        self._redis.xadd(key, {"event": event.model_dump_json()}, maxlen=maxlen, approximate=False)
+        self._redis.expire(key, ttl_seconds)
+        self._redis.zadd(SessionEventStream.registry_key(), {key: time.time() + ttl_seconds})
 
     def publish_pending(self, envelopes) -> int:
         count = 0
