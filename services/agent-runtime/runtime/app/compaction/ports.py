@@ -13,6 +13,7 @@ from runtime.app.compaction.model import (
     ProjectionBuildInput,
     ProjectionSlot,
 )
+from runtime.app.compaction.settings import UserCompactionSettings
 from runtime.app.context import ContextWindow
 
 
@@ -104,6 +105,19 @@ class CompactionTrajectory(Protocol):
     def reference_for_message(self, state: dict[str, Any], message: Any) -> UUID | None: ...
 
     async def list_records(self, session_id: UUID) -> list[ArchiveRecord]: ...
+
+
+class CompactionSettingsReader(Protocol):
+    """Reads the current user's compaction fractions before a model call."""
+
+    async def settings_for(
+        self,
+        *,
+        tenant_id: str,
+        user_id: str,
+        session_id: str,
+        request_id: str,
+    ) -> UserCompactionSettings: ...
 
 
 class PromptCompactor(Protocol):
