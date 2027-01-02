@@ -252,7 +252,7 @@ class MessageSurfaceRule:
 
     RULE = "interface_surface"
     CODE = "INTERFACE_SURFACE_FORBIDDEN"
-    MESSAGE = "生成界面仅在消息流中展示，热点笔记等右侧明细区域由原生组件呈现"
+    MESSAGE = "生成界面仅在消息流中展示，记忆卡片等右侧明细区域由原生组件呈现"
 
     @classmethod
     def violation(cls) -> PresentationViolation:

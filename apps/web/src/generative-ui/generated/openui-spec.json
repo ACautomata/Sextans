@@ -277,7 +277,7 @@
   },
   "prompt_version": "sextans-openui-prompt-2027-01-02.v15",
   "spec_sha256": "496c95aaa204e7515708485973d453de22ecd7ba1fa9f5947ff594158f6af232",
-  "prompt_sha256": "d854b99c9193b181aaf9722d99573688ef7ee161aa6d2082610214486e3358e8",
+  "prompt_sha256": "20640f912b573f57411caad005cde6a6ebebc93a74f024e7d4c51c05bda52952",
   "spec": {
     "root": "Col",
     "components": {
