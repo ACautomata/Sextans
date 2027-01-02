@@ -3,11 +3,11 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
+from application import clock
 from application.collaboration.use_case import RetireGoalTeammates
 from application.events.model import EventInput
 from application.events.use_case import ReceiveEvent
 from django.db import transaction
-from sextans.common import Uuid7
 from sextans.contracts import TeammateBudget, TeammateCancelRequest, TeammateRunRequest
 
 from adapter.db.collaboration_repository import DjangoTeammateRepository
@@ -20,6 +20,7 @@ from adapter.db.session.models import (
     Teammate,
     TeamMessage,
 )
+from adapter.db.teammate_cancel import TeammateCancelRequests
 from adapter.db.teammate_mailbox import TeammateMailbox
 
 
@@ -63,8 +64,8 @@ class DjangoTeammateDispatcher:
                 if goal.status in {"paused", "blocked"}:
                     return None
                 if goal.status in {"completed", "cancelled"}:
-                    now = datetime.now(UTC)
-                    RetireGoalTeammates(DjangoTeammateRepository()).execute(goal.id, now)
+                    now = clock.CLOCK.now()
+                    RetireGoalTeammates(DjangoTeammateRepository()).execute(goal, now)
                     outbox.published_at = now
                     outbox.save(using="session", update_fields=["published_at"])
                     return None
@@ -199,21 +200,13 @@ class TeammateDeadlineEnforcer:
                 locked.error = {"code": "TIMEOUT", "message": "协作者超过本次任务的时间预算"}
                 locked.updated_at = current
                 locked.save(using="session", update_fields=["status", "error", "updated_at"])
-                if locked.run_id is not None:
-                    TaskEventOutbox.objects.using("session").get_or_create(
-                        idempotency_key=f"teammate-cancel:{locked.id}",
-                        defaults={
-                            "id": Uuid7.new(),
-                            "tenant_id": locked.tenant_id,
-                            "task_id": locked.task_id,
-                            "event_type": "teammate.cancel.requested",
-                            "payload": {
-                                "teammate_id": str(locked.id),
-                                "run_id": locked.run_id,
-                            },
-                            "created_at": current,
-                        },
-                    )
+                TeammateCancelRequests().queue(
+                    teammate_id=locked.id,
+                    tenant_id=locked.tenant_id,
+                    task_id=locked.task_id,
+                    run_id=locked.run_id,
+                    now=current,
+                )
                 ReceiveEvent(DjangoEventRepository()).execute(
                     EventInput(
                         research_task_id=locked.task_id,

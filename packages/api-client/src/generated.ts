@@ -244,6 +244,8 @@ export interface components {
       previous_objectives?: string[];
       progress?: string[];
       report?: components["schemas"]["GoalReport"];
+      retry_attempt: number | null;
+      retry_in_seconds: number | null;
       revision: number;
       status: string;
       updated_at: string;

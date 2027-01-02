@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from typing import Protocol
 from uuid import UUID
 
 from sextans.contracts import ActorKind, CreateTeammateInput
@@ -15,6 +16,11 @@ from application.collaboration.repository import (
     GoalTeammateRepository,
     TeammateRepository,
 )
+
+
+class TerminalGoal(Protocol):
+    id: UUID
+    status: str
 
 
 class CreateTeammate:
@@ -63,17 +69,18 @@ class CancelTeammate:
 
 
 class RetireGoalTeammates:
-    """A goal reaching a terminal state ends every teammate it still owns."""
+    """Single entry for a goal reaching a terminal state: every teammate it owns ends."""
+
+    TERMINAL = frozenset({"completed", "cancelled"})
 
     def __init__(self, teammates: GoalTeammateRepository) -> None:
         self._teammates = teammates
 
-    def execute(self, goal_id: UUID, now: datetime) -> int:
-        retired = 0
-        for teammate in self._teammates.for_goal(goal_id):
-            ended = teammate.retire(now)
-            if ended == teammate:
+    def execute(self, goal: TerminalGoal, now: datetime) -> None:
+        if goal.status not in self.TERMINAL:
+            return
+        for teammate in self._teammates.for_goal(goal.id):
+            if teammate.terminal:
                 continue
-            self._teammates.save_retirement(goal_id, ended, now)
-            retired += 1
-        return retired
+            ended = teammate.cancel(now, retired_by_goal=True)
+            self._teammates.retire_for_goal(goal.id, ended, now)

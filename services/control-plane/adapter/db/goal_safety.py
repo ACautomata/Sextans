@@ -2,7 +2,7 @@ import hashlib
 import json
 import unicodedata
 
-from application.events import clock
+from application import clock
 from django.conf import settings
 from sextans.contracts import ErrorCode
 from sextans.contracts.goals import GOAL_TOOLS
@@ -150,4 +150,6 @@ class GoalSafety:
                 notice=f"运行失败（{failure}），{delay} 秒后第 {retries + 1} 次重试。",
             )
             return
+        goal.safety.pop("retry_at", None)
+        goal.safety.pop("retries", None)
         self.events.halt_goal(goal, "paused")

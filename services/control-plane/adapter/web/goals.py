@@ -1,6 +1,7 @@
-from datetime import UTC, datetime
+import math
 from uuid import UUID
 
+from application import clock
 from application.collaboration.use_case import RetireGoalTeammates
 from application.events.model import EventInput
 from application.session.access import SessionAccessGuard
@@ -44,7 +45,27 @@ class GoalSerializer(serializers.Serializer):
     budget = serializers.IntegerField(required=False, allow_null=True)
     usage_unresolved = serializers.BooleanField(required=False)
     notice = serializers.CharField(required=False)
+    retry_in_seconds = serializers.SerializerMethodField()
+    retry_attempt = serializers.SerializerMethodField()
     waiting_for = serializers.SerializerMethodField()
+
+    @staticmethod
+    def retry_deadline(goal) -> float | None:
+        if goal.status != "running":
+            return None
+        retry_at = goal.safety.get("retry_at")
+        return float(retry_at) if retry_at is not None else None
+
+    def get_retry_in_seconds(self, goal) -> int | None:
+        deadline = self.retry_deadline(goal)
+        if deadline is None:
+            return None
+        return max(0, math.ceil(deadline - clock.CLOCK.timestamp()))
+
+    def get_retry_attempt(self, goal) -> int | None:
+        if self.retry_deadline(goal) is None:
+            return None
+        return goal.safety.get("retries")
 
     def get_waiting_for(self, goal) -> list[str]:
         if goal.status not in {"waiting", "paused"}:
@@ -260,10 +281,7 @@ class GoalControl:
             events.halt_goal(
                 goal, "cancelled" if self.action == "cancel" else "paused", announce=self.announce
             )
-            if goal.status == "cancelled":
-                RetireGoalTeammates(DjangoTeammateRepository()).execute(
-                    goal.id, datetime.now(UTC)
-                )
+            RetireGoalTeammates(DjangoTeammateRepository()).execute(goal, clock.CLOCK.now())
             if goal.status == "cancelled" and session.waiting_for:
                 Session.objects.filter(pk=session.id).update(waiting_for=[])
                 Session.objects.filter(pk=session.id, run_state="waiting").update(run_state="idle")

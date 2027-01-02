@@ -4,7 +4,7 @@ from datetime import UTC, datetime
 
 
 class Clock:
-    """Wall-clock time source for scheduling deadlines.
+    """Wall-clock time source for scheduling and retirement deadlines.
 
     Tests replace the process clock to advance time without sleeping.
     """

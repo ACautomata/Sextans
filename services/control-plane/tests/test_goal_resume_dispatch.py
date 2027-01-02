@@ -8,12 +8,12 @@ from adapter.db.event_repository import DjangoEventRepository
 from adapter.events.consumer import EventConsumer
 from adapter.tasks import ControlPlaneTasks
 from adapter.web import views as views_module
-from application.events import clock as clock_module
+from application import clock as clock_module
 from application.events.model import EventInput
 from django.test import Client
 from sextans.contracts import SSEEvent
-from test_goal_periodic_dispatch import ControlledClock, RecordingRuntimeGateway
 from testsupport.rbac_fixtures import tenants, users
+from testsupport.runtime_fixtures import ControlledClock, RecordingRuntimeGateway
 
 
 @pytest.mark.django_db(databases=["default", "session"])
@@ -28,6 +28,7 @@ class TestGoalResumeDispatch:
         self.clock = ControlledClock(datetime.now(UTC))
         monkeypatch.setattr(clock_module, "CLOCK", self.clock)
         monkeypatch.setattr(views_module, "HttpAgentRuntimeGateway", lambda: self.runtime)
+        monkeypatch.setattr("adapter.tasks.HttpAgentRuntimeGateway", lambda: self.runtime)
         self.client = Client()
         self.owner = users.create(tenant=tenants.create())
         users.login(self.client, self.owner)
@@ -44,7 +45,7 @@ class TestGoalResumeDispatch:
 
     def dispatch_once(self) -> int:
         # The periodic entry Celery beat schedules every second, called without a broker.
-        return ControlPlaneTasks(runtime=self.runtime).dispatch_research_task_events_once()
+        return ControlPlaneTasks().dispatch_research_task_events_once()
 
     def goal_state(self) -> dict:
         return self.client.get(self.url).json()["goals"][0]
@@ -144,6 +145,7 @@ class TestGoalResumeDispatch:
         self.pause()
         confirmed = self.confirm()
         assert confirmed.status_code == 202, confirmed.content
+        reserved_run_id = confirmed.json()["run_id"]
         # The approval stays unconsumed: no resume run and no goal progress before resume.
         self.dispatch_once()
         self.dispatch_once()
@@ -160,6 +162,8 @@ class TestGoalResumeDispatch:
         assert wake.resume is not None
         assert wake.resume.interrupt_id == "gate"
         assert wake.resume.response.action == "confirm"
+        # The run id returned by the decision is the run that actually resumes the goal.
+        assert wake.run_id == reserved_run_id
         assert self.goal_state()["status"] == "running"
 
         # Repeated resume clicks and repeated scans never add another run.
@@ -218,6 +222,7 @@ class TestGoalResumeDispatch:
         assert len(resumed) == 1
         assert resumed[0].resume.interrupt_id == "gate"
         assert resumed[0].resume.response.action == "confirm"
+        assert resumed[0].run_id == confirmed.json()["run_id"]
         assert self.goal_state()["status"] == "running"
 
         # Replaying the decision after it was delivered does not execute it again.
@@ -241,6 +246,7 @@ class TestGoalResumeDispatch:
         wake = self.runtime.runs[-1]
         assert wake.resume is not None
         assert wake.resume.interrupt_id == "gate"
+        assert wake.run_id == confirmed.json()["run_id"]
         assert self.goal_state()["status"] == "running"
         self.dispatch_once()
         assert len(self.runtime.runs) == 2

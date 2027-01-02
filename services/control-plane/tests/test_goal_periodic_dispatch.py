@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from uuid import UUID, uuid4
 
 import pytest
@@ -8,57 +8,12 @@ from adapter.db.event_repository import DjangoEventRepository
 from adapter.events.consumer import EventConsumer
 from adapter.tasks import ControlPlaneTasks
 from adapter.web import views as views_module
-from application.events import clock as clock_module
+from application import clock as clock_module
 from application.events.model import EventInput
 from django.test import Client
 from sextans.contracts import SSEEvent
 from testsupport.rbac_fixtures import tenants, users
-
-
-class ControlledClock:
-    """A wall clock the test advances instead of sleeping through the retry delay."""
-
-    def __init__(self, now: datetime) -> None:
-        self._now = now
-
-    def now(self) -> datetime:
-        return self._now
-
-    def timestamp(self) -> float:
-        return self._now.timestamp()
-
-    def advance(self, seconds: float) -> None:
-        self._now += timedelta(seconds=seconds)
-
-
-class RecordingRuntimeGateway:
-    """Records the main runs and teammate work the periodic dispatcher delivers."""
-
-    def __init__(self) -> None:
-        self.runs = []
-        self.resumed = []
-        self.teammates = []
-        self.cancellations = []
-
-    def start_run(self, request):
-        self.runs.append(request)
-        return request.run_id
-
-    def resume(self, request, idempotency_key):
-        self.resumed.append(request)
-        return request.run_id
-
-    def cancel(self, request):
-        self.cancellations.append(request)
-        return True
-
-    def start_teammate(self, request):
-        self.teammates.append(request)
-        return request.run_id
-
-    def cancel_teammate(self, request):
-        self.cancellations.append(request)
-        return True
+from testsupport.runtime_fixtures import ControlledClock, RecordingRuntimeGateway
 
 
 @pytest.mark.django_db(databases=["default", "session"])
@@ -72,6 +27,7 @@ class TestGoalPeriodicRetry:
         self.runtime = RecordingRuntimeGateway()
         self.clock = ControlledClock(datetime.now(UTC))
         monkeypatch.setattr(clock_module, "CLOCK", self.clock)
+        monkeypatch.setattr("adapter.tasks.HttpAgentRuntimeGateway", lambda: self.runtime)
         self.client = Client()
         self.owner = users.create(tenant=tenants.create())
         users.login(self.client, self.owner)
@@ -87,7 +43,7 @@ class TestGoalPeriodicRetry:
 
     def dispatch_once(self) -> int:
         # The periodic entry Celery beat schedules every second, called without a broker.
-        return ControlPlaneTasks(runtime=self.runtime).dispatch_research_task_events_once()
+        return ControlPlaneTasks().dispatch_research_task_events_once()
 
     def fail(self, request) -> None:
         EventConsumer().handle_event(
@@ -142,13 +98,21 @@ class TestGoalPeriodicRetry:
         saved = self.goal_state()
         assert saved["status"] == "running"
         assert "60 秒后第 1 次重试" in saved["notice"]
+        assert saved["retry_in_seconds"] == 60
+        assert saved["retry_attempt"] == 1
 
         self.clock.advance(59)
         self.dispatch_once()
         assert len(self.runtime.runs) == 1
-        assert "60 秒后第 1 次重试" in self.goal_state()["notice"]
+        waiting = self.goal_state()
+        assert "60 秒后第 1 次重试" in waiting["notice"]
+        assert waiting["retry_in_seconds"] == 1
+        assert waiting["retry_attempt"] == 1
 
         self.clock.advance(2)
+        overdue = self.goal_state()
+        assert overdue["retry_in_seconds"] == 0
+        assert overdue["retry_attempt"] == 1
         self.dispatch_once()
         assert len(self.runtime.runs) == 2
         retry = self.runtime.runs[-1]
@@ -160,6 +124,8 @@ class TestGoalPeriodicRetry:
         saved = self.goal_state()
         assert saved["status"] == "running"
         assert "重试" not in saved["notice"]
+        assert saved["retry_in_seconds"] is None
+        assert saved["retry_attempt"] is None
         self.dispatch_once()
         assert len(self.runtime.runs) == 3
         assert self.runtime.runs[-1].goal["id"] == self.goal["id"]
@@ -181,6 +147,8 @@ class TestGoalPeriodicRetry:
         saved = self.goal_state()
         assert saved["status"] == "paused"
         assert "耗尽 2 次重试" in saved["notice"]
+        assert saved["retry_in_seconds"] is None
+        assert saved["retry_attempt"] is None
         self.clock.advance(3600)
         self.dispatch_once()
         assert len(self.runtime.runs) == 3

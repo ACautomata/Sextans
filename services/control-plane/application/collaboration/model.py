@@ -76,6 +76,7 @@ class TeammateProgress:
     result: str | None = None
     error: dict[str, Any] | None = None
     raw_record_refs: tuple[str, ...] = ()
+    retired_by_goal: bool = False
     created_at: datetime = field(default_factory=lambda: datetime.now(UTC))
     updated_at: datetime = field(default_factory=lambda: datetime.now(UTC))
 
@@ -111,14 +112,19 @@ class Teammate:
     def terminal(self) -> bool:
         return self.progress.status in {"completed", "failed", "cancelled"}
 
-    @property
-    def started(self) -> bool:
-        """Whether a runtime run was requested for this teammate."""
-        return self.progress.run_id is not None
-
-    def retire(self, now: datetime) -> Teammate:
-        """Ends this teammate because the goal it serves reached a terminal state."""
-        return self.finish("cancelled", now=now)
+    def cancel(self, now: datetime, *, retired_by_goal: bool = False) -> Teammate:
+        """Cancels a non-terminal teammate; a goal teardown marks the retirement."""
+        if self.terminal:
+            return self
+        return replace(
+            self,
+            progress=replace(
+                self.progress,
+                status="cancelled",
+                retired_by_goal=retired_by_goal,
+                updated_at=now,
+            ),
+        )
 
     def start(self, run_id: str, now: datetime) -> Teammate:
         if self.terminal:

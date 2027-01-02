@@ -32,7 +32,9 @@ class CancelTeammateRepository(Protocol):
 class GoalTeammateRepository(Protocol):
     def for_goal(self, goal_id: UUID) -> list[Teammate]: ...
 
-    def save_retirement(self, goal_id: UUID, teammate: Teammate, now: datetime) -> None: ...
+    def retire_for_goal(self, goal_id: UUID, teammate: Teammate, now: datetime) -> None:
+        """Persists the cancellation and its side effects for a terminal goal."""
+        ...
 
 
 class TeamBoardAccess(Protocol):

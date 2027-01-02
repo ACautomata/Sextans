@@ -183,15 +183,17 @@ class DjangoConfirmationRepository:
                 if ActorKind.is_teammate(row.actor_kind)
                 else events.dispatch(row.session_id, run_id)
             )
-            if not receipt.deferred and (
-                receipt.request is None
-                or receipt.request.resume is None
+            if receipt.request is None:
+                # Only the goal gate (pause, block or retry backoff) may hold the
+                # decision unconsumed until the periodic dispatch after the
+                # researcher resumes the goal.
+                if not receipt.goal_held:
+                    raise ConfirmationConflict("interrupt is not dispatchable")
+            elif (
+                receipt.request.resume is None
                 or receipt.request.resume.interrupt_id != interrupt_id
                 or receipt.request.resume.idempotency_key != request.decision.idempotency_key
             ):
-                # The goal gate (pause, block or retry backoff) keeps a deferred
-                # decision receipt unconsumed until the periodic dispatch after
-                # the researcher resumes the goal.
                 raise ConfirmationConflict("interrupt is not dispatchable")
             if audit is not None:
                 audit.record(
