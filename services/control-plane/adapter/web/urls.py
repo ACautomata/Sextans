@@ -13,12 +13,17 @@ from adapter.web.collaboration import (
     UserTeammateCollectionView,
 )
 from adapter.web.compaction import CompactionSettingsView, InternalCompactionSettingsView
+from adapter.web.context_usage import InternalContextUsageView
 from adapter.web.goal_budget import GoalBudgetView
 from adapter.web.goal_commands import GoalCommandsView
 from adapter.web.goals import GoalControlView, GoalsView
 
 urlpatterns = [
     path("internal/research-tasks/<uuid:task_id>/goal-budget", GoalBudgetView.as_view()),
+    path(
+        "internal/research-tasks/<uuid:task_id>/context-usage",
+        InternalContextUsageView.as_view(),
+    ),
     path("internal/research-tasks/<uuid:task_id>/goal", GoalCommandsView.as_view()),
     *[
         path(
