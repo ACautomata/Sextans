@@ -5,6 +5,7 @@ from typing import Any
 from application.audit.use_case import PurgeAuditLogs
 from application.collaboration.dispatch import DispatchTeammateRuns
 from application.events.use_case import DispatchTaskEvents, RelayTaskRuns
+from application.session.repository import AgentRuntimeGateway
 from celery.signals import worker_process_shutdown, worker_shutdown
 from config.celery import app
 from django.conf import settings
@@ -19,6 +20,9 @@ from adapter.runtime.client import HttpAgentRuntimeGateway
 class ControlPlaneTasks:
     """Periodic Celery task bodies for control-plane maintenance and event relay."""
 
+    def __init__(self, runtime: AgentRuntimeGateway | None = None) -> None:
+        self._runtime = runtime
+
     def purge_audit_logs(self, days: int | None = None) -> int:
         """Delete audit entries older than the retention window (defaults to settings)."""
         retention_days = days if days is not None else settings.AUDIT_RETENTION_DAYS
@@ -28,7 +32,7 @@ class ControlPlaneTasks:
         return TaskEventOutboxRelay().poll_once()
 
     def dispatch_research_task_events_once(self) -> int:
-        runtime = HttpAgentRuntimeGateway()
+        runtime = self._runtime if self._runtime is not None else HttpAgentRuntimeGateway()
         DispatchTeammateRuns(DjangoTeammateDispatcher(), runtime).execute()
         RelayTaskRuns(DjangoEventRepository()).execute(runtime)
         count = 0
