@@ -116,6 +116,11 @@ class DatabaseBoundaryScanner:
     def _relative(self, path: Path) -> str:
         return path.relative_to(self._root).as_posix()
 
+    def _violation(self, path: Path, line: int, message: str) -> DatabaseBoundaryViolation:
+        return DatabaseBoundaryViolation(
+            path=self._relative(path), line=line, message=message
+        )
+
     def _migration_sources(self, service_dir: Path) -> list[Path]:
         migrations = service_dir / "migrations"
         if not migrations.is_dir():
@@ -140,13 +145,10 @@ class DatabaseBoundaryScanner:
             ownership = MCP_OWNERSHIP.get(service)
             if ownership is None:
                 violations.append(
-                    DatabaseBoundaryViolation(
-                        path=self._relative(service_dir),
-                        line=1,
-                        message=(
-                            f"MCP service {service!r} has migrations "
-                            "without a declared database"
-                        ),
+                    self._violation(
+                        service_dir,
+                        1,
+                        f"MCP service {service!r} has migrations without a declared database",
                     )
                 )
                 continue
@@ -166,10 +168,10 @@ class DatabaseBoundaryScanner:
     ) -> None:
         for match in FOREIGN_REFERENCE_PATTERN.finditer(line):
             violations.append(
-                DatabaseBoundaryViolation(
-                    path=self._relative(path),
-                    line=number,
-                    message=f"MCP migration references foreign schema in {match.group(0)!r}",
+                self._violation(
+                    path,
+                    number,
+                    f"MCP migration references foreign schema in {match.group(0)!r}",
                 )
             )
         for statement in line.split(";"):
@@ -182,10 +184,8 @@ class DatabaseBoundaryScanner:
             for grantee in self._grantees(body.group("grantees")):
                 if grantee in foreign_roles:
                     violations.append(
-                        DatabaseBoundaryViolation(
-                            path=self._relative(path),
-                            line=number,
-                            message=f"MCP migration grants to foreign role {grantee!r}",
+                        self._violation(
+                            path, number, f"MCP migration grants to foreign role {grantee!r}"
                         )
                     )
 
@@ -215,13 +215,11 @@ class DatabaseBoundaryScanner:
             schema = match.group(1).lower()
             if schema not in allowed:
                 violations.append(
-                    DatabaseBoundaryViolation(
-                        path=self._relative(path),
-                        line=number,
-                        message=(
-                            f"deploy SQL references foreign schema {schema!r} in {database!r} "
-                            "database"
-                        ),
+                    self._violation(
+                        path,
+                        number,
+                        f"deploy SQL references foreign schema {schema!r} in {database!r} "
+                        "database",
                     )
                 )
         for statement in line.split(";"):
@@ -295,9 +293,7 @@ class DatabaseBoundaryScanner:
         violations: list[DatabaseBoundaryViolation],
     ) -> None:
         def add(message: str) -> None:
-            violations.append(
-                DatabaseBoundaryViolation(path=self._relative(path), line=number, message=message)
-            )
+            violations.append(self._violation(path, number, message))
 
         if grantee in LEGACY_MCP_ROLES:
             add(f"retired MCP role {grantee!r} must not appear in deploy SQL")
@@ -376,23 +372,15 @@ class DatabaseBoundaryScanner:
                 if service_match is not None:
                     service = service_match.group(1)
                     continue
-            if "DATABASE_URL" not in line:
-                continue
-            for url_match in DATABASE_URL_PATTERN.finditer(line):
-                self._scan_database_url(path, number, url_match.group(0), service, violations)
+            if "DATABASE_URL" in line:
+                self._scan_url_line(path, number, line, service, violations)
 
     def _scan_mcp_configuration(self, violations: list[DatabaseBoundaryViolation]) -> None:
         mcp_root = self._root / "services" / "mcp"
         if mcp_root.is_dir():
             for service_dir in sorted(mcp_root.iterdir()):
                 for path in sorted(service_dir.glob("src/*/config.py")):
-                    for number, raw in enumerate(
-                        path.read_text(encoding="utf-8").splitlines(), start=1
-                    ):
-                        for url_match in DATABASE_URL_PATTERN.finditer(raw):
-                            self._scan_database_url(
-                                path, number, url_match.group(0), service_dir.name, violations
-                            )
+                    self._scan_url_file(path, service_dir.name, violations)
         extra_files: list[Path] = []
         env_example = self._root / ".env.example"
         if env_example.is_file():
@@ -401,9 +389,27 @@ class DatabaseBoundaryScanner:
         if deploy.is_dir():
             extra_files.extend(sorted(deploy.rglob("*.sh")))
         for path in extra_files:
-            for number, raw in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
-                for url_match in DATABASE_URL_PATTERN.finditer(raw):
-                    self._scan_database_url(path, number, url_match.group(0), None, violations)
+            self._scan_url_file(path, None, violations)
+
+    def _scan_url_file(
+        self,
+        path: Path,
+        service: str | None,
+        violations: list[DatabaseBoundaryViolation],
+    ) -> None:
+        for number, raw in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
+            self._scan_url_line(path, number, raw, service, violations)
+
+    def _scan_url_line(
+        self,
+        path: Path,
+        number: int,
+        line: str,
+        service: str | None,
+        violations: list[DatabaseBoundaryViolation],
+    ) -> None:
+        for url_match in DATABASE_URL_PATTERN.finditer(line):
+            self._scan_database_url(path, number, url_match.group(0), service, violations)
 
     def _parse_database_url(self, url: str) -> tuple[str, str]:
         rest = url.split("://", 1)[1]
@@ -433,9 +439,7 @@ class DatabaseBoundaryScanner:
         violations: list[DatabaseBoundaryViolation],
     ) -> None:
         def add(message: str) -> None:
-            violations.append(
-                DatabaseBoundaryViolation(path=self._relative(path), line=number, message=message)
-            )
+            violations.append(self._violation(path, number, message))
 
         role, database = self._parse_database_url(url)
         if role in LEGACY_MCP_ROLES:
