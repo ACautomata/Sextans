@@ -17,8 +17,6 @@ dependencies = [
 ]
 
 [project.scripts]
-knowledge-import = "knowledge.cli.import_documents:main"
-knowledge-archive = "knowledge.cli.archive_document:main"
 knowledge-ingest = "knowledge.worker.ingest_worker:main"
 knowledge-purge = "knowledge.cli.purge_retrieval_log:main"
 
