@@ -34,7 +34,7 @@ describe("admin app", () => {
     render(<App api={api} />);
 
     expect(await screen.findByRole("heading", { name: "创建首个管理员账号" })).toBeInTheDocument();
-    expect(window.location.pathname).toBe(ADMIN_ROUTES.bootstrap);
+    await waitFor(() => expect(window.location.pathname).toBe(ADMIN_ROUTES.bootstrap));
 
     fireEvent.change(screen.getByLabelText("一次性 setup 口令"), { target: { value: "setup-token-1234567890" } });
     fireEvent.change(screen.getByLabelText("管理员账号"), { target: { value: "root-admin" } });
@@ -50,7 +50,7 @@ describe("admin app", () => {
       password: "a-long-admin-password",
       displayName: "Root Admin",
     });
-    expect(window.location.pathname).toBe(ADMIN_ROUTES.home);
+    await waitFor(() => expect(window.location.pathname).toBe(ADMIN_ROUTES.home));
     expect(screen.queryByRole("link")).not.toBeInTheDocument();
     expect(screen.queryByText(/工作台/)).not.toBeInTheDocument();
   });
@@ -81,13 +81,13 @@ describe("admin app", () => {
     render(<App api={api} />);
 
     expect(await screen.findByRole("heading", { name: "登录管理端" })).toBeInTheDocument();
-    expect(window.location.pathname).toBe(ADMIN_ROUTES.login);
+    await waitFor(() => expect(window.location.pathname).toBe(ADMIN_ROUTES.login));
 
     fireEvent.change(screen.getByLabelText("管理员账号"), { target: { value: "root-admin" } });
     fireEvent.change(screen.getByLabelText("口令"), { target: { value: "wrong-password" } });
     fireEvent.click(screen.getByRole("button", { name: "登录" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("管理员账号或口令不正确");
-    expect(window.location.pathname).toBe(ADMIN_ROUTES.login);
+    await waitFor(() => expect(window.location.pathname).toBe(ADMIN_ROUTES.login));
 
     fireEvent.change(screen.getByLabelText("口令"), { target: { value: "a-long-admin-password" } });
     fireEvent.click(screen.getByRole("button", { name: "登录" }));
@@ -95,7 +95,7 @@ describe("admin app", () => {
     expect(await screen.findByRole("heading", { name: "管理端" })).toBeInTheDocument();
     expect(login).toHaveBeenLastCalledWith("root-admin", "a-long-admin-password");
     expect(screen.getByText("当前登录的管理员账号：Root Admin")).toBeInTheDocument();
-    expect(window.location.pathname).toBe(ADMIN_ROUTES.home);
+    await waitFor(() => expect(window.location.pathname).toBe(ADMIN_ROUTES.home));
   });
 
   it("opens the home shell directly when an admin session exists and logs out to the login page", async () => {
@@ -104,12 +104,12 @@ describe("admin app", () => {
     render(<App api={api} />);
 
     expect(await screen.findByRole("heading", { name: "管理端" })).toBeInTheDocument();
-    expect(window.location.pathname).toBe(ADMIN_ROUTES.home);
+    await waitFor(() => expect(window.location.pathname).toBe(ADMIN_ROUTES.home));
     expect(screen.queryByText(/工作台/)).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "退出登录" }));
     await waitFor(() => expect(logout).toHaveBeenCalledTimes(1));
     expect(await screen.findByRole("heading", { name: "登录管理端" })).toBeInTheDocument();
-    expect(window.location.pathname).toBe(ADMIN_ROUTES.login);
+    await waitFor(() => expect(window.location.pathname).toBe(ADMIN_ROUTES.login));
   });
 });
