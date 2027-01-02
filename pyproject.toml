@@ -19,7 +19,7 @@ dev = [
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
-testpaths = ["packages", "services", "deploy"]
+testpaths = ["packages", "services", "deploy", "tests"]
 markers = [
     "sandbox_microsandbox: real microsandbox microVM smoke tests (requires cached offline image and hypervisor)",
     "sandbox_gvisor: real gVisor runsc smoke tests (requires Linux, pinned runsc, systemd cgroup v2 delegation and AppArmor profile)",
@@ -30,7 +30,7 @@ pythonpath = ["deploy", "packages/contracts/src", "packages/common/src", "packag
 [tool.ruff]
 line-length = 100
 target-version = "py312"
-extend-exclude = [".venv", "apps/web", "**/migrations"]
+extend-exclude = [".venv", "apps/web", "**/migrations", ".github/sagittarius"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "SIM"]

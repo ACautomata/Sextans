@@ -37,6 +37,7 @@ jobs:
               - 'packages/**'
               - 'services/**'
               - 'deploy/**'
+              - 'tests/**'
               - 'docker-compose.yml'
               - '.env.example'
               - 'Makefile'

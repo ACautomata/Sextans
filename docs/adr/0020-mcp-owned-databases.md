@@ -53,7 +53,7 @@ launched, so databases are rebuilt instead of migrated.
 - **Cross-service access stays API/tool-only.** Internal HTTP APIs with internal JWTs and MCP
   tools are the only cross-service reads; MCP servers never call each other (ADR-0007
   unchanged).
-- **Architecture guard.** `tests/test_database_boundary_guard.py` (run by `make test-agent`)
+- **Architecture guard.** `tests/test_database_boundary_guard.py` (run by `make test-app`)
   scans every MCP service's migrations, deploy SQL and compose/connection configuration for
   cross-schema views, GRANTs, foreign keys or schema-qualified references and for MCP
   connection configuration pointing at a non-owned database, failing with the offending path
