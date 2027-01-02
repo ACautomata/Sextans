@@ -6,6 +6,7 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
+from application import clock
 from application.events.model import (
     DispatchDecision,
     EventInput,
@@ -40,11 +41,13 @@ from adapter.db.session.models import (
     GoalCall,
     InboxReceipt,
     Message,
+    ReviewConfirmation,
     Session,
     TaskEvent,
     TaskEventOutbox,
     Teammate,
 )
+from adapter.db.teammate_cancel import TeammateCancelRequests
 
 
 class DjangoEventRepository:
@@ -330,16 +333,12 @@ class DjangoEventRepository:
         text = "自主目标已取消。" if status == "cancelled" else "自主目标已暂停。" + goal.notice
         DjangoEventRepository.goal_changed(goal, text if announce else None)
         for teammate in Teammate.objects.filter(goal_id=goal.id, status="executing"):
-            TaskEventOutbox.objects.get_or_create(
-                idempotency_key=f"goal-stop:{goal.id}:{teammate.run_id}",
-                defaults={
-                    "id": Uuid7.new(),
-                    "tenant_id": goal.tenant_id,
-                    "task_id": goal.session_id,
-                    "event_type": "teammate.cancel.requested",
-                    "payload": {"teammate_id": str(teammate.id), "run_id": teammate.run_id},
-                    "created_at": datetime.now(UTC),
-                },
+            TeammateCancelRequests().queue(
+                teammate_id=teammate.id,
+                tenant_id=goal.tenant_id,
+                task_id=goal.session_id,
+                run_id=teammate.run_id,
+                now=clock.CLOCK.now(),
             )
 
     def accept_stop(
@@ -462,10 +461,14 @@ class DjangoEventRepository:
             goal = Goal.objects.filter(
                 session=task, status__in=["paused", "blocked", "waiting", "running"]
             ).first()
-            if goal and (
-                goal.status in {"paused", "blocked"}
-                or goal.safety.get("retry_at", 0) > datetime.now(UTC).timestamp()
-            ):
+            held = bool(
+                goal
+                and (
+                    goal.status in {"paused", "blocked"}
+                    or goal.safety.get("retry_at", 0) > clock.CLOCK.timestamp()
+                )
+            )
+            if held:
                 receipts = [
                     item for item in receipts if item.event.event_type == "user.message.received"
                 ]
@@ -491,7 +494,8 @@ class DjangoEventRepository:
                 if {item["operation_id"] for item in pending} == set(matches.values()):
                     selected.extend(matches)
             if not selected:
-                return DispatchDecision(run_id=run_id)
+                return DispatchDecision(run_id=run_id, goal_held=held)
+            run_id = self._reserved_decision_run_id(task, receipts, selected) or run_id
             if goal and goal.status == "waiting" and any(
                 receipt.event_id in selected and (
                     MainRunPolicy.matching_wait(pending, self._envelope(receipt.event))
@@ -575,6 +579,45 @@ class DjangoEventRepository:
                 ],
             )
             return DispatchDecision(run_id=run_id, request=request)
+
+    def _reserved_decision_run_id(
+        self, task: Session, receipts: list[InboxReceipt], selected: list[str]
+    ) -> str | None:
+        """Reuse the run id a human decision reserved before the goal gate deferred it."""
+        chosen = set(selected)
+        decisions = sorted(
+            (
+                receipt
+                for receipt in receipts
+                if receipt.event_id in chosen
+                and receipt.event.event_type in {"interrupt.confirmed", "interrupt.rejected"}
+            ),
+            key=lambda receipt: receipt.event.sequence,
+        )
+        if not decisions:
+            return None
+        interrupt_id = decisions[-1].event.payload.get("interrupt_id")
+        if not interrupt_id:
+            return None
+        reserved = (
+            ReviewConfirmation.objects.using("session")
+            .filter(
+                session_id=task.id,
+                tenant_id=task.tenant_id,
+                interrupt_id=interrupt_id,
+                status__in=["decided", "resolved"],
+                resume_run_id__isnull=False,
+            )
+            .values_list("resume_run_id", flat=True)
+            .first()
+        )
+        if not reserved:
+            return None
+        if TaskEventOutbox.objects.using("session").filter(
+            idempotency_key=f"main-run:{reserved}"
+        ).exists():
+            return None
+        return reserved
 
     def dispatch_confirmation(
         self, task_id: UUID, run_id: str, event: EventInput

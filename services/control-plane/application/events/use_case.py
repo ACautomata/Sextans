@@ -73,8 +73,8 @@ class DispatchTaskEvents:
         decision = self._events.dispatch(task_id, run_id)
         if decision.request is None:
             return DispatchResult(run_id=None, started=False, queued=0)
-        self._deliver_once(run_id, decision.request)
-        return DispatchResult(run_id=run_id, started=True, queued=0)
+        self._deliver_once(decision.run_id, decision.request)
+        return DispatchResult(run_id=decision.run_id, started=True, queued=0)
 
 
 class RelayTaskRuns:

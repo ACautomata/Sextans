@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from typing import Protocol
 from uuid import UUID
 
 from sextans.contracts import ActorKind, CreateTeammateInput
@@ -10,7 +11,16 @@ from application.collaboration.model import (
     CollaborationScope,
     Teammate,
 )
-from application.collaboration.repository import CancelTeammateRepository, TeammateRepository
+from application.collaboration.repository import (
+    CancelTeammateRepository,
+    GoalTeammateRepository,
+    TeammateRepository,
+)
+
+
+class TerminalGoal(Protocol):
+    id: UUID
+    status: str
 
 
 class CreateTeammate:
@@ -56,3 +66,21 @@ class CancelTeammate:
         if scope.role not in {"admin", "member"}:
             raise CollaborationForbidden("a viewer cannot cancel teammates")
         return self._teammates.cancel(scope, teammate_id, datetime.now(UTC))
+
+
+class RetireGoalTeammates:
+    """Single entry for a goal reaching a terminal state: every teammate it owns ends."""
+
+    TERMINAL = frozenset({"completed", "cancelled"})
+
+    def __init__(self, teammates: GoalTeammateRepository) -> None:
+        self._teammates = teammates
+
+    def execute(self, goal: TerminalGoal, now: datetime) -> None:
+        if goal.status not in self.TERMINAL:
+            return
+        for teammate in self._teammates.for_goal(goal.id):
+            if teammate.terminal:
+                continue
+            ended = teammate.cancel(now, retired_by_goal=True)
+            self._teammates.retire_for_goal(goal.id, ended, now)

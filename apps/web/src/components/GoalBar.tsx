@@ -112,6 +112,11 @@ function GoalDetails({ goal }: { goal: Goal }) {
   return (
     <div className="goal-details">
       {goal.notice && <div role="status">{goal.notice}</div>}
+      {goal.retry_in_seconds != null && (
+        <div role="status">
+          第 {goal.retry_attempt ?? 1} 次重试 · 剩余 {goal.retry_in_seconds} 秒
+        </div>
+      )}
       <div>团队累计 {goal.used ?? 0} / {goal.budget ?? "不限"} Token
         {goal.budget && (goal.used ?? 0) >= goal.budget &&
           ` · 额度耗尽（超出 ${(goal.used ?? 0) - goal.budget} Token）`}

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from unittest.mock import patch
 from uuid import uuid4
 
@@ -21,10 +22,14 @@ from adapter.db.session.models import (
 )
 from adapter.events.task_events import TaskEventProjection
 from application.collaboration.dispatch import DispatchTeammateRuns
-from application.events.model import EventInput
+from application.events.model import DispatchDecision, EventInput
 from application.events.use_case import ReceiveEvent
 from application.identity.model import User as DomainUser
-from application.session.confirmation import ConfirmationConflict
+from application.session.confirmation import (
+    ConfirmationConflict,
+    ConfirmationDecision,
+    ConfirmationRequest,
+)
 from application.session.model import InterruptNotPending, SessionForbidden
 from application.session.use_case import ResumeInterrupt
 from django.test import Client
@@ -548,6 +553,54 @@ class TestConfirmationSafety:
         assert outbox.payload["request"]["resume"]["confirmation"]["confirmation_id"] == str(
             gate.id
         )
+
+    @pytest.mark.django_db(databases=["default", "session"])
+    def test_deferred_confirmation_only_exempts_a_goal_held_dispatch(
+        self, pending_confirmation
+    ) -> None:
+        owner, gate = pending_confirmation
+        Session.objects.using("session").filter(id=gate.session_id).update(
+            run_state="interrupted", active_run_id=gate.run_id
+        )
+        ReviewConfirmation.objects.using("session").filter(id=gate.id).update(
+            actor_kind="main_assistant", actor_id="main"
+        )
+        request = ConfirmationRequest(
+            session_id=gate.session_id,
+            tenant_id=gate.tenant_id,
+            user_id=owner.id,
+            expected_version=1,
+            decision=ConfirmationDecision(
+                action="confirm",
+                response={"action": "confirm"},
+                idempotency_key="gate-decision",
+            ),
+        )
+        mismatched = SimpleNamespace(
+            resume=SimpleNamespace(interrupt_id="another-gate", idempotency_key="gate-decision")
+        )
+        repository = DjangoConfirmationRepository()
+        mismatched_dispatch = DispatchDecision(
+            run_id="wrong", request=mismatched, goal_held=True
+        )
+        with (
+            pytest.raises(ConfirmationConflict),
+            patch.object(DjangoEventRepository, "dispatch", return_value=mismatched_dispatch),
+        ):
+            repository.decide(gate.interrupt_id, request, datetime.now(UTC))
+        for decision in (
+            DispatchDecision(run_id="none"),
+            DispatchDecision(run_id="held-without-gate", request=None, goal_held=False),
+        ):
+            with (
+                pytest.raises(ConfirmationConflict),
+                patch.object(DjangoEventRepository, "dispatch", return_value=decision),
+            ):
+                repository.decide(gate.interrupt_id, request, datetime.now(UTC))
+        deferred = DispatchDecision(run_id="held", request=None, goal_held=True)
+        with patch.object(DjangoEventRepository, "dispatch", return_value=deferred):
+            decided = repository.decide(gate.interrupt_id, request, datetime.now(UTC))
+        assert decided.status == "decided"
 
     @pytest.mark.django_db(databases=["default", "session"], transaction=True)
     def test_cross_task_confirmation_url_cannot_trigger_side_effects(self, settings) -> None:
