@@ -1,22 +1,11 @@
 from __future__ import annotations
 
-from dataclasses import replace
 from datetime import datetime
 
 from application.audit.model import UNKNOWN_TENANT_ID, AuditAction, AuditOutcome
 from application.audit.repository import AuditSink
-from application.identity.model import (
-    InvalidCredentials,
-    InvalidIdentityInput,
-    Tenant,
-    User,
-)
-from application.identity.password import PasswordPolicy
-from application.identity.repository import (
-    PasswordHasher,
-    TenantProvisioningRepository,
-    UserRepository,
-)
+from application.identity.model import InvalidCredentials, User
+from application.identity.repository import PasswordHasher, UserRepository
 
 # Verified against unknown usernames so their timing matches a real account.
 DUMMY_PASSWORD_HASH = (
@@ -92,49 +81,3 @@ class AuthenticateUser:
             resource_id=user.id if user is not None else None,
             detail={"method": "local", "reason": reason, "username": username},
         )
-
-
-class CreateTenantAdmin:
-    """Provision an active tenant and its initial admin account."""
-
-    def __init__(
-        self,
-        identities: TenantProvisioningRepository,
-        hasher: PasswordHasher,
-        policy: PasswordPolicy | None = None,
-    ) -> None:
-        self._identities = identities
-        self._hasher = hasher
-        self._policy = policy if policy is not None else PasswordPolicy()
-
-    def execute(
-        self,
-        *,
-        tenant_name: str,
-        tenant_slug: str,
-        username: str,
-        password: str,
-        email: str | None = None,
-        display_name: str | None = None,
-    ) -> tuple[Tenant, User]:
-        tenant = Tenant.create(name=tenant_name, slug=tenant_slug)
-        user = User.create(
-            tenant_id=tenant.id,
-            username=username,
-            role="admin",
-            email=email,
-            display_name=display_name,
-        )
-        self._policy.validate(
-            password,
-            username=user.username,
-            tenant_slug=tenant.slug,
-            tenant_name=tenant.name,
-        )
-        if self._identities.find_tenant_by_slug(tenant.slug) is not None:
-            raise InvalidIdentityInput(f"tenant slug already exists: {tenant.slug}")
-        if self._identities.find_by_username(user.username) is not None:
-            raise InvalidIdentityInput(f"username already exists: {user.username}")
-        admin = replace(user, password_hash=self._hasher.hash(password))
-        self._identities.create_tenant_admin(tenant, admin)
-        return tenant, admin

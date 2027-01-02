@@ -204,7 +204,7 @@ sudo ./deploy/offline/install.sh --package sextans-offline-0.1.0.tar.gz
 
 ## 初始化租户与管理员账号
 
-关闭 `SEED_DEMO` 后不会自动创建演示租户与账号。首次部署或需要新建租户时，在安装目录下通过控制面容器执行 `create_tenant_admin` 管理命令，一次创建处于 `active` 状态的租户和该租户的初始 `admin` 账号：
+关闭 `SEED_DEMO` 后不会自动创建演示租户与账号。首次部署或需要新建租户时，在安装目录下通过控制面容器执行 `create_tenant_admin` 管理命令，一次创建处于 `active` 状态的租户和一个管理员账号（独立于工作台用户表，不占用工作台角色）：
 
 ```bash
 docker compose -p "$COMPOSE_PROJECT_NAME" exec control-plane python manage.py create_tenant_admin \
@@ -236,7 +236,8 @@ docker compose -p "$COMPOSE_PROJECT_NAME" exec control-plane python manage.py cr
   3. **环境变量 `SEXTANS_ADMIN_PASSWORD`**：优先级低于显式选项、高于交互提示，适合由容器编排器的秘密机制注入。注意进程环境对同用户进程可见（Linux `/proc/<pid>/environ`、`ps e` 等）并会继承给子进程；`docker compose exec -e SEXTANS_ADMIN_PASSWORD=...` 会把口令写入 shell 历史并出现在宿主进程参数中，**不能避免 shell 历史**，请勿使用该形式。
   4. **`--password`**：仅为兼容保留；口令会进入 shell 历史、进程参数与进程列表，不安全，文档示例与自动化均不建议使用。
 - 依据与决策记录（核查日期 2026-12-27）：NIST SP 800-63B-4（2025-07-31，https://doi.org/10.6028/NIST.SP.800-63B-4）、OWASP Authentication Cheat Sheet 与 Password Storage Cheat Sheet；Anthropic 公开的 Claude Code Security/Authentication 文档与 API key 最佳实践；OpenAI 公开的 `Keeping your OpenAI account secure`、`Advanced Account Security`（2026-04-30）与 `openai/skills` 安全基线；SecLists（MIT）。Anthropic 与 OpenAI 均未公开面向第三方的专用口令散列算法，本实现采用 NIST/OWASP 通用基线 + Django Argon2id；仓库 `docs/security/admin-credential-policy.md` 记录了事实、厂商特定方案与本项目建议的区分。
-- 创建完成后即可使用该管理员账号在登录页登录。
+- 创建完成后即可使用该管理员账号登录管理端（`/api/admin/login`）；管理端使用独立的 `admin_sessionid` 会话 cookie，不能登录工作台。
+- 首次创建管理员也可以通过管理端引导流程完成：控制面容器启动时打印一次性 setup 口令（可用 `ADMIN_SETUP_TOKEN` 预先指定，否则每次启动生成并持久化到 `admin_setup` 表），在管理端引导页提交该口令创建首个管理员账号；首个管理员创建成功后引导关闭，后续请求返回「已初始化」（409 CONFLICT）。
 
 ## 备份与恢复
 

@@ -1870,29 +1870,6 @@ class TestMemoryPermissions:
         assert denied["ok"] is False
         assert denied["error"]["code"] == "PERMISSION_DENIED"
 
-        admin = MemoryTestRuntime.context(
-            tenant_id, other_user, session_id, role="admin"
-        )
-        admin_search = await harness.search(admin, {"query": "归属测试"})
-        assert admin_search["ok"] is True
-        admin_read = await harness.read(admin, {"start_sequence": 1})
-        assert admin_read["ok"] is True
-        admin_write = await harness.write(
-            admin,
-            {
-                "key": "note/admin",
-                "kind": "note",
-                "value": "管理员写入",
-                "refs": [str(record)],
-            },
-        )
-        assert admin_write["ok"] is False
-        assert admin_write["error"]["code"] == "PERMISSION_DENIED"
-
-        admin_forget = await harness.forget(admin, {"key": "note/admin"})
-        assert admin_forget["ok"] is False
-        assert admin_forget["error"]["code"] == "PERMISSION_DENIED"
-
         viewer = MemoryTestRuntime.context(
             tenant_id, owner_id, session_id, role="viewer"
         )

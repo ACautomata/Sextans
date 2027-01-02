@@ -1,0 +1,115 @@
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { AdminAccount, AdminBootstrapInput } from "@sextans/admin-api-client";
+import { ADMIN_ROUTES, App, type AdminApi } from "./App";
+
+const ACCOUNT: AdminAccount = {
+  id: "01900000-0000-7000-8000-000000000001",
+  username: "root-admin",
+  email: null,
+  display_name: "Root Admin",
+};
+
+function createApi(overrides: Partial<AdminApi> = {}): AdminApi {
+  return {
+    me: vi.fn().mockResolvedValue(null),
+    login: vi.fn().mockResolvedValue(ACCOUNT),
+    logout: vi.fn().mockResolvedValue(undefined),
+    bootstrapStatus: vi.fn().mockResolvedValue(true),
+    bootstrap: vi.fn().mockResolvedValue(ACCOUNT),
+    ...overrides,
+  };
+}
+
+describe("admin app", () => {
+  beforeEach(() => {
+    window.history.replaceState(null, "", "/");
+  });
+
+  it("guides the first administrator through bootstrap and lands on the home shell", async () => {
+    const api = createApi({
+      me: vi.fn().mockResolvedValue(null),
+      bootstrapStatus: vi.fn().mockResolvedValue(false),
+    });
+    render(<App api={api} />);
+
+    expect(await screen.findByRole("heading", { name: "创建首个管理员账号" })).toBeInTheDocument();
+    await waitFor(() => expect(window.location.pathname).toBe(ADMIN_ROUTES.bootstrap));
+
+    fireEvent.change(screen.getByLabelText("一次性 setup 口令"), { target: { value: "setup-token-1234567890" } });
+    fireEvent.change(screen.getByLabelText("管理员账号"), { target: { value: "root-admin" } });
+    fireEvent.change(screen.getByLabelText("显示名称"), { target: { value: "Root Admin" } });
+    fireEvent.change(screen.getByLabelText("口令"), { target: { value: "a-long-admin-password" } });
+    fireEvent.click(screen.getByRole("button", { name: "创建管理员账号" }));
+
+    expect(await screen.findByRole("heading", { name: "管理端" })).toBeInTheDocument();
+    const input: AdminBootstrapInput = vi.mocked(api.bootstrap).mock.calls[0][0];
+    expect(input).toEqual({
+      setupToken: "setup-token-1234567890",
+      username: "root-admin",
+      password: "a-long-admin-password",
+      displayName: "Root Admin",
+    });
+    await waitFor(() => expect(window.location.pathname).toBe(ADMIN_ROUTES.home));
+    expect(screen.queryByRole("link")).not.toBeInTheDocument();
+    expect(screen.queryByText(/工作台/)).not.toBeInTheDocument();
+  });
+
+  it("shows bootstrap errors and stays on the bootstrap page", async () => {
+    const api = createApi({
+      bootstrapStatus: vi.fn().mockResolvedValue(false),
+      bootstrap: vi.fn().mockRejectedValue(new Error("一次性 setup 口令无效")),
+    });
+    render(<App api={api} />);
+
+    await screen.findByRole("heading", { name: "创建首个管理员账号" });
+    fireEvent.change(screen.getByLabelText("一次性 setup 口令"), { target: { value: "wrong-token-1234567890" } });
+    fireEvent.change(screen.getByLabelText("管理员账号"), { target: { value: "root-admin" } });
+    fireEvent.change(screen.getByLabelText("口令"), { target: { value: "a-long-admin-password" } });
+    fireEvent.click(screen.getByRole("button", { name: "创建管理员账号" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("一次性 setup 口令无效");
+    expect(screen.getByRole("heading", { name: "创建首个管理员账号" })).toBeInTheDocument();
+  });
+
+  it("logs in an existing administrator and shows errors for rejected credentials", async () => {
+    const login = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("管理员账号或口令不正确"))
+      .mockResolvedValueOnce(ACCOUNT);
+    const api = createApi({ login });
+    render(<App api={api} />);
+
+    expect(await screen.findByRole("heading", { name: "登录管理端" })).toBeInTheDocument();
+    await waitFor(() => expect(window.location.pathname).toBe(ADMIN_ROUTES.login));
+
+    fireEvent.change(screen.getByLabelText("管理员账号"), { target: { value: "root-admin" } });
+    fireEvent.change(screen.getByLabelText("口令"), { target: { value: "wrong-password" } });
+    fireEvent.click(screen.getByRole("button", { name: "登录" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("管理员账号或口令不正确");
+    await waitFor(() => expect(window.location.pathname).toBe(ADMIN_ROUTES.login));
+
+    fireEvent.change(screen.getByLabelText("口令"), { target: { value: "a-long-admin-password" } });
+    fireEvent.click(screen.getByRole("button", { name: "登录" }));
+
+    expect(await screen.findByRole("heading", { name: "管理端" })).toBeInTheDocument();
+    expect(login).toHaveBeenLastCalledWith("root-admin", "a-long-admin-password");
+    expect(screen.getByText("当前登录的管理员账号：Root Admin")).toBeInTheDocument();
+    await waitFor(() => expect(window.location.pathname).toBe(ADMIN_ROUTES.home));
+  });
+
+  it("opens the home shell directly when an admin session exists and logs out to the login page", async () => {
+    const logout = vi.fn().mockResolvedValue(undefined);
+    const api = createApi({ me: vi.fn().mockResolvedValue(ACCOUNT), logout });
+    render(<App api={api} />);
+
+    expect(await screen.findByRole("heading", { name: "管理端" })).toBeInTheDocument();
+    await waitFor(() => expect(window.location.pathname).toBe(ADMIN_ROUTES.home));
+    expect(screen.queryByText(/工作台/)).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "退出登录" }));
+    await waitFor(() => expect(logout).toHaveBeenCalledTimes(1));
+    expect(await screen.findByRole("heading", { name: "登录管理端" })).toBeInTheDocument();
+    await waitFor(() => expect(window.location.pathname).toBe(ADMIN_ROUTES.login));
+  });
+});

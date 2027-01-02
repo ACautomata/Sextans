@@ -340,20 +340,20 @@ test.describe("统一研发工作台 #125", () => {
     expect(viewerForbidden).toEqual({ message: 403, create: 403 });
 
     await page.getByRole("button", { name: "退出登录" }).click();
-    await page.getByLabel("账号").fill("admin");
+    await page.getByLabel("账号").fill("chen");
     await page.getByLabel("密码").fill("secret");
     await page.getByRole("button", { name: "登录" }).click();
-    await expect(page.getByPlaceholder("仅任务所有者可操作，管理员只读查看")).toBeDisabled();
-    await expect(page.getByText("管理员", { exact: true })).toBeVisible();
-    const adminForbidden = await page.evaluate(async () => {
+    await expect(page.getByPlaceholder("仅任务所有者可操作")).toBeDisabled();
+    await expect(page.getByText("成员", { exact: true })).toBeVisible();
+    const memberForbidden = await page.evaluate(async () => {
       const result = await fetch("/api/sessions/s1/messages", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ content: "管理员越权" }),
+        body: JSON.stringify({ content: "成员越权" }),
       });
       return result.status;
     });
-    expect(adminForbidden).toBe(403);
+    expect(memberForbidden).toBe(403);
 
     await page.getByRole("button", { name: "新建研发任务" }).click();
     await expect(page.getByRole("heading", { name: "新会话" })).toBeVisible();

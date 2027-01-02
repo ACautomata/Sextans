@@ -35,29 +35,23 @@ class InvalidContextBudget(ValueError):
 class CompactionSetting:
     """One user's compaction fractions; shared by every research task they own."""
 
-    trigger_fraction: float
-    tail_fraction: float
+    trigger_fraction: float = DEFAULT_TRIGGER_FRACTION
+    tail_fraction: float = DEFAULT_TAIL_FRACTION
     updated_at: datetime | None = None
 
-    @classmethod
-    def default(cls) -> CompactionSetting:
-        return cls(trigger_fraction=DEFAULT_TRIGGER_FRACTION, tail_fraction=DEFAULT_TAIL_FRACTION)
-
-    @classmethod
-    def from_payload(cls, payload: Mapping[str, object]) -> CompactionSetting:
+    def with_payload(self, payload: Mapping[str, object]) -> CompactionSetting:
         for name, label in READ_ONLY_FIELDS.items():
             if name in payload:
                 raise InvalidCompactionSettings(f"{label}为只读，不可修改")
         if set(payload) - set(EDITABLE_FIELDS):
             raise InvalidCompactionSettings("只支持修改压缩阈值与保留比例")
-        trigger = cls._fraction(payload.get("trigger_fraction"), "压缩阈值")
-        tail = cls._fraction(payload.get("tail_fraction"), "保留比例")
+        trigger = self._fraction(payload.get("trigger_fraction"), "压缩阈值")
+        tail = self._fraction(payload.get("tail_fraction"), "保留比例")
         if tail >= trigger:
             raise InvalidCompactionSettings("保留比例必须小于压缩阈值")
-        return cls(trigger_fraction=trigger, tail_fraction=tail)
+        return CompactionSetting(trigger_fraction=trigger, tail_fraction=tail)
 
-    @staticmethod
-    def _fraction(value: object, label: str) -> float:
+    def _fraction(self, value: object, label: str) -> float:
         if isinstance(value, bool) or not isinstance(value, (int, float)):
             raise InvalidCompactionSettings(f"{label}必须是数值")
         number = float(value)

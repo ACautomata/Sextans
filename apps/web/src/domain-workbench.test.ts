@@ -23,24 +23,21 @@ function session(overrides: Partial<Session> = {}): Session {
 }
 
 describe("session and role write access", () => {
-  it("allows only active owners with member or admin roles to write", () => {
+  it("allows only active owners with the member role to write", () => {
     expect(sessionWriteAccess(session(), user()).canWrite).toBe(true);
-    expect(sessionWriteAccess(session(), user({ role: "admin" })).canWrite).toBe(true);
     const viewer = sessionWriteAccess(session(), user({ role: "viewer" }));
     expect(viewer.canWrite).toBe(false);
     expect(viewer.reason).toBe("viewer");
-    const adminOther = sessionWriteAccess(session({ user_id: "u2" }), user({ role: "admin" }));
-    expect(adminOther.canWrite).toBe(false);
-    expect(adminOther.reason).toBe("not_owner");
+    const memberOther = sessionWriteAccess(session({ user_id: "u2" }), user());
+    expect(memberOther.canWrite).toBe(false);
+    expect(memberOther.reason).toBe("not_owner");
     expect(sessionWriteAccess(session({ read_only: true }), user()).reason).toBe("read_only");
     expect(sessionWriteAccess(session({ status: "initializing" }), user()).reason).toBe("not_active");
   });
 
   it("hides task creation for viewers and names roles in Chinese", () => {
     expect(canCreateSession(user({ role: "member" }))).toBe(true);
-    expect(canCreateSession(user({ role: "admin" }))).toBe(true);
     expect(canCreateSession(user({ role: "viewer" }))).toBe(false);
-    expect(userRoleLabel("admin")).toBe("管理员");
     expect(userRoleLabel("member")).toBe("成员");
     expect(userRoleLabel("viewer")).toBe("查看者");
   });

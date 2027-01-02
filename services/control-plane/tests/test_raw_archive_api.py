@@ -106,9 +106,8 @@ class TestRawArchiveApi:
         tenant = create_tenant()
         owner = create_user("member", tenant)
         other = create_user("member", tenant)
-        admin = create_user("admin", tenant)
         viewer = create_user("viewer", tenant)
-        outsider = create_user("admin")
+        outsider = create_user("member")
         session = create_session_row(owner)
         other_session = create_session_row(other)
         record = DjangoRawArchiveRepository().append(
@@ -125,7 +124,7 @@ class TestRawArchiveApi:
             )
         )
 
-        for user in (owner, admin, viewer):
+        for user in (owner, viewer):
             client = Client()
             login_client(client, user)
             assert (

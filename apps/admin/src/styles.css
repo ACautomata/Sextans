@@ -1,0 +1,97 @@
+:root {
+  color-scheme: light;
+  font-family: "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+}
+
+body {
+  margin: 0;
+  background: #f4f6f8;
+  color: #1f2933;
+}
+
+.admin-shell {
+  max-width: 420px;
+  margin: 96px auto;
+  padding: 32px;
+  background: #ffffff;
+  border-radius: 12px;
+  box-shadow: 0 8px 24px rgb(15 23 42 / 8%);
+}
+
+.admin-shell--home {
+  max-width: 720px;
+}
+
+.admin-shell h1 {
+  margin: 0 0 8px;
+  font-size: 22px;
+}
+
+.admin-shell p {
+  margin: 0 0 20px;
+  color: #52606d;
+  line-height: 1.6;
+}
+
+.admin-form {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.admin-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 14px;
+}
+
+.admin-field input {
+  padding: 10px 12px;
+  border: 1px solid #cbd2d9;
+  border-radius: 8px;
+  font-size: 14px;
+}
+
+.admin-error {
+  margin: 0;
+  color: #b42318;
+  font-size: 14px;
+}
+
+.admin-success {
+  margin: 0;
+  color: #0f7b0f;
+  font-size: 14px;
+}
+
+.admin-button {
+  padding: 10px 16px;
+  border: none;
+  border-radius: 8px;
+  background: #2563eb;
+  color: #ffffff;
+  font-size: 14px;
+  cursor: pointer;
+}
+
+.admin-button:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.admin-button--ghost {
+  background: #e4e7eb;
+  color: #1f2933;
+}
+
+.admin-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 24px;
+}
+
+.admin-header h1 {
+  margin: 0;
+}

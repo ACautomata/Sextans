@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from application.admin_identity.model import AdminAccount
 from application.archive.model import RawArchiveAnomaly, RawArchiveRecord, RawArchiveStatus
 from application.artifact.export import ArtifactExport
 from application.artifact.model import Artifact
@@ -24,6 +25,14 @@ class ApiPayloadSerializer:
             "username": user.username,
             "display_name": user.display_name,
             "role": user.role,
+        }
+
+    def admin(self, admin: AdminAccount) -> dict:
+        return {
+            "id": str(admin.id),
+            "username": admin.username,
+            "email": admin.email,
+            "display_name": admin.display_name,
         }
 
     def session(self, session: Session) -> dict:

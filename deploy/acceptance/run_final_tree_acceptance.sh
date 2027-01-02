@@ -157,8 +157,8 @@ export SEED_DEMO="true"
 export ALLOW_DEV_DEFAULTS="true"
 export DJANGO_DEBUG="true"
 export API_URL
-export SMOKE_USERNAME="admin"
-export SMOKE_PASSWORD="admin1234"
+export SMOKE_USERNAME="demo"
+export SMOKE_PASSWORD="demo1234"
 # The Vite dev proxy changes Host while the browser keeps its own Origin, and
 # the manual-confirmation smoke + evidence verification read every raw record
 # through the public API. Keep those deterministic acceptance flows out of

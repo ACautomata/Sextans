@@ -4,6 +4,10 @@ import logging
 from datetime import UTC, datetime
 from math import ceil
 
+from application.admin_identity.model import (
+    AdminLocked,
+    InvalidAdminCredentials,
+)
 from application.archive.exceptions import (
     RawArchiveUnavailable,
     RawRecordIntegrityError,
@@ -66,11 +70,11 @@ ApiErrorResponse = ApiErrorEnvelopeWriter()
 class ApiExceptionHandler:
     def __call__(self, exc, context):
         request = context.get("request")
-        if isinstance(exc, InvalidCredentials):
+        if isinstance(exc, (InvalidCredentials, InvalidAdminCredentials)):
             return ApiErrorResponse.build(
                 ErrorCode.UNAUTHENTICATED, str(exc), status.HTTP_401_UNAUTHORIZED, request
             )
-        if isinstance(exc, AccountLocked):
+        if isinstance(exc, (AccountLocked, AdminLocked)):
             response = ApiErrorResponse.build(
                 ErrorCode.ACCOUNT_LOCKED,
                 "登录失败次数过多，账号已暂时锁定",

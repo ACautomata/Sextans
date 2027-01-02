@@ -15,7 +15,7 @@ class ReadCompactionSetting:
 
     def execute(self, *, tenant_id: UUID, user_id: UUID) -> CompactionSetting:
         setting = self._settings.find_for_user(tenant_id, user_id)
-        return setting if setting is not None else CompactionSetting.default()
+        return setting if setting is not None else CompactionSetting()
 
 
 class SaveCompactionSetting:
@@ -27,5 +27,5 @@ class SaveCompactionSetting:
     def execute(
         self, *, tenant_id: UUID, user_id: UUID, payload: Mapping[str, object]
     ) -> CompactionSetting:
-        setting = CompactionSetting.from_payload(payload)
+        setting = CompactionSetting().with_payload(payload)
         return self._settings.save_for_user(tenant_id, user_id, setting)

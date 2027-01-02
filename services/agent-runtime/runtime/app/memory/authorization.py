@@ -119,13 +119,13 @@ class TaskAccessReader(Protocol):
 class MemoryAccessPolicy:
     """Runtime-trusted visibility and write/forget permissions for memory tools.
 
-    Role rules reuse the legacy memory rules: reading is allowed for the task
-    owner (any authorized role) or for a viewer/admin of the tenant; writing and
-    forgetting remain restricted to the owner with an admin/member role.
+    Role rules: reading is allowed for the task owner (any authorized role) or
+    for a viewer of the tenant; writing and forgetting remain restricted to the
+    owner with a member role.
     """
 
-    READ_ALL_ROLES = frozenset({"admin", "viewer"})
-    WRITE_ROLES = frozenset({"admin", "member"})
+    READ_ALL_ROLES = frozenset({"viewer"})
+    WRITE_ROLES = frozenset({"member"})
 
     def validate_actor(self, actor: MemoryActor) -> None:
         if actor.is_main_actor:

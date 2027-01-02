@@ -6,6 +6,7 @@ from uuid import UUID, uuid4
 
 import pytest
 from adapter.db.repositories import DjangoAuditRepository
+from application.admin_identity.model import AdminAccount
 from application.audit.model import (
     AuditAction,
     AuditContext,
@@ -35,9 +36,12 @@ class InMemoryAuditRepository:
     def list_for_tenant(self, tenant_id, **kwargs):
         return [e for e in self.entries if e.tenant_id == tenant_id]
 
+    def list_all(self, **kwargs):
+        return list(self.entries)
+
 
 class TestAudit:
-    def make_user(self, role: str = "admin", tenant_id: UUID = TENANT_A) -> User:
+    def make_user(self, role: str = "member", tenant_id: UUID = TENANT_A) -> User:
         return User(id=uuid4(), tenant_id=tenant_id, username="demo", role=role)
 
     def test_redactor_masks_credentials_but_keeps_token_usage(self) -> None:
@@ -152,12 +156,18 @@ class TestAudit:
         assert AuditAction.TOOL_CALL_REVIEWED == "tool_call.reviewed"
         assert not any(action.name.startswith("HANDOFF_") for action in AuditAction)
 
-    def test_list_audit_logs_requires_admin_role(self) -> None:
+    def test_list_audit_logs_requires_an_active_admin_account(self) -> None:
         repo = InMemoryAuditRepository()
+        repo.entries.append(
+            AuditEntry(tenant_id=TENANT_A, actor_id=None, action="auth.login")
+        )
+        inactive = AdminAccount(
+            id=uuid4(), username="admin", password_hash="x", is_active=False
+        )
         with pytest.raises(AuditForbidden):
-            ListAuditLogs(repo).execute(self.make_user(role="member"))
-        with pytest.raises(AuditForbidden):
-            ListAuditLogs(repo).execute(self.make_user(role="viewer"))
+            ListAuditLogs(repo).execute(inactive)
+        active = AdminAccount(id=uuid4(), username="admin", password_hash="x")
+        assert len(ListAuditLogs(repo).execute(active)) == 1
 
     @pytest.mark.django_db(databases=["default", "session"])
     def test_event_audit_is_scoped_by_tenant_and_action_while_requests_stay_unique(self) -> None:
@@ -236,7 +246,7 @@ class TestAudit:
         assert page[0].id == all_a[1].id
 
     @pytest.mark.django_db(databases=["default", "session"])
-    def test_list_audit_logs_admin_sees_only_own_tenant(self) -> None:
+    def test_list_audit_logs_for_an_admin_account_spans_all_tenants(self) -> None:
         repo = DjangoAuditRepository()
         recorder = AuditRecorder(repo)
         other = recorder.record(
@@ -249,10 +259,9 @@ class TestAudit:
             actor_id=uuid4(),
             action=AuditAction.LOGIN,
         )
-        admin = self.make_user(role="admin", tenant_id=TENANT_A)
+        admin = AdminAccount(id=uuid4(), username="admin", password_hash="x")
         entries = ListAuditLogs(repo).execute(admin, AuditQuery(action="auth.login"))
-        assert [e.id for e in entries] == [own.id]
-        assert other.id not in {e.id for e in entries}
+        assert {e.id for e in entries} == {own.id, other.id}
 
     @pytest.mark.django_db(databases=["default", "session"])
     def test_purge_audit_logs_removes_only_entries_past_retention(self) -> None:

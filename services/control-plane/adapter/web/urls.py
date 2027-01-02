@@ -1,4 +1,4 @@
-from django.urls import path
+from django.urls import include, path
 
 from adapter.web import views
 from adapter.web.collaboration import (
@@ -133,5 +133,5 @@ urlpatterns = [
         views.SessionArtifactExportDownloadView.as_view(),
     ),
     path("api/sessions/<uuid:session_id>/events", views.SessionEventsView.as_view()),
-    path("api/admin/audit-logs", views.AdminAuditLogListView.as_view()),
+    path("", include("adapter.web.admin_urls")),
 ]

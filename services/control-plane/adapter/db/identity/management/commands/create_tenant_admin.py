@@ -5,18 +5,18 @@ import os
 import sys
 from pathlib import Path
 
+from application.admin_identity.use_case import CreateTenantAdmin
 from application.identity.model import InvalidIdentityInput
 from application.identity.password import PasswordPolicy
-from application.identity.use_case import CreateTenantAdmin
 from django.core.management.base import BaseCommand, CommandError
 
-from adapter.db.repositories import DjangoPasswordHasher, DjangoUserRepository
+from adapter.db.repositories import DjangoAdminAccountRepository, DjangoPasswordHasher
 
 BLOCKLIST_ENV_VAR = "SEXTANS_ADMIN_PASSWORD_BLOCKLIST_FILE"
 
 
 class Command(BaseCommand):
-    help = "Create an active tenant and its initial admin account"
+    help = "Create an active tenant and its initial administrator account"
 
     def add_arguments(self, parser):
         parser.add_argument("--tenant-name", required=True, help="Tenant display name")
@@ -47,10 +47,10 @@ class Command(BaseCommand):
         password = self._resolve_password(options["password"], options["password_stdin"])
         policy = PasswordPolicy(blocked_passwords=self._extra_blocked_passwords())
         use_case = CreateTenantAdmin(
-            DjangoUserRepository(), DjangoPasswordHasher(), policy=policy
+            DjangoAdminAccountRepository(), DjangoPasswordHasher(), policy=policy
         )
         try:
-            tenant, user = use_case.execute(
+            tenant, admin = use_case.execute(
                 tenant_name=options["tenant_name"],
                 tenant_slug=options["tenant_slug"],
                 username=options["username"],
@@ -61,7 +61,7 @@ class Command(BaseCommand):
         except InvalidIdentityInput as error:
             raise CommandError(str(error)) from error
         self.stdout.write(
-            f"created tenant {tenant.slug} ({tenant.id}) with admin {user.username} ({user.id})"
+            f"created tenant {tenant.slug} ({tenant.id}) with admin {admin.username} ({admin.id})"
         )
 
     def _resolve_password(self, password: str | None, password_stdin: bool) -> str:
