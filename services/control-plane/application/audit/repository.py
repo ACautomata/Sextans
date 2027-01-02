@@ -18,6 +18,8 @@ class AuditRepository(Protocol):
         resource_type: str | None = None,
         resource_id: UUID | None = None,
         outcome: str | None = None,
+        created_from: datetime | None = None,
+        created_to: datetime | None = None,
         limit: int = 50,
         offset: int = 0,
     ) -> list[AuditEntry]: ...
@@ -29,6 +31,8 @@ class AuditRepository(Protocol):
         resource_type: str | None = None,
         resource_id: UUID | None = None,
         outcome: str | None = None,
+        created_from: datetime | None = None,
+        created_to: datetime | None = None,
         limit: int = 50,
         offset: int = 0,
     ) -> list[AuditEntry]: ...

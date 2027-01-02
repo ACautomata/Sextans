@@ -30,7 +30,7 @@ from runtime.app.events import EventWriter
 from runtime.app.execution.emitter import SessionEventEmitter
 from runtime.app.execution.interface_review import InterfacePresentationReview
 from runtime.app.execution.model_turn import AgentModelCall
-from runtime.app.execution.ports import OverflowDetector
+from runtime.app.execution.ports import ContextUsageReporter, OverflowDetector
 from runtime.app.execution.review import ReviewCoordinator, ReviewJournal
 from runtime.app.execution.tool_calls import (
     OperationLedger,
@@ -79,6 +79,7 @@ class ExecutionStack:
         algorithm_registry: ProjectionAlgorithmRegistry | None = None,
         overflow_policy: OverflowDetector | None = None,
         compaction_settings: CompactionSettingsReader | None = None,
+        usage_reporter: ContextUsageReporter | None = None,
     ) -> None:
         skill_tools = SkillActivationCommands(skills)
         emitter = SessionEventEmitter(events)
@@ -123,6 +124,7 @@ class ExecutionStack:
             self.context_assembly,
             capture,
             overflow_policy=overflow_policy or ProviderOverflowPolicy(),
+            usage_reporter=usage_reporter,
         )
         self.review = ReviewCoordinator(
             policy,

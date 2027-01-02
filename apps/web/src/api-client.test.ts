@@ -134,3 +134,62 @@ describe("ApiClient error details", () => {
     }
   });
 });
+
+describe("ApiClient compaction settings", () => {
+  const settings = {
+    trigger_fraction: 0.70,
+    tail_fraction: 0.20,
+    default_trigger_fraction: 0.70,
+    default_tail_fraction: 0.20,
+    output_reserve_tokens: 8000,
+    input_budget_tokens: 24000,
+    context_window_tokens: 32000,
+    updated_at: null,
+  };
+
+  it("reads the signed-in user's compaction settings", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(response(200, { compaction_settings: settings }));
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      await expect(new ApiClient().getCompactionSettings()).resolves.toEqual(settings);
+      const [url, request] = fetchMock.mock.calls[0];
+      expect(url).toBe("/api/compaction-settings");
+      expect(request.method ?? "GET").toBe("GET");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("saves both fractions and returns the echoed settings", async () => {
+    const saved = { ...settings, trigger_fraction: 0.55, tail_fraction: 0.15, updated_at: "2026-01-01T00:00:00Z" };
+    const fetchMock = vi.fn().mockResolvedValue(response(200, { compaction_settings: saved }));
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      await expect(
+        new ApiClient().saveCompactionSettings({ trigger_fraction: 0.55, tail_fraction: 0.15 }),
+      ).resolves.toEqual(saved);
+      const [url, request] = fetchMock.mock.calls[0];
+      expect(url).toBe("/api/compaction-settings");
+      expect(request.method).toBe("PUT");
+      expect(JSON.parse(request.body)).toEqual({ trigger_fraction: 0.55, tail_fraction: 0.15 });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("surfaces the Chinese rejection reason of an invalid compaction setting", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        response(400, { code: "INVALID_INPUT", message: "保留比例必须小于压缩阈值" }),
+      ),
+    );
+    try {
+      await expect(
+        new ApiClient().saveCompactionSettings({ trigger_fraction: 0.4, tail_fraction: 0.4 }),
+      ).rejects.toMatchObject({ status: 400, code: "INVALID_INPUT", message: "保留比例必须小于压缩阈值" });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});

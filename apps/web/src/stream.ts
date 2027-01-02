@@ -106,6 +106,13 @@ export interface StreamCollaborationState {
   streamingRunId: string | null;
 }
 
+export interface ContextUsage {
+  tokens: number;
+  inputBudgetTokens: number;
+  triggerFraction: number;
+  tailFraction: number;
+}
+
 export interface StreamState {
   messages: Message[];
   artifacts: Artifact[];
@@ -122,6 +129,7 @@ export interface StreamState {
   interfaces: GeneratedInterfaceRecord[];
   waitingOperationIds: string[];
   processedOperationIds?: string[];
+  contextUsage: ContextUsage | null;
   collaboration: StreamCollaborationState;
 }
 
@@ -140,6 +148,7 @@ export const emptyStreamState: StreamState = {
   declarations: [],
   interfaces: [],
   waitingOperationIds: [],
+  contextUsage: null,
   collaboration: {
     activities: [],
     teammateStreaming: {},
@@ -191,6 +200,22 @@ function withCursor(state: StreamState, event: SSEEvent, cursor: string | null):
       lastEventType: event.type,
     },
   };
+}
+
+function finiteNumber(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+function contextUsageFromEvent(data: Record<string, unknown>): ContextUsage | null {
+  const tokens = finiteNumber(data.tokens);
+  const inputBudgetTokens = finiteNumber(data.input_budget_tokens);
+  const triggerFraction = finiteNumber(data.trigger_fraction);
+  const tailFraction = finiteNumber(data.tail_fraction);
+  if (tokens === null || tokens < 0) return null;
+  if (inputBudgetTokens === null || inputBudgetTokens <= 0) return null;
+  if (triggerFraction === null || triggerFraction <= 0) return null;
+  if (tailFraction === null || tailFraction <= 0) return null;
+  return { tokens, inputBudgetTokens, triggerFraction, tailFraction };
 }
 
 function asText(value: unknown): string {
@@ -1152,6 +1177,12 @@ function applyStreamEventInner(state: StreamState, event: SSEEvent, coveredByHis
       return teamBoardActivity(state, event);
     case "interface.generated":
       return applyInterfaceGenerated(state, event.data as unknown as InterfaceGeneratedData);
+    case "context.usage.updated": {
+      // 上下文面板展示主助手的上下文用量；协作者各自的用量不覆盖它。
+      if (asText(event.data.actor_kind) === "teammate") return state;
+      const usage = contextUsageFromEvent(event.data);
+      return usage === null ? state : { ...state, contextUsage: usage };
+    }
     case "error": {
       const message = limitMessage(event.data.code) ?? (asText(event.data.message) || "回复生成失败，请重试");
       const runId = asText(event.data.run_id) || null;

@@ -978,20 +978,23 @@ class DjangoAuditRepository:
         resource_type: str | None = None,
         resource_id: UUID | None = None,
         outcome: str | None = None,
+        created_from: datetime | None = None,
+        created_to: datetime | None = None,
         limit: int = 50,
         offset: int = 0,
     ) -> list[AuditEntry]:
         qs = AuditLogRow.objects.using("session").filter(tenant_id=tenant_id)
-        if action is not None:
-            qs = qs.filter(action=action)
-        if resource_type is not None:
-            qs = qs.filter(resource_type=resource_type)
-        if resource_id is not None:
-            qs = qs.filter(resource_id=resource_id)
-        if outcome is not None:
-            qs = qs.filter(outcome=outcome)
-        rows = qs.order_by("-created_at", "-id")[offset : offset + limit]
-        return [self._entry_from_row(row) for row in rows]
+        return self._list(
+            qs,
+            action=action,
+            resource_type=resource_type,
+            resource_id=resource_id,
+            outcome=outcome,
+            created_from=created_from,
+            created_to=created_to,
+            limit=limit,
+            offset=offset,
+        )
 
     def list_all(
         self,
@@ -1000,10 +1003,37 @@ class DjangoAuditRepository:
         resource_type: str | None = None,
         resource_id: UUID | None = None,
         outcome: str | None = None,
+        created_from: datetime | None = None,
+        created_to: datetime | None = None,
         limit: int = 50,
         offset: int = 0,
     ) -> list[AuditEntry]:
         qs = AuditLogRow.objects.using("session").all()
+        return self._list(
+            qs,
+            action=action,
+            resource_type=resource_type,
+            resource_id=resource_id,
+            outcome=outcome,
+            created_from=created_from,
+            created_to=created_to,
+            limit=limit,
+            offset=offset,
+        )
+
+    def _list(
+        self,
+        qs,
+        *,
+        action: str | None,
+        resource_type: str | None,
+        resource_id: UUID | None,
+        outcome: str | None,
+        created_from: datetime | None,
+        created_to: datetime | None,
+        limit: int,
+        offset: int,
+    ) -> list[AuditEntry]:
         if action is not None:
             qs = qs.filter(action=action)
         if resource_type is not None:
@@ -1012,6 +1042,10 @@ class DjangoAuditRepository:
             qs = qs.filter(resource_id=resource_id)
         if outcome is not None:
             qs = qs.filter(outcome=outcome)
+        if created_from is not None:
+            qs = qs.filter(created_at__gte=created_from)
+        if created_to is not None:
+            qs = qs.filter(created_at__lte=created_to)
         rows = qs.order_by("-created_at", "-id")[offset : offset + limit]
         return [self._entry_from_row(row) for row in rows]
 

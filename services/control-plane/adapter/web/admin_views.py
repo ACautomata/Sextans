@@ -3,7 +3,6 @@ from __future__ import annotations
 import logging
 from datetime import UTC, datetime
 from math import ceil
-from uuid import UUID
 
 from application.admin_identity.model import (
     InvalidAdminInput,
@@ -13,12 +12,7 @@ from application.admin_identity.model import (
     SetupTokenMisconfigured,
 )
 from application.admin_identity.use_case import AdminBootstrapService, AuthenticateAdmin
-from application.audit.model import (
-    AUDIT_OUTCOMES,
-    UNKNOWN_TENANT_ID,
-    AuditAction,
-    AuditQuery,
-)
+from application.audit.model import UNKNOWN_TENANT_ID, AuditAction
 from application.audit.use_case import ListAuditLogs
 from django.conf import settings
 from django.middleware.csrf import get_token, rotate_token
@@ -35,6 +29,7 @@ from adapter.db.repositories import (
     DjangoAuditRepository,
     DjangoPasswordHasher,
 )
+from adapter.web.admin_audit_query import AdminAuditLogQueryParser, InvalidAuditLogQuery
 from adapter.web.admin_session import AdminSessionManager
 from adapter.web.audit import RequestAudit
 from adapter.web.auth import CsrfEnforcer
@@ -60,16 +55,51 @@ RETRY_AFTER_HEADER = OpenApiParameter(
     description="Delay in seconds or HTTP date, when known. Check the response code for the cause.",
 )
 
+AUDIT_LOG_QUERY_PARAMETERS = [
+    OpenApiParameter(
+        "action", str, OpenApiParameter.QUERY, description="Filter by audit action."
+    ),
+    OpenApiParameter(
+        "resource_type", str, OpenApiParameter.QUERY, description="Filter by resource type."
+    ),
+    OpenApiParameter(
+        "resource_id", str, OpenApiParameter.QUERY, description="Filter by resource identifier."
+    ),
+    OpenApiParameter(
+        "outcome", str, OpenApiParameter.QUERY, description="Filter by outcome."
+    ),
+    OpenApiParameter(
+        "from",
+        str,
+        OpenApiParameter.QUERY,
+        description="Include entries created at or after this ISO 8601 timestamp.",
+    ),
+    OpenApiParameter(
+        "to",
+        str,
+        OpenApiParameter.QUERY,
+        description="Include entries created at or before this ISO 8601 timestamp.",
+    ),
+    OpenApiParameter(
+        "limit", int, OpenApiParameter.QUERY, description="Maximum entries to return (1-200)."
+    ),
+    OpenApiParameter(
+        "offset", int, OpenApiParameter.QUERY, description="Number of entries to skip."
+    ),
+]
+
 
 class AdminBootstrapServiceFactory:
-    @staticmethod
-    def build(request) -> AdminBootstrapService:
+    def __init__(self, request) -> None:
+        self._request = request
+
+    def build(self) -> AdminBootstrapService:
         return AdminBootstrapService(
             DjangoAdminAccountRepository(),
             DjangoAdminSetupRepository(),
             DjangoPasswordHasher(),
             operator_token=settings.ADMIN_SETUP_TOKEN,
-            audit=RequestAudit.recorder_of(request),
+            audit=RequestAudit.recorder_of(self._request),
         )
 
 
@@ -153,7 +183,7 @@ class AdminBootstrapView(APIView):
     @extend_schema(responses=AdminBootstrapStatusSerializer)
     def get(self, request):
         get_token(request._request)
-        initialized = AdminBootstrapServiceFactory.build(request).status()
+        initialized = AdminBootstrapServiceFactory(request).build().status()
         return Response({"initialized": initialized})
 
     @extend_schema(
@@ -190,7 +220,7 @@ class AdminBootstrapView(APIView):
                 ErrorCode.INVALID_INPUT, "display_name must be a string", 400, request
             )
         try:
-            admin = AdminBootstrapServiceFactory.build(request).create(
+            admin = AdminBootstrapServiceFactory(request).build().create(
                 setup_token=setup_token,
                 username=username,
                 password=password,
@@ -238,37 +268,19 @@ class AdminAuditLogListView(APIView):
     authentication_classes = []
     permission_classes = [AllowAny]
 
-    @extend_schema(responses=AuditEntriesEnvelopeSerializer)
+    @extend_schema(
+        parameters=AUDIT_LOG_QUERY_PARAMETERS,
+        responses=AuditEntriesEnvelopeSerializer,
+    )
     def get(self, request):
         admin = request.admin_account
         params = request.query_params
-        resource_id_raw = params.get("resource_id")
-        resource_id = None
-        if resource_id_raw:
-            try:
-                resource_id = UUID(resource_id_raw)
-            except ValueError:
-                return ApiErrorResponse.build(
-                    ErrorCode.INVALID_INPUT, "invalid resource_id", 400, request
-                )
-        outcome = params.get("outcome")
-        if outcome is not None and outcome not in AUDIT_OUTCOMES:
-            return ApiErrorResponse.build(ErrorCode.INVALID_INPUT, "invalid outcome", 400, request)
         try:
-            limit = int(params.get("limit", "50"))
-            offset = int(params.get("offset", "0"))
-        except ValueError:
+            query = AdminAuditLogQueryParser().parse(params)
+        except InvalidAuditLogQuery as error:
             return ApiErrorResponse.build(
-                ErrorCode.INVALID_INPUT, "invalid limit or offset", 400, request
+                ErrorCode.INVALID_INPUT, str(error), 400, request
             )
-        query = AuditQuery(
-            action=params.get("action"),
-            resource_type=params.get("resource_type"),
-            resource_id=resource_id,
-            outcome=outcome,
-            limit=limit,
-            offset=offset,
-        )
         entries = ListAuditLogs(DjangoAuditRepository()).execute(admin, query)
         request_audit = RequestAudit.of(request)
         if request_audit is not None:

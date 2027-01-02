@@ -7,6 +7,7 @@ export type AdminApi = Pick<
   | "logout"
   | "bootstrapStatus"
   | "bootstrap"
+  | "listAuditLogs"
   | "listTenants"
   | "listCorpora"
   | "listDocuments"

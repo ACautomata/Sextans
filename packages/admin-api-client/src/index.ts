@@ -46,6 +46,10 @@ export interface AdminAuditLogQuery {
   resourceType?: string;
   resourceId?: string;
   outcome?: "success" | "denied" | "error";
+  /** ISO 8601 timestamp; includes entries created at or after it. */
+  from?: string;
+  /** ISO 8601 timestamp; includes entries created at or before it. */
+  to?: string;
   limit?: number;
   offset?: number;
 }
@@ -185,6 +189,8 @@ export class AdminApiClient {
     if (query.resourceType) params.set("resource_type", query.resourceType);
     if (query.resourceId) params.set("resource_id", query.resourceId);
     if (query.outcome) params.set("outcome", query.outcome);
+    if (query.from) params.set("from", query.from);
+    if (query.to) params.set("to", query.to);
     if (query.limit !== undefined) params.set("limit", String(query.limit));
     if (query.offset !== undefined) params.set("offset", String(query.offset));
     const suffix = params.toString() ? `?${params.toString()}` : "";

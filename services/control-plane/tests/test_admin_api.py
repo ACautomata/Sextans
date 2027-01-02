@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 from concurrent.futures import ThreadPoolExecutor
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from io import StringIO
 from threading import Barrier
 from uuid import uuid4
@@ -15,9 +15,12 @@ from adapter.db.identity.models import User as UserRow
 from adapter.db.repositories import (
     DjangoAdminAccountRepository,
     DjangoAdminSetupRepository,
+    DjangoAuditRepository,
     DjangoPasswordHasher,
 )
 from application.admin_identity.use_case import AdminBootstrapService
+from application.audit.model import UNKNOWN_TENANT_ID, AuditAction, AuditOutcome
+from application.audit.use_case import AuditRecorder
 from application.identity.model import ROLES, IdentityError, User
 from django.contrib.auth.hashers import make_password
 from django.core.management import call_command
@@ -336,6 +339,101 @@ class TestAdminApi:
         invalid = client.get("/api/admin/audit-logs?outcome=unknown")
         assert invalid.status_code == 400
         assert invalid.json()["code"] == "INVALID_INPUT"
+
+    def seed_audit_entries(self, admin: AdminAccountRow) -> list:
+        recorder = AuditRecorder(DjangoAuditRepository())
+        base = datetime(2026, 5, 1, 12, 0, tzinfo=UTC)
+        return [
+            recorder.record(
+                tenant_id=UNKNOWN_TENANT_ID,
+                actor_id=admin.id,
+                action=action,
+                outcome=outcome,
+                resource_type="session",
+                resource_id=uuid4(),
+                now=base + timedelta(hours=index),
+            )
+            for index, (action, outcome) in enumerate(
+                (
+                    (AuditAction.LOGIN, AuditOutcome.SUCCESS),
+                    (AuditAction.SESSION_CREATED, AuditOutcome.DENIED),
+                    (AuditAction.LOGOUT, AuditOutcome.SUCCESS),
+                )
+            )
+        ]
+
+    @pytest.mark.django_db(databases=["default", "session"])
+    def test_audit_logs_filter_by_time_range_and_other_filters(self) -> None:
+        admin = self.create_admin("admin", ADMIN_PASSWORD)
+        entries = self.seed_audit_entries(admin)
+        client = Client()
+        self.post_json(
+            client, "/api/admin/login", {"username": "admin", "password": ADMIN_PASSWORD}
+        )
+
+        windowed = client.get(
+            "/api/admin/audit-logs?from=2026-05-01T13:00:00Z&to=2026-05-01T14:00:00Z"
+        )
+        assert windowed.status_code == 200
+        assert [entry["id"] for entry in windowed.json()["entries"]] == [
+            str(entries[2].id),
+            str(entries[1].id),
+        ]
+
+        filtered = client.get(
+            "/api/admin/audit-logs"
+            "?action=session.created&from=2026-05-01T00:00:00Z&to=2026-05-02T00:00:00Z"
+        )
+        assert [entry["id"] for entry in filtered.json()["entries"]] == [str(entries[1].id)]
+
+        denied = client.get(
+            "/api/admin/audit-logs?action=session.created&outcome=denied"
+            "&from=2026-05-01T00:00:00Z&to=2026-05-02T00:00:00Z"
+        )
+        assert [entry["id"] for entry in denied.json()["entries"]] == [str(entries[1].id)]
+
+        invalid_time = client.get("/api/admin/audit-logs?from=not-a-timestamp")
+        assert invalid_time.status_code == 400
+        assert invalid_time.json()["code"] == "INVALID_INPUT"
+
+        reversed_range = client.get(
+            "/api/admin/audit-logs?from=2026-05-02T00:00:00Z&to=2026-05-01T00:00:00Z"
+        )
+        assert reversed_range.status_code == 400
+        assert reversed_range.json()["code"] == "INVALID_INPUT"
+
+    @pytest.mark.django_db(databases=["default", "session"])
+    def test_audit_logs_paginate_with_limit_and_offset(self) -> None:
+        admin = self.create_admin("admin", ADMIN_PASSWORD)
+        recorder = AuditRecorder(DjangoAuditRepository())
+        base = datetime(2026, 5, 1, 12, 0, tzinfo=UTC)
+        created = [
+            recorder.record(
+                tenant_id=UNKNOWN_TENANT_ID,
+                actor_id=admin.id,
+                action=AuditAction.MESSAGE_SENT,
+                now=base + timedelta(minutes=index),
+            )
+            for index in range(3)
+        ]
+        client = Client()
+        self.post_json(
+            client, "/api/admin/login", {"username": "admin", "password": ADMIN_PASSWORD}
+        )
+
+        first = client.get("/api/admin/audit-logs?action=message.sent&limit=2&offset=0")
+        assert first.status_code == 200
+        assert [entry["id"] for entry in first.json()["entries"]] == [
+            str(created[2].id),
+            str(created[1].id),
+        ]
+
+        second = client.get("/api/admin/audit-logs?action=message.sent&limit=2&offset=2")
+        assert [entry["id"] for entry in second.json()["entries"]] == [str(created[0].id)]
+
+        beyond = client.get("/api/admin/audit-logs?action=message.sent&limit=2&offset=4")
+        assert beyond.status_code == 200
+        assert beyond.json()["entries"] == []
 
     @pytest.mark.django_db(databases=["default", "session"])
     def test_login_failures_lock_the_admin_account_after_five_attempts(self) -> None:

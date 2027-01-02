@@ -119,6 +119,8 @@ class ListAuditLogs:
             resource_type=effective.resource_type,
             resource_id=effective.resource_id,
             outcome=effective.outcome,
+            created_from=effective.created_from,
+            created_to=effective.created_to,
             limit=limit,
             offset=offset,
         )

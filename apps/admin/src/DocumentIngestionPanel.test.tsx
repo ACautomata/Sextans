@@ -62,6 +62,7 @@ function createApi(overrides: Partial<AdminApi> = {}): AdminApi {
     logout: vi.fn().mockResolvedValue(undefined),
     bootstrapStatus: vi.fn().mockResolvedValue(true),
     bootstrap: vi.fn().mockResolvedValue(ACCOUNT),
+    listAuditLogs: vi.fn().mockResolvedValue([]),
     listTenants: vi.fn().mockResolvedValue([TENANT]),
     listCorpora: vi.fn().mockResolvedValue([CORPUS]),
     listDocuments: vi.fn().mockResolvedValue([FAILED_DOCUMENT]),
@@ -200,7 +201,7 @@ describe("admin document ingestion panel", () => {
     render(<App api={api} />);
 
     await screen.findByRole("heading", { name: "企业文档录入" });
-    fireEvent.change(screen.getByLabelText("语料库名称"), {
+    fireEvent.change(await screen.findByLabelText("语料库名称"), {
       target: { value: "企业研发报告" },
     });
     fireEvent.change(screen.getByLabelText("可见性"), {
