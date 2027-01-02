@@ -835,8 +835,8 @@ services:
       OIDC_HTTP_TIMEOUT: ${OIDC_HTTP_TIMEOUT:-5}
       SESSION_COOKIE_SECURE: ${SESSION_COOKIE_SECURE:-false}
       SECURE_PROXY_SSL_HEADER: ${SECURE_PROXY_SSL_HEADER:-}
-      # Trust only the bundled nginx static address by default; never the compose subnet.
-      TRUSTED_PROXY_CIDRS: ${TRUSTED_PROXY_CIDRS:-${WEB_EDGE_IP:-172.28.0.2}/32}
+      # Trust only the bundled nginx static addresses by default; never the compose subnet.
+      TRUSTED_PROXY_CIDRS: ${TRUSTED_PROXY_CIDRS:-${WEB_EDGE_IP:-172.28.0.2}/32,${ADMIN_EDGE_IP:-172.28.0.3}/32}
       MAX_SESSION_TITLE_LENGTH: ${MAX_SESSION_TITLE_LENGTH:-200}
       MAX_MESSAGE_CONTENT_LENGTH: ${MAX_MESSAGE_CONTENT_LENGTH:-10000}
       # 只读的输入预算与上下文窗口（与 agent-runtime 共用同一组环境变量与默认值）。
@@ -1035,6 +1035,29 @@ services:
         # Static address on the pinned edge subnet so TRUSTED_PROXY_CIDRS can pin
         # this exact /32 instead of trusting every container on the network.
         ipv4_address: ${WEB_EDGE_IP:-172.28.0.2}
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  admin:
+    build:
+      context: .
+      dockerfile: apps/admin/Dockerfile
+    image: sextans-admin:${SEXTANS_VERSION:-0.1.0}
+    restart: unless-stopped
+    depends_on:
+      control-plane:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${ADMIN_HOST_PORT:-8081}:80"
+    logging: *default-logging
+    networks:
+      edge:
+        # Static address on the pinned edge subnet so TRUSTED_PROXY_CIDRS can pin
+        # this exact /32 instead of trusting every container on the network.
+        ipv4_address: ${ADMIN_EDGE_IP:-172.28.0.3}
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/"]
       interval: 5s

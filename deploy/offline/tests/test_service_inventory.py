@@ -69,6 +69,7 @@ class TestServiceInventory:
             "control-plane-celery-beat",
             "control-plane-consumer",
             "web",
+            "admin",
             "operations-exporter",
         }
 

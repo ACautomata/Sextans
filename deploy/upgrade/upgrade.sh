@@ -42,6 +42,7 @@ ROLLING_ORDER=(
   control-plane-celery-worker
   knowledge-ingest
   web
+  admin
   operations-exporter
 )
 
@@ -179,6 +180,7 @@ resolve_edge_reservation() {
   export COMPOSE_SUBNET="${subnet}"
   export COMPOSE_IP_RANGE="${ip_range}"
   export WEB_EDGE_IP="${address}"
+  export ADMIN_EDGE_IP="${address%.*}.$(( ${address##*.} + 1 ))"
 }
 create_edge_network() {
   if [ -z "${EDGE_NETWORK}" ]; then
@@ -322,10 +324,10 @@ else
 fi
 
 # Rolling restart in dependency order (infrastructure stays up). After a
-# topology rebuild, web starts only after control-plane is recreated below so
-# nginx resolves the current control-plane container at startup.
+# topology rebuild, web and admin start only after control-plane is recreated
+# below so their nginx resolves the current control-plane container at startup.
 for service in "${ROLLING_ORDER[@]}"; do
-  if [ "${TOPOLOGY_CHANGED}" -eq 1 ] && [ "${service}" = "web" ]; then
+  if [ "${TOPOLOGY_CHANGED}" -eq 1 ] && { [ "${service}" = "web" ] || [ "${service}" = "admin" ]; }; then
     continue
   fi
   run docker compose -p "${COMPOSE_PROJECT_NAME}" -f "${COMPOSE_FILE}" up -d --no-build --pull never --no-deps "${service}"
@@ -333,6 +335,7 @@ done
 
 if [ "${TOPOLOGY_CHANGED}" -eq 1 ]; then
   run docker compose -p "${COMPOSE_PROJECT_NAME}" -f "${COMPOSE_FILE}" up -d --no-build --pull never --no-deps --force-recreate web
+  run docker compose -p "${COMPOSE_PROJECT_NAME}" -f "${COMPOSE_FILE}" up -d --no-build --pull never --no-deps --force-recreate admin
 fi
 
 run python3 "${ROOT_DIR}/deploy/offline/healthcheck.py" --timeout "${HEALTH_TIMEOUT}"

@@ -28,6 +28,7 @@ export COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-sextans}"
 MCP_MIGRATION_SERVICES=(compound-library molecule-properties knowledge formulation-rules experiment-templates numerics planning)
 
 APP_SERVICES=(
+  admin
   web
   control-plane
   control-plane-consumer

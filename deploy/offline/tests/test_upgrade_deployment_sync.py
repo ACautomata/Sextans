@@ -63,6 +63,7 @@ APP_SERVICES = (
     "control-plane-celery-worker",
     "knowledge-ingest",
     "web",
+    "admin",
     "operations-exporter",
 )
 APP_RESTART_SUFFIXES = tuple(f" --no-deps {service}" for service in APP_SERVICES)
@@ -124,6 +125,7 @@ class DeploymentFixture:
             "control-plane-consumer",
             "knowledge-ingest",
             "web",
+            "admin",
         ]
         health = json.dumps(
             [{"Service": name, "State": "running", "Health": "healthy"} for name in services]

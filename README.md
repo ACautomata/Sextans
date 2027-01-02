@@ -8,14 +8,14 @@
 docker compose up --build
 ```
 
-打开 <http://localhost:8080>，使用演示账号登录：
+工作台入口为 <http://localhost:8080>，使用演示账号登录：
 
 | 账号 | 密码 | 角色 |
 | --- | --- | --- |
 | `demo` | `demo1234` | member |
 | `viewer` | `viewer1234` | viewer |
 
-服务：`web`（nginx，8080）、`control-plane`（Django，8000）、`agent-runtime`（FastAPI + LangGraph，内部 8001）、`compound-library`（化合物库 MCP，内部 8002）、`molecule-properties`（物性数据库 MCP，内部 8003）、`knowledge`（知识库 MCP，内部 8004）、`formulation-rules`（配方规则库 MCP，内部 8005）、`experiment-templates`（实验模板库 MCP，内部 8006）、`knowledge-ingest`（知识库入库 worker，单副本）、`control-plane-consumer`（事件落库）、PostgreSQL（pgvector/pgvector:pg16）、Redis、MinIO。
+服务：`web`（工作台 nginx，8080）、`admin`（管理端 nginx，8081）、`control-plane`（Django，8000）、`agent-runtime`（FastAPI + LangGraph，内部 8001）、`compound-library`（化合物库 MCP，内部 8002）、`molecule-properties`（物性数据库 MCP，内部 8003）、`knowledge`（知识库 MCP，内部 8004）、`formulation-rules`（配方规则库 MCP，内部 8005）、`experiment-templates`（实验模板库 MCP，内部 8006）、`knowledge-ingest`（知识库入库 worker，单副本）、`control-plane-consumer`（事件落库）、PostgreSQL（pgvector/pgvector:pg16）、Redis、MinIO。
 
 ## 本地开发
 
@@ -34,7 +34,7 @@ OpenUI 安装/CLI/运行时遥测默认关闭：根 `package.json` 不执行依�
 
 ## 配置
 
-Compose 默认使用开发配置（`DJANGO_DEBUG=true`、`ALLOW_DEV_DEFAULTS=true`、`SEED_DEMO=true`），可直接 `docker compose up`。需要覆盖时，将仓库根目录的 `.env.example` 复制为 `.env`。非开发部署请设置 `DJANGO_DEBUG=false`、`ALLOW_DEV_DEFAULTS=false` 并提供真实的 `DJANGO_SECRET_KEY` 与 `INTERNAL_JWT_SECRET`，否则服务会拒绝启动；同时关闭 `SEED_DEMO`，避免创建演示账号。关闭 `SEED_DEMO` 后，可用 `docker compose exec control-plane python manage.py create_tenant_admin ...` 初始化租户与管理员账号，参数与示例见 [`deploy/README.md`](deploy/README.md#初始化租户与管理员账号)。管理端是独立的 `apps/admin` 应用，使用独立的管理员账号与 `admin_sessionid` 登录态，不进入对话工作台；首次创建管理员账号时使用控制面启动日志打印的一次性 setup 口令，或通过 `ADMIN_SETUP_TOKEN` 预先配置。
+Compose 默认使用开发配置（`DJANGO_DEBUG=true`、`ALLOW_DEV_DEFAULTS=true`、`SEED_DEMO=true`），可直接 `docker compose up`。需要覆盖时，将仓库根目录的 `.env.example` 复制为 `.env`。非开发部署请设置 `DJANGO_DEBUG=false`、`ALLOW_DEV_DEFAULTS=false` 并提供真实的 `DJANGO_SECRET_KEY` 与 `INTERNAL_JWT_SECRET`，否则服务会拒绝启动；同时关闭 `SEED_DEMO`，避免创建演示账号。关闭 `SEED_DEMO` 后，可用 `docker compose exec control-plane python manage.py create_tenant_admin ...` 初始化租户与管理员账号，参数与示例见 [`deploy/README.md`](deploy/README.md#初始化租户与管理员账号)。管理端是独立的 `apps/admin` 应用，入口为 <http://localhost:8081>（`ADMIN_HOST_PORT`），使用独立的管理员账号与 `admin_sessionid` 登录态，不进入对话工作台；首次创建管理员账号时使用控制面启动日志打印的一次性 setup 口令（也可用 `docker compose exec control-plane python manage.py admin_setup_token` 查看），或通过 `ADMIN_SETUP_TOKEN` 预先配置。
 
 ## 工作台 HTTP 429 响应
 

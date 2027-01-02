@@ -28,6 +28,7 @@ DEFAULT_SERVICES = [
     "control-plane-consumer",
     "knowledge-ingest",
     "web",
+    "admin",
 ]
 
 
