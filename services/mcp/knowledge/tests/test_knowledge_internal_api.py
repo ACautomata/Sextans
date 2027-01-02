@@ -521,6 +521,16 @@ class TestKnowledgeInternalApi:
         assert stored.metadata["archive_path"] == "docs/report.md"
         assert stored.metadata["filename"] == "report.md"
 
+        listed = await client.get(
+            "/internal/documents",
+            headers=self.headers(),
+            params={"corpus_id": created.json()["corpus"]["corpus_id"]},
+        )
+        assert listed.status_code == 200
+        payload = listed.json()["documents"][0]
+        assert payload["archive_path"] == "docs/report.md"
+        assert payload["archive_filename"] == "bundle.zip"
+
 
 class FailingOnceObjectStore:
     """Object store whose first read fails, then delegates to the wrapped store."""

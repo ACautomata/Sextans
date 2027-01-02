@@ -292,6 +292,8 @@ class KnowledgeInternalApi:
             "corpus_id": str(document.corpus_id),
             "title": document.title,
             "filename": str(document.metadata.get("filename") or document.title),
+            "archive_path": document.metadata.get("archive_path"),
+            "archive_filename": document.metadata.get("archive_filename"),
             "status": document.status,
             "error": document.metadata.get("error"),
             "version": document.version,
