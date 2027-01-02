@@ -91,13 +91,34 @@ class IngestDocument:
         *,
         process_now: bool = True,
     ) -> IngestResult:
-        metadata = metadata or DocumentMetadata()
-        if not corpus_spec.name.strip():
-            raise InvalidKnowledgeSource("语料库名称不能为空")
         path = Path(source_path)
         if not path.is_file():
             raise InvalidKnowledgeSource(f"导入文件不存在：{source_path}")
-        data = path.read_bytes()
+        return await self.ingest_bytes(
+            tenant_id,
+            corpus_spec,
+            path.name,
+            path.read_bytes(),
+            metadata,
+            process_now=process_now,
+        )
+
+    async def ingest_bytes(
+        self,
+        tenant_id: UUID,
+        corpus_spec: CorpusSpec,
+        filename: str,
+        data: bytes,
+        metadata: DocumentMetadata | None = None,
+        *,
+        process_now: bool = True,
+    ) -> IngestResult:
+        metadata = metadata or DocumentMetadata()
+        if not corpus_spec.name.strip():
+            raise InvalidKnowledgeSource("语料库名称不能为空")
+        path = Path(filename)
+        if not path.name or not filename.strip():
+            raise InvalidKnowledgeSource("文件名不能为空")
         file_hash = hashlib.sha256(data).hexdigest()
         now = datetime.now(UTC)
         corpus = await self._ensure_corpus(tenant_id, corpus_spec, now)
@@ -340,6 +361,7 @@ class IngestDocument:
             ".pdf": "application/pdf",
             ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
             ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            ".xlsm": "application/vnd.ms-excel.sheet.macroEnabled.12",
             ".md": "text/markdown",
             ".markdown": "text/markdown",
             ".html": "text/html",

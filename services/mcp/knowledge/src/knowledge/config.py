@@ -15,6 +15,7 @@ class ServerSettings:
     host: str = "0.0.0.0"
     port: int = 8004
     required_scope: str = "mcp:knowledge"
+    ingest_scope: str = "knowledge:ingest"
 
 
 @dataclass(frozen=True)
@@ -69,6 +70,7 @@ class Settings:
                 host=env.get("HOST", "0.0.0.0"),
                 port=int(env.get("PORT", "8004")),
                 required_scope=env.get("MCP_KNOWLEDGE_SCOPE", "mcp:knowledge"),
+                ingest_scope=env.get("KNOWLEDGE_INGEST_SCOPE", "knowledge:ingest"),
             ),
             storage=StorageSettings(
                 minio_endpoint=env.get("MINIO_ENDPOINT", "localhost:9000"),

@@ -90,6 +90,29 @@ class PostgresKnowledgeRepository:
             rows = await cursor.fetchall()
         return [Corpus.from_row(row) for row in rows]
 
+    async def list_all_corpora(self, tenant_id: UUID) -> list[Corpus]:
+        sql = f"""
+        SELECT {CORPUS_COLUMNS}
+        FROM corpus
+        WHERE tenant_id = %s
+        ORDER BY name, id
+        """
+        async with self._pool.connection() as conn:
+            cursor = await conn.execute(sql, (tenant_id,))
+            rows = await cursor.fetchall()
+        return [Corpus.from_row(row) for row in rows]
+
+    async def list_documents(self, tenant_id: UUID, corpus_id: UUID) -> list[Document]:
+        sql = f"""
+        SELECT {DOCUMENT_COLUMNS} FROM document
+        WHERE tenant_id = %s AND corpus_id = %s
+        ORDER BY created_at DESC, id
+        """
+        async with self._pool.connection() as conn:
+            cursor = await conn.execute(sql, (tenant_id, corpus_id))
+            rows = await cursor.fetchall()
+        return [Document.from_row(row) for row in rows]
+
     async def find_corpus_by_name(self, tenant_id: UUID, name: str) -> Corpus | None:
         sql = (
             f"SELECT {CORPUS_COLUMNS} FROM corpus "

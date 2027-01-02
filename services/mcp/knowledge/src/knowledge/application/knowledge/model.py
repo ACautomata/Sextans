@@ -49,6 +49,10 @@ class ScannedDocumentUnsupported(InvalidKnowledgeSource):
     """Raised when a document needs OCR, which is left for a future parser."""
 
 
+class CorpusNotFound(InvalidKnowledgeSource):
+    """Raised when an ingestion targets a corpus the tenant does not own."""
+
+
 class EmbeddingDimensionMismatch(ValueError):
     def __init__(self, expected: int, actual: int) -> None:
         super().__init__(f"embedding dimension {actual} does not match expected {expected}")
