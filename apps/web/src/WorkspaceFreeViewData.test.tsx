@@ -3,7 +3,6 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   ApiClient,
   Artifact,
-  HotNote,
   RawArchiveRecord,
   RawArchiveStatus,
   Session,
@@ -248,11 +247,11 @@ describe("Workspace legacy free view archive replay", () => {
     expect(srcDoc.indexOf("window.__SEXTANS_DATA__=")).toBeLessThan(srcDoc.indexOf('<div id="out">'));
   });
 
-  it("injects multiple archived data refs from artifacts, the hot note and the team board", async () => {
+  it("injects multiple archived data refs from artifacts and the team board", async () => {
     const { emit, container } = await openWorkspace({
       getRawArchive: vi.fn().mockResolvedValue(
         legacyInterfaceArchive(
-          freeViewDescriptor(["artifact:art-1", "hot_note:s1", "team_board:s1"]),
+          freeViewDescriptor(["artifact:art-1", "team_board:s1"]),
         ),
       ),
     });
@@ -270,29 +269,6 @@ describe("Workspace legacy free view archive replay", () => {
           revision: 1,
         },
         "21-0",
-      );
-      emit(
-        "memory.hot_note.updated",
-        {
-          version: 2,
-          note: {
-            revision_id: "rev-1",
-            version: 2,
-            tenant_id: "t1",
-            session_id: "s1",
-            content: {
-              goal: "找到稳定候选",
-              hotspots: ["溶解度"],
-              hypotheses: [],
-              retrieval_manual: "",
-              source_refs: [],
-              unresolved_questions: [],
-            },
-            content_sha256: "hash",
-            created_at: "2026-01-01T00:00:00Z",
-          },
-        },
-        "21-1",
       );
       emit(
         "team.board.updated",
@@ -314,21 +290,15 @@ describe("Workspace legacy free view archive replay", () => {
     });
     await waitFor(() => expect(container.querySelector('[data-free-view="frame"]')).not.toBeNull());
     const injected = injectedData(container);
-    expect(injected.refs).toEqual(["artifact:art-1", "hot_note:s1", "team_board:s1"]);
+    expect(injected.refs).toEqual(["artifact:art-1", "team_board:s1"]);
     expect(injected.records.map((record) => record.kind)).toEqual([
       "artifact",
-      "hot_note",
       "team_board",
     ]);
     const artifact = injected.records[0].data;
     expect(artifact.title).toBe("候选分子");
     expect(artifact.payload).toEqual({ candidates: [{ name: "候选 A", smiles: "CCO" }] });
     expect(injected.records[1].data).toMatchObject({
-      session_id: "s1",
-      version: 2,
-      content: { goal: "找到稳定候选" },
-    });
-    expect(injected.records[2].data).toMatchObject({
       tasks: [{ id: "team-task-1", title: "验证候选 A" }],
     });
     const srcDoc = container.querySelector('[data-free-view="frame"]')?.getAttribute("srcdoc") ?? "";
@@ -456,7 +426,7 @@ describe("Workspace legacy free view archive replay", () => {
           data: ethanol,
           declarations: [
             {
-              type: "memory.index.suggested",
+              type: "memory.card.suggested",
               reason: "保留可复现的确定性物性计算依据",
               summary: ethanol.summary,
               tags: ["properties", "deterministic"],
@@ -494,7 +464,7 @@ describe("Workspace legacy free view archive replay", () => {
         records: [archivedQuery, archivedInterface],
       }),
       listArtifacts: vi.fn().mockResolvedValue([]),
-      getHotNote: vi.fn().mockResolvedValue({ ok: true, schema_version: "1", session_id: "s1", version: 0, note: null }),
+      listMemoryCards: vi.fn().mockResolvedValue([]),
       getTeamBoard: vi.fn().mockResolvedValue({ tasks: [], messages: [] }),
     });
     await waitFor(() => expect(container.querySelector('[data-free-view="frame"]')).not.toBeNull());
@@ -515,7 +485,6 @@ describe("Workspace legacy free view archive replay", () => {
     const descriptor = freeViewDescriptor([
       "query_record:call-q1",
       "artifact:art-1",
-      "hot_note:s1",
       "team_board:s1",
     ]);
     const archivedInterface = archiveRecord({
@@ -569,32 +538,6 @@ describe("Workspace legacy free view archive replay", () => {
       created_at: "2026-01-01T00:00:00Z",
       object_key: "objects/art-1",
     };
-    const hotNote: HotNote = {
-      ok: true,
-      schema_version: "1",
-      session_id: "s1",
-      version: 3,
-      note: {
-        revision_id: "rev-3",
-        version: 3,
-        tenant_id: "t1",
-        session_id: "s1",
-        content: {
-          goal: "刷新目标",
-          hotspots: [],
-          hypotheses: [],
-          retrieval_manual: "",
-          source_refs: [],
-          unresolved_questions: [],
-        },
-        content_sha256: "hash",
-        created_at: "2026-01-01T00:00:00Z",
-        author_id: "main",
-        previous_sha256: null,
-        provenance: "agent_summary",
-        schema_version: "1",
-      },
-    };
     const board: TeamBoard = {
       tasks: [],
       messages: [],
@@ -602,7 +545,7 @@ describe("Workspace legacy free view archive replay", () => {
     const { container } = await openWorkspace({
       getRawArchive: vi.fn().mockResolvedValue(archive),
       listArtifacts: vi.fn().mockResolvedValue([artifact]),
-      getHotNote: vi.fn().mockResolvedValue(hotNote),
+      listMemoryCards: vi.fn().mockResolvedValue([]),
       getTeamBoard: vi.fn().mockResolvedValue(board),
     });
     await waitFor(() => expect(container.querySelector('[data-free-view="frame"]')).not.toBeNull());
@@ -610,7 +553,6 @@ describe("Workspace legacy free view archive replay", () => {
     expect(injected.refs).toEqual([
       "query_record:call-q1",
       "artifact:art-1",
-      "hot_note:s1",
       "team_board:s1",
     ]);
     expect(injected.records[0].data).toMatchObject({
@@ -619,7 +561,7 @@ describe("Workspace legacy free view archive replay", () => {
       output: { items: [{ name: "刷新后候选", logP: -0.5 }] },
     });
     expect(injected.records[1].data).toMatchObject({ id: "art-1", title: "刷新后产物" });
-    expect(injected.records[2].data).toMatchObject({ version: 3, content: { goal: "刷新目标" } });
+    expect(injected.records[2].data).toMatchObject({ tasks: [], messages: [] });
     const srcDoc = container.querySelector('[data-free-view="frame"]')?.getAttribute("srcdoc") ?? "";
     expect(srcDoc).not.toContain("sk-archived-secret");
     expect(srcDoc).not.toContain("objects/art-1");

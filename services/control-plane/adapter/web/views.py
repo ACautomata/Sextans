@@ -18,7 +18,6 @@ from application.audit.model import AUDIT_OUTCOMES, AuditAction, AuditQuery
 from application.audit.use_case import ListAuditLogs
 from application.events.model import EventInput
 from application.events.use_case import ReceiveEvent
-from application.hotnote.use_case import ReadHotNote
 from application.identity.oidc import (
     CompleteOidcLogin,
     OidcAccountNotLinked,
@@ -28,7 +27,7 @@ from application.identity.oidc import (
     StartOidcLogin,
 )
 from application.identity.use_case import AuthenticateUser
-from application.index.use_case import ListMemoryIndexes
+from application.memory.use_case import ListMemoryCards
 from application.session.access import SessionAccessGuard
 from application.session.use_case import (
     ArchiveSession,
@@ -63,8 +62,6 @@ from adapter.db.archive.repository import DjangoRawArchiveRepository
 from adapter.db.artifact_repository import DjangoArtifactRepository
 from adapter.db.confirmation_repository import DjangoConfirmationRepository
 from adapter.db.event_repository import DjangoEventRepository
-from adapter.db.hotnote.repository import DjangoHotNoteReadRepository
-from adapter.db.index.repository import DjangoMemoryIndexReadRepository
 from adapter.db.repositories import (
     DjangoAuditRepository,
     DjangoPasswordHasher,
@@ -97,15 +94,13 @@ from adapter.web.schemas import (
     CreateSessionRequestSerializer,
     ErrorResponseSerializer,
     HealthSerializer,
-    HotNoteEnvelopeSerializer,
-    HotNoteHistoryEnvelopeSerializer,
     InterruptResumeRequestSerializer,
     LineageEnvelopeSerializer,
     LoginEnvelopeSerializer,
     LoginRequestSerializer,
     ManualCompactRequestSerializer,
     ManualCompactResponseSerializer,
-    MemoryIndexListEnvelopeSerializer,
+    MemoryCardListEnvelopeSerializer,
     MessageEnvelopeSerializer,
     MessagesEnvelopeSerializer,
     PendingConfirmationsEnvelopeSerializer,
@@ -493,38 +488,14 @@ class SessionArchiveView(APIView):
         return Response({"session": ApiSerializer.session(session)})
 
 
-class SessionHotNoteView(APIView):
+class SessionMemoryCardsView(APIView):
     permission_classes = [IsAuthenticated]
 
-    @extend_schema(responses=HotNoteEnvelopeSerializer)
+    @extend_schema(responses=MemoryCardListEnvelopeSerializer)
     def get(self, request, session_id: UUID):
-        result = ReadHotNote(
+        result = ListMemoryCards(
             SessionAccessGuard(DjangoSessionRepository(), audit=RequestAudit.recorder_of(request)),
-            DjangoHotNoteReadRepository(),
-        ).current(request.user, session_id)
-        return Response(result.model_dump(mode="json"))
-
-
-class SessionHotNoteHistoryView(APIView):
-    permission_classes = [IsAuthenticated]
-
-    @extend_schema(responses=HotNoteHistoryEnvelopeSerializer)
-    def get(self, request, session_id: UUID):
-        result = ReadHotNote(
-            SessionAccessGuard(DjangoSessionRepository(), audit=RequestAudit.recorder_of(request)),
-            DjangoHotNoteReadRepository(),
-        ).history(request.user, session_id)
-        return Response(result.model_dump(mode="json"))
-
-
-class SessionMemoryIndexListView(APIView):
-    permission_classes = [IsAuthenticated]
-
-    @extend_schema(responses=MemoryIndexListEnvelopeSerializer)
-    def get(self, request, session_id: UUID):
-        result = ListMemoryIndexes(
-            SessionAccessGuard(DjangoSessionRepository(), audit=RequestAudit.recorder_of(request)),
-            DjangoMemoryIndexReadRepository(),
+            HttpAgentRuntimeGateway(),
         ).execute(request.user, session_id)
         return Response(result.model_dump(mode="json"))
 

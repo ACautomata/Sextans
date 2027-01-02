@@ -22,6 +22,7 @@ from sextans.contracts import (
     ErrorCode,
     ManualCompactRequest,
     ManualCompactResponse,
+    MemoryCardListOutput,
     RunAccepted,
     RunCancelled,
     RuntimeCancelRequest,
@@ -64,6 +65,7 @@ from runtime.app.interface_library import InterfaceLibrary
 from runtime.app.llm import LangChainChatModel, ScriptedToolModel
 from runtime.app.mcp import McpToolClient, McpToolRegistry
 from runtime.app.memory.migrations import PostgresMemoryMigrator
+from runtime.app.memory.panel import MemoryCardPanel
 from runtime.app.memory.runtime_memory import RuntimeMemory
 from runtime.app.memory.tools import (
     MemoryForgetTool,
@@ -138,6 +140,7 @@ class RuntimeApplication:
     SCOPE_TEAMMATE = "runtime:teammate"
     SCOPE_PROJECTION_REBUILD = "runtime:projection_rebuild"
     SCOPE_COMPACT = "runtime:compact"
+    SCOPE_MEMORY_CARDS = "runtime:memory_cards"
 
     def __init__(self, settings: Settings | None = None) -> None:
         self._settings = settings or Settings.from_env()
@@ -150,11 +153,13 @@ class RuntimeApplication:
                 self.SCOPE_TEAMMATE,
                 self.SCOPE_PROJECTION_REBUILD,
                 self.SCOPE_COMPACT,
+                self.SCOPE_MEMORY_CARDS,
             ),
         )
         self._models = ModelAccess(self._settings)
         self._infrastructure = RuntimeInfrastructure()
         self._projection_rebuilder: ProjectionRebuilder | None = None
+        self.memory_panel: MemoryCardPanel | None = None
         self._execution_runtime = ExecutionRuntime()
         self._operations_runtime = OperationRuntime()
         self._run_registries = RunRegistries(
@@ -191,6 +196,12 @@ class RuntimeApplication:
             self.compact_session,
             methods=["POST"],
             response_model=ManualCompactResponse,
+        )
+        self.app.add_api_route(
+            "/internal/sessions/{session_id}/memory-cards",
+            self.list_memory_cards,
+            methods=["GET"],
+            response_model=MemoryCardListOutput,
         )
 
         self.app.add_api_route(
@@ -669,6 +680,7 @@ class RuntimeApplication:
             events=events,
             archive_readiness=archive_readiness,
         )
+        self.memory_panel = memory.panel
         self._operations_runtime.install(
             store=operations,
             publisher=operation_publisher,
@@ -727,6 +739,7 @@ class RuntimeApplication:
             await self._run_registries.close()
             await self._infrastructure.close()
             self._projection_rebuilder = None
+            self.memory_panel = None
             self._execution_runtime.clear_orchestrator()
             await self.aclose_llm()
 
@@ -1111,6 +1124,30 @@ class RuntimeApplication:
         ):
             raise HTTPException(status_code=403, detail="actor scope mismatch")
         return result
+
+    async def list_memory_cards(
+        self,
+        session_id: str,
+        authorization: Annotated[str | None, Header()] = None,
+    ) -> MemoryCardListOutput:
+        claims = self.verify_token(self.SCOPE_MEMORY_CARDS, authorization)
+        if str(claims.get("session_id") or "") != session_id:
+            raise HTTPException(status_code=403, detail="session scope mismatch")
+        tenant_id = str(claims.get("tenant_id") or "")
+        if not tenant_id or not str(claims.get("user_id") or ""):
+            raise HTTPException(status_code=403, detail="tenant scope mismatch")
+        try:
+            parsed_session = UUID(session_id)
+            parsed_tenant = UUID(tenant_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail="invalid session id") from exc
+        panel = self.memory_panel
+        if panel is None:
+            raise HTTPException(status_code=503, detail="runtime not ready")
+        with LogContext.bound(tenant_id=tenant_id, session_id=session_id):
+            return await panel.list_cards(
+                tenant_id=parsed_tenant, session_id=parsed_session
+            )
 
     async def cancel_run(
         self,

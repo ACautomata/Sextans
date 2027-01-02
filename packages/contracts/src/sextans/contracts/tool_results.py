@@ -7,12 +7,12 @@ from pydantic import BaseModel, ConfigDict, Field
 from sextans.contracts.validation import ValidationScope, ValidationStatus
 
 
-class MemoryIndexSuggestion(BaseModel):
+class MemoryCardSuggestion(BaseModel):
     """An ignorable hint. Identity and raw record references are bound by runtime."""
 
     model_config = ConfigDict(extra="forbid")
 
-    type: Literal["memory.index.suggested"] = "memory.index.suggested"
+    type: Literal["memory.card.suggested"] = "memory.card.suggested"
     suggestion_id: UUID | None = None
     reason: str = Field(min_length=1, max_length=2000)
     summary: str = Field(default="", max_length=12000)
@@ -38,7 +38,7 @@ class ValidationCompleted(BaseModel):
     implementation_version: str = Field(min_length=1, max_length=200)
 
 
-DeclarativeToolEvent = MemoryIndexSuggestion | ValidationCompleted
+DeclarativeToolEvent = MemoryCardSuggestion | ValidationCompleted
 
 
 class ToolResultEnvelope(BaseModel):
@@ -65,7 +65,7 @@ class ToolResultEnvelope(BaseModel):
 
 __all__ = [
     "DeclarativeToolEvent",
-    "MemoryIndexSuggestion",
+    "MemoryCardSuggestion",
     "ToolResultEnvelope",
     "ValidationCompleted",
 ]
@@ -81,7 +81,7 @@ class DomainDeclarations:
         return ToolResultEnvelope.wrap(
             data,
             [
-                MemoryIndexSuggestion(
+                MemoryCardSuggestion(
                     reason="保留可复现的确定性物性计算依据",
                     summary=summary,
                     tags=["properties", "deterministic"],

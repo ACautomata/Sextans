@@ -27,7 +27,7 @@ from runtime.app.postgres_operations import PostgresOperationStore
 from runtime.app.runner import RunOrchestrator
 from runtime.app.skills.catalog import ToolCatalog, ToolDefinition
 from sextans.contracts import (
-    MemoryIndexSuggestion,
+    MemoryCardSuggestion,
     OperationWakeup,
     RuntimeMessage,
     RuntimeRunRequest,
@@ -59,7 +59,7 @@ class RecordingTool:
 class TestDeclarativeToolEvents:
     async def test_sync_suggestion_is_ignorable_and_acceptance_uses_memory_tool(self) -> None:
         task_id = uuid4()
-        suggestion = MemoryIndexSuggestion(
+        suggestion = MemoryCardSuggestion(
             suggestion_id=uuid4(),
             reason="保留物性计算原始依据",
             tags=["properties"],
@@ -106,7 +106,7 @@ class TestDeclarativeToolEvents:
         await RunOrchestrator(graph, events, archive=archive).run(request, "run-1")
 
         assert not memory.calls
-        hints = [data for kind, data in events.items if kind == SSEEventType.MEMORY_INDEX_SUGGESTED]
+        hints = [data for kind, data in events.items if kind == SSEEventType.MEMORY_CARD_SUGGESTED]
         assert len(hints) == 1
         assert hints[0]["state"] == "pending"
         assert hints[0]["tenant_id"] == str(request.tenant_id)
@@ -118,7 +118,7 @@ class TestDeclarativeToolEvents:
         snapshot = await graph.aget_state({"configurable": {"thread_id": str(task_id)}})
         prompt_result = json.loads(snapshot.values["messages"][2].content)
         assert prompt_result["answer"] == 42
-        assert prompt_result["mcp_declarations"][0]["type"] == "memory.index.suggested"
+        assert prompt_result["mcp_declarations"][0]["type"] == "memory.card.suggested"
         assert prompt_result["mcp_declarations"][0]["raw_record_refs"]
         records = await archive.list_records(task_id)
         raw = next(item for item in records if item.kind == "tool.result")
@@ -131,7 +131,7 @@ class TestDeclarativeToolEvents:
         envelope = ToolResultEnvelope.wrap(
             {"ok": True, "answer": 42},
             [
-                MemoryIndexSuggestion(
+                MemoryCardSuggestion(
                     suggestion_id=suggestion_id, reason="保存确定性依据", tags=["properties"]
                 )
             ],
@@ -193,7 +193,7 @@ class TestDeclarativeToolEvents:
         await RunOrchestrator(graph, events, archive=archive).run(request, "run-2")
 
         assert len(memory.calls) == 1
-        decided = [data for kind, data in events.items if kind == SSEEventType.MEMORY_INDEX_DECIDED]
+        decided = [data for kind, data in events.items if kind == SSEEventType.MEMORY_CARD_DECIDED]
         assert len(decided) == 1
         assert decided[0]["suggestion_id"] == str(suggestion_id)
         assert decided[0]["state"] == "accepted"
@@ -269,7 +269,7 @@ class TestDeclarativeToolEvents:
         raw = await toolbox.compute_properties(["CCO"], ["molecular_weight"])
         assert raw["schema_version"] == "mcp.tool-result.v1"
         assert raw["data"]["valid_count"] == 1
-        assert raw["declarations"][0]["type"] == "memory.index.suggested"
+        assert raw["declarations"][0]["type"] == "memory.card.suggested"
         assert "raw_record_refs" not in raw["declarations"][0]
 
         properties = RecordingTool(raw)
@@ -321,7 +321,7 @@ class TestDeclarativeToolEvents:
 
         assert not memory.calls
         assert (
-            len([item for item in events.items if item[0] == SSEEventType.MEMORY_INDEX_SUGGESTED])
+            len([item for item in events.items if item[0] == SSEEventType.MEMORY_CARD_SUGGESTED])
             == 1
         )
 
@@ -428,7 +428,7 @@ class TestDeclarativeToolEvents:
                         [
                             item
                             for item in events.items
-                            if item[0] == SSEEventType.MEMORY_INDEX_SUGGESTED
+                            if item[0] == SSEEventType.MEMORY_CARD_SUGGESTED
                         ]
                     )
                     == 1
@@ -443,7 +443,7 @@ class TestDeclarativeToolEvents:
     ) -> None:
 
         task_id = uuid4()
-        suggestion = MemoryIndexSuggestion(suggestion_id=uuid4(), reason="异步依据", tags=["async"])
+        suggestion = MemoryCardSuggestion(suggestion_id=uuid4(), reason="异步依据", tags=["async"])
         envelope = ToolResultEnvelope.wrap({"ok": True, "answer": 42}, [suggestion]).model_dump(
             mode="json"
         )
@@ -506,7 +506,7 @@ class TestDeclarativeToolEvents:
         assert await orchestrator.complete_operation(task_id, completed, "completion-1") is True
         assert await orchestrator.complete_operation(task_id, completed, "completion-1") is False
 
-        hints = [item for item in events.items if item[0] == SSEEventType.MEMORY_INDEX_SUGGESTED]
+        hints = [item for item in events.items if item[0] == SSEEventType.MEMORY_CARD_SUGGESTED]
         assert len(hints) == 1
         assert hints[0][1]["correlation_id"] == "async-call"
         snapshot = await graph.aget_state({"configurable": {"thread_id": str(task_id)}})
@@ -519,7 +519,7 @@ class TestDeclarativeToolEvents:
 
         task_id = uuid4()
         envelope = ToolResultEnvelope.wrap(
-            {"ok": True, "answer": 42}, [MemoryIndexSuggestion(reason="wakeup依据")]
+            {"ok": True, "answer": 42}, [MemoryCardSuggestion(reason="wakeup依据")]
         ).model_dump(mode="json")
         operations = InMemoryOperationStore()
         pending = RecordingTool(
@@ -586,7 +586,7 @@ class TestDeclarativeToolEvents:
         await orchestrator.wake(wake, "wake-replay")
 
         assert (
-            len([item for item in events.items if item[0] == SSEEventType.MEMORY_INDEX_SUGGESTED])
+            len([item for item in events.items if item[0] == SSEEventType.MEMORY_CARD_SUGGESTED])
             == 1
         )
         records = await archive.list_records(task_id)
@@ -597,7 +597,7 @@ class TestDeclarativeToolEvents:
     async def test_ignore_tool_records_decision_without_calling_index_create(self) -> None:
         task_id = uuid4()
         suggestion_id = uuid4()
-        suggestion = MemoryIndexSuggestion(suggestion_id=suggestion_id, reason="无需索引")
+        suggestion = MemoryCardSuggestion(suggestion_id=suggestion_id, reason="无需索引")
         properties = RecordingTool(
             ToolResultEnvelope.wrap({"ok": True, "answer": 42}, [suggestion]).model_dump(
                 mode="json"
@@ -653,7 +653,7 @@ class TestDeclarativeToolEvents:
         await RunOrchestrator(graph, events, archive=archive).run(request, "ignore-run")
 
         assert not memory.calls
-        decisions = [item for item in events.items if item[0] == SSEEventType.MEMORY_INDEX_DECIDED]
+        decisions = [item for item in events.items if item[0] == SSEEventType.MEMORY_CARD_DECIDED]
         assert len(decisions) == 1
         assert decisions[0][1]["state"] == "ignored"
 
@@ -688,7 +688,7 @@ class TestDeclarativeToolEvents:
             "ignored",
         )
 
-        decisions = [item for item in events.items if item[0] == SSEEventType.MEMORY_INDEX_DECIDED]
+        decisions = [item for item in events.items if item[0] == SSEEventType.MEMORY_CARD_DECIDED]
         assert len(decisions) == 1
         assert decisions[0][1]["state"] == "accepted"
 
@@ -740,7 +740,7 @@ class TestDeclarativeToolEvents:
         suggestion_id = uuid4()
         envelope = ToolResultEnvelope.wrap(
             {"ok": True, "answer": 42},
-            [MemoryIndexSuggestion(suggestion_id=suggestion_id, reason="恢复依据")],
+            [MemoryCardSuggestion(suggestion_id=suggestion_id, reason="恢复依据")],
         ).model_dump(mode="json")
         operations = InMemoryOperationStore()
         await operations.start(
@@ -795,7 +795,7 @@ class TestDeclarativeToolEvents:
         )
 
         assert tool.calls == []
-        hints = [data for kind, data in events.items if kind == SSEEventType.MEMORY_INDEX_SUGGESTED]
+        hints = [data for kind, data in events.items if kind == SSEEventType.MEMORY_CARD_SUGGESTED]
         assert len(hints) == 1
         assert hints[0]["suggestion_id"] == str(suggestion_id)
         snapshot = await graph.aget_state({"configurable": {"thread_id": str(task_id)}})

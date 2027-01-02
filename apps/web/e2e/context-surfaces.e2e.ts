@@ -24,21 +24,19 @@ async function send(page: Page, text: string) {
 }
 
 async function expectNativeRegions(page: Page, includeLiveStream = true) {
-  const hot = page.getByRole("region", { name: "热点笔记" });
-  await expect(hot.getByText("上下文目标：核对含硫添加剂")).toBeVisible();
-  await expect(hot.getByText("固定热点：配方相容性")).toBeVisible();
-  await expect(hot.getByText("版本 3")).toBeVisible();
-  await expect(hot.getByRole("link", { name: "原始事实 #1" })).toHaveAttribute(
-    "href",
-    "/api/sessions/s1/raw-records/raw-ctx-1",
-  );
+  const pinned = page.getByRole("region", { name: "置顶记忆卡片", exact: true });
+  await expect(pinned.getByText("上下文目标：核对含硫添加剂")).toBeVisible();
+  await expect(pinned.getByText("固定热点：配方相容性")).toBeVisible();
+  await expect(pinned.getByText("版本 3")).toBeVisible();
+  await expect(
+    pinned.locator("li", { hasText: "context-goal" }).getByRole("link", { name: "原始事实 #1" }),
+  ).toHaveAttribute("href", "/api/sessions/s1/raw-records/raw-ctx-1");
 
-  const memory = page.getByRole("region", { name: "语义记忆索引" });
-  await expect(memory.getByText("上下文记忆摘要", { exact: true })).toBeVisible();
-  await expect(memory.getByRole("link", { name: "原始事实 #1" })).toHaveAttribute(
-    "href",
-    "/api/sessions/s1/raw-records/raw-ctx-1",
-  );
+  const unpinned = page.getByRole("region", { name: "未置顶记忆卡片", exact: true });
+  await expect(unpinned.getByText("上下文记忆摘要", { exact: true })).toBeVisible();
+  await expect(
+    unpinned.locator("li", { hasText: "context-memory" }).getByRole("link", { name: "原始事实 #1" }),
+  ).toHaveAttribute("href", "/api/sessions/s1/raw-records/raw-ctx-1");
 
   const timeline = page.getByRole("region", { name: "统一事件流" });
   await expect(timeline.getByText("团队任务更新")).toBeVisible();
@@ -81,14 +79,14 @@ test.describe("上下文与协作区域原生展示", () => {
 
   test("旧会话与无生成界面事件时固定展示保持原样", async ({ page }) => {
     await login(page);
-    const hot = page.getByRole("region", { name: "热点笔记" });
-    await expect(hot.getByText("验证低温配方")).toBeVisible();
-    await expect(hot.getByText("离子电导率")).toBeVisible();
-    await expect(hot.getByText("版本 1")).toBeVisible();
+    const pinned = page.getByRole("region", { name: "置顶记忆卡片", exact: true });
+    await expect(pinned.getByText("验证低温配方")).toBeVisible();
+    await expect(pinned.getByText("离子电导率")).toBeVisible();
+    await expect(pinned.getByText("版本 1")).toBeVisible();
     await expect(page.locator("[data-generated-surface]")).toHaveCount(0);
     await expect(page.locator("[data-legacy-surface-replay]")).toHaveCount(0);
-    await expect(hot.locator("iframe")).toHaveCount(0);
-    await expect(page.getByRole("region", { name: "语义记忆索引" }).getByText("暂无记忆索引")).toBeVisible();
+    await expect(pinned.locator("iframe")).toHaveCount(0);
+    await expect(page.getByRole("region", { name: "未置顶记忆卡片", exact: true })).toHaveCount(0);
     await expect(page.getByRole("alert")).toHaveCount(0);
   });
 
@@ -145,16 +143,17 @@ test.describe("上下文与协作区域原生展示", () => {
     for (const surface of SURFACES) {
       const block = page.locator(`[data-legacy-surface-replay="${surface}"]`);
       await expect(block.getByText("历史生成明细（只读回放）")).toBeVisible();
-      await expect(block.locator('iframe[data-free-view="frame"]')).toHaveCount(1);
+      if (surface === "hot_note" || surface === "memory_index") {
+        await expect(block.locator('iframe[data-free-view="frame"]')).toHaveCount(0);
+        await expect(block.getByText("数据引用暂不可用，无法显示自由视图。")).toBeVisible();
+      } else {
+        await expect(block.locator('iframe[data-free-view="frame"]')).toHaveCount(1);
+      }
     }
 
-    const hot = page.getByRole("region", { name: "热点笔记" });
-    await expect(
-      hot.locator('[data-legacy-surface-replay="hot_note"]').frameLocator('[data-free-view="frame"]').getByText(
-        "注入热点:上下文目标：核对含硫添加剂:3",
-      ),
-    ).toBeVisible();
-    await expect(hot.getByText("固定热点：配方相容性")).toBeVisible();
+    const cards = page.getByRole("region", { name: "记忆卡片", exact: true });
+    await expect(cards.getByText("上下文目标：核对含硫添加剂")).toBeVisible();
+    await expect(cards.getByText("固定热点：配方相容性")).toBeVisible();
     expect(pageErrors).toEqual([]);
   });
 });

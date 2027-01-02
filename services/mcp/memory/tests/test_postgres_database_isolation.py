@@ -574,7 +574,7 @@ class TestSingleClusterOrderIsolation:
             )
             conn.execute("GRANT mcp_memory_read TO mcp_memory_test WITH INHERIT FALSE")
 
-        cp_file = "services/control-plane/tests/test_hot_note_api.py"
+        cp_file = "services/control-plane/tests/test_memory_cards_api.py"
         memory_files = [
             "services/mcp/memory/tests/test_memory_index_postgres.py",
             "services/mcp/memory/tests/test_memory_infrastructure.py",
@@ -599,7 +599,7 @@ class TestSingleClusterOrderIsolation:
     def test_parallel_memory_and_control_plane_processes_on_same_cluster(
         self, isolation_pg: PrivatePostgresInstance
     ) -> None:
-        cp_file = "services/control-plane/tests/test_hot_note_api.py"
+        cp_file = "services/control-plane/tests/test_memory_cards_api.py"
         memory_files = [
             "services/mcp/memory/tests/test_memory_index_postgres.py",
             "services/mcp/memory/tests/test_memory_infrastructure.py",

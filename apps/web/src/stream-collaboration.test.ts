@@ -242,11 +242,17 @@ describe("unified activity timeline", () => {
 
     state = applyStreamEvent(
       state,
-      event("memory.hot_note.updated", {
-        version: 1,
-        note: {
-          revision_id: "rev-1", version: 1, content: { goal: "目标" }, content_sha256: "a".repeat(64),
+      event("memory.card.written", {
+        tenant_id: "t1",
+        card: {
+          card_id: "c1", tenant_id: "t1", session_id: "s1", key: "goal/main", version: 1,
+          kind: "goal", value: "目标", refs: ["raw-1"], tags: [], pinned: true, state: "active",
+          superseded_by: null, valid_to: null, idempotency_key: null, author_user_id: "u1",
+          actor_kind: "main_assistant", actor_id: "main", actor_role: "member",
+          content_sha256: "a".repeat(64), created_at: "2026-01-01T00:00:00Z",
+          provenance: "agent_summary",
         },
+        superseded_card_id: null,
       }, "evt-2"),
     );
     expect(state.collaboration.activities.some((item) => item.kind === "memory")).toBe(true);

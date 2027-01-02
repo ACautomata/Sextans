@@ -1,13 +1,12 @@
 import type {
   Artifact,
   ArtifactType,
-  HotNote,
   ContentBlock,
   InterfaceGeneratedData,
   InterruptAction,
   InterruptRequestedData,
   InterruptResolvedData,
-  MemoryIndexRevision,
+  MemoryCard,
   Message,
   PendingConfirmation,
   PendingReviewItem,
@@ -118,8 +117,7 @@ export interface StreamState {
   pendingInterrupts: PendingInterrupt[];
   lastResolvedInterrupt: ResolvedInterrupt | null;
   runState: RunState;
-  hotNote: HotNote | null;
-  memoryIndexes: MemoryIndexRevision[];
+  memoryCards: MemoryCard[];
   declarations: MemorySuggestion[];
   interfaces: GeneratedInterfaceRecord[];
   waitingOperationIds: string[];
@@ -138,8 +136,7 @@ export const emptyStreamState: StreamState = {
   pendingInterrupts: [],
   lastResolvedInterrupt: null,
   runState: "idle",
-  hotNote: null,
-  memoryIndexes: [],
+  memoryCards: [],
   declarations: [],
   interfaces: [],
   waitingOperationIds: [],
@@ -514,48 +511,53 @@ function applySkillEvent(
   return { ...state, activeSkills: state.activeSkills.filter((item) => item !== skillId) };
 }
 
-function applyHotNoteUpdated(state: StreamState, event: SSEEvent): StreamState {
-  const raw = event.data.note;
-  if (!raw || typeof raw !== "object") return state;
-  const note = raw as HotNote["note"];
-  const version = typeof event.data.version === "number" ? event.data.version : note?.version;
-  if (!note || typeof version !== "number") return state;
-  if (state.hotNote && version < state.hotNote.version) return state;
-  const next: StreamState = {
-    ...state,
-    hotNote: {
-      schema_version: "1",
-      ok: true,
-      session_id: event.session_id,
-      version,
-      note: { ...note, provenance: "agent_summary" },
-    },
-  };
-  return appendActivity(
-    next,
-    activityEntry(event, {
-      kind: "memory",
-      actorKind: "main_assistant",
-      actorId: "main",
-      title: "热点笔记已更新",
-      detail: `版本 ${version}，主助手摘要`,
-    }),
-  );
+const MEMORY_CARD_KIND_ORDER = [
+  "goal",
+  "hotspot",
+  "hypothesis",
+  "question",
+  "retrieval_manual",
+  "sql_template",
+  "note",
+  "bookmark",
+] as const;
+
+function memoryCardFrom(value: unknown): MemoryCard | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const raw = value as Record<string, unknown>;
+  if (typeof raw.card_id !== "string" || typeof raw.key !== "string") return null;
+  if (typeof raw.version !== "number" || typeof raw.session_id !== "string") return null;
+  return raw as unknown as MemoryCard;
 }
 
-function applyMemoryIndexUpdated(state: StreamState, event: SSEEvent): StreamState {
-  const raw = event.data.index;
-  if (!raw || typeof raw !== "object") return state;
-  const index = raw as MemoryIndexRevision;
-  if (typeof index.index_id !== "string" || typeof index.version !== "number") return state;
-  if (index.session_id !== event.session_id || index.version < 1) return state;
-  const existing = state.memoryIndexes.find((item) => item.index_id === index.index_id);
-  if (existing && existing.version >= index.version) return state;
+function sortedMemoryCards(cards: MemoryCard[]): MemoryCard[] {
+  return [...cards].sort((left, right) => {
+    if (left.pinned !== right.pinned) return left.pinned ? -1 : 1;
+    const kindOrder =
+      MEMORY_CARD_KIND_ORDER.indexOf(left.kind as (typeof MEMORY_CARD_KIND_ORDER)[number]) -
+      MEMORY_CARD_KIND_ORDER.indexOf(right.kind as (typeof MEMORY_CARD_KIND_ORDER)[number]);
+    if (kindOrder !== 0) return kindOrder;
+    return left.key.localeCompare(right.key);
+  });
+}
+
+function cardActorKind(card: MemoryCard): "main_assistant" | "teammate" {
+  return card.actor_kind === "teammate" ? "teammate" : "main_assistant";
+}
+
+function applyMemoryCardWritten(state: StreamState, event: SSEEvent): StreamState {
+  const card = memoryCardFrom(event.data.card);
+  if (!card || card.session_id !== event.session_id || card.state !== "active") return state;
+  const superseded =
+    typeof event.data.superseded_card_id === "string" ? event.data.superseded_card_id : null;
+  const remaining = state.memoryCards.filter((item) =>
+    item.card_id !== card.card_id &&
+    item.key !== card.key &&
+    (superseded === null || item.card_id !== superseded),
+  );
   const next: StreamState = {
     ...state,
-    memoryIndexes: existing
-      ? state.memoryIndexes.map((item) => item.index_id === index.index_id ? index : item)
-      : [...state.memoryIndexes, index],
+    memoryCards: sortedMemoryCards([...remaining, card]),
   };
   return appendActivity(
     next,
@@ -563,12 +565,41 @@ function applyMemoryIndexUpdated(state: StreamState, event: SSEEvent): StreamSta
       event,
       {
         kind: "memory",
-        actorKind: "main_assistant",
-        actorId: "main",
-        title: event.type === "memory.index.created" ? "语义记忆索引已创建" : "语义记忆索引已更新",
-        detail: `${index.reason}，版本 ${index.version}，仅引用原始事实`,
+        actorKind: cardActorKind(card),
+        actorId: card.actor_id || "main",
+        title: "记忆卡片已写入",
+        detail: `${card.key}，版本 ${card.version}，${card.pinned ? "已置顶" : "未置顶"}`,
       },
-      index.index_id,
+      card.card_id,
+    ),
+  );
+}
+
+function applyMemoryCardTombstoned(state: StreamState, event: SSEEvent): StreamState {
+  const card = memoryCardFrom(event.data.card);
+  if (!card || card.session_id !== event.session_id) return state;
+  const forgotten =
+    typeof event.data.forgotten_card_id === "string" ? event.data.forgotten_card_id : null;
+  const next: StreamState = {
+    ...state,
+    memoryCards: state.memoryCards.filter((item) =>
+      item.key !== card.key &&
+      item.card_id !== card.card_id &&
+      (forgotten === null || item.card_id !== forgotten),
+    ),
+  };
+  return appendActivity(
+    next,
+    activityEntry(
+      event,
+      {
+        kind: "memory",
+        actorKind: cardActorKind(card),
+        actorId: card.actor_id || "main",
+        title: "记忆卡片已遗忘",
+        detail: `${card.key} 正文不再返回、检索或注入`,
+      },
+      card.card_id,
     ),
   );
 }
@@ -1093,15 +1124,14 @@ function applyStreamEventInner(state: StreamState, event: SSEEvent, coveredByHis
         }),
       );
     }
-    case "memory.hot_note.updated":
-      return applyHotNoteUpdated(state, event);
-    case "memory.index.suggested":
+    case "memory.card.written":
+      return applyMemoryCardWritten(state, event);
+    case "memory.card.tombstoned":
+      return applyMemoryCardTombstoned(state, event);
+    case "memory.card.suggested":
       return applyMemorySuggestion(state, event);
-    case "memory.index.decided":
+    case "memory.card.decided":
       return applyMemoryDecision(state, event);
-    case "memory.index.created":
-    case "memory.index.revised":
-      return applyMemoryIndexUpdated(state, event);
     case "artifact.created":
       return applyArtifactCreated(state, event);
     case "skill.activated":

@@ -1,0 +1,218 @@
+{
+  "$defs": {
+    "MemoryCardKind": {
+      "enum": [
+        "goal",
+        "hotspot",
+        "hypothesis",
+        "question",
+        "retrieval_manual",
+        "sql_template",
+        "note",
+        "bookmark"
+      ],
+      "title": "MemoryCardKind",
+      "type": "string"
+    },
+    "MemoryCardState": {
+      "enum": [
+        "active",
+        "superseded",
+        "tombstoned"
+      ],
+      "title": "MemoryCardState",
+      "type": "string"
+    },
+    "MemoryCardView": {
+      "additionalProperties": false,
+      "description": "Read-only projection of one session memory card for the context panel.",
+      "properties": {
+        "actor_id": {
+          "default": "main",
+          "title": "Actor Id",
+          "type": "string"
+        },
+        "actor_kind": {
+          "default": "main_assistant",
+          "title": "Actor Kind",
+          "type": "string"
+        },
+        "actor_role": {
+          "default": "",
+          "title": "Actor Role",
+          "type": "string"
+        },
+        "author_user_id": {
+          "format": "uuid",
+          "title": "Author User Id",
+          "type": "string"
+        },
+        "card_id": {
+          "format": "uuid",
+          "title": "Card Id",
+          "type": "string"
+        },
+        "content_sha256": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Content Sha256",
+          "type": "string"
+        },
+        "created_at": {
+          "format": "date-time",
+          "title": "Created At",
+          "type": "string"
+        },
+        "idempotency_key": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Idempotency Key"
+        },
+        "key": {
+          "maxLength": 200,
+          "minLength": 1,
+          "title": "Key",
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/MemoryCardKind"
+        },
+        "pinned": {
+          "default": false,
+          "title": "Pinned",
+          "type": "boolean"
+        },
+        "provenance": {
+          "const": "agent_summary",
+          "default": "agent_summary",
+          "title": "Provenance",
+          "type": "string"
+        },
+        "refs": {
+          "items": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "maxItems": 100,
+          "title": "Refs",
+          "type": "array"
+        },
+        "session_id": {
+          "format": "uuid",
+          "title": "Session Id",
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/MemoryCardState",
+          "default": "active"
+        },
+        "superseded_by": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Superseded By"
+        },
+        "tags": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 50,
+          "title": "Tags",
+          "type": "array"
+        },
+        "tenant_id": {
+          "format": "uuid",
+          "title": "Tenant Id",
+          "type": "string"
+        },
+        "valid_to": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Valid To"
+        },
+        "value": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Value"
+        },
+        "version": {
+          "minimum": 1,
+          "title": "Version",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "card_id",
+        "tenant_id",
+        "session_id",
+        "key",
+        "version",
+        "kind",
+        "author_user_id",
+        "content_sha256",
+        "created_at"
+      ],
+      "title": "MemoryCardView",
+      "type": "object"
+    }
+  },
+  "properties": {
+    "cards": {
+      "items": {
+        "$ref": "#/$defs/MemoryCardView"
+      },
+      "title": "Cards",
+      "type": "array"
+    },
+    "ok": {
+      "const": true,
+      "default": true,
+      "title": "Ok",
+      "type": "boolean"
+    },
+    "schema_version": {
+      "default": "1",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "session_id": {
+      "format": "uuid",
+      "title": "Session Id",
+      "type": "string"
+    }
+  },
+  "required": [
+    "session_id",
+    "cards"
+  ],
+  "title": "MemoryCardListOutput",
+  "type": "object"
+}

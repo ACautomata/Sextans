@@ -16,6 +16,7 @@ from runtime.app.memory.l0 import (
     MemoryL0Reader,
     MemoryL0Source,
 )
+from runtime.app.memory.panel import MemoryCardPanel
 from runtime.app.memory.service import (
     MemoryLedgerService,
     MemoryQueryService,
@@ -35,15 +36,21 @@ class RuntimeMemory:
         ledger: MemoryLedgerService,
         query: MemoryQueryService,
         l0_source: MemoryL0Source,
+        panel: MemoryCardPanel,
     ) -> None:
         self._retrieval = retrieval
         self._ledger = ledger
         self._query = query
         self._l0_source = l0_source
+        self._panel = panel
 
     @property
     def l0_source(self) -> MemoryL0Source:
         return self._l0_source
+
+    @property
+    def panel(self) -> MemoryCardPanel:
+        return self._panel
 
     @classmethod
     def from_pools(
@@ -66,7 +73,13 @@ class RuntimeMemory:
             cards, access, l0, clock if clock is not None else SystemClock(), tokenizer
         )
         query = MemoryQueryService(PostgresMemorySqlQuery(pool), access)
-        return cls(retrieval, ledger, query, MemoryL0Reader(cards, l0))
+        return cls(
+            retrieval,
+            ledger,
+            query,
+            MemoryL0Reader(cards, l0),
+            MemoryCardPanel(cards),
+        )
 
     async def search(self, context: ToolContext, args: dict[str, Any]) -> dict[str, Any]:
         try:

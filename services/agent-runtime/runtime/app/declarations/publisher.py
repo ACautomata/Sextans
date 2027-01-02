@@ -8,7 +8,7 @@ from sextans.contracts import (
     DeclarativeToolEvent,
     EventActor,
     EventEnvelope,
-    MemoryIndexSuggestion,
+    MemoryCardSuggestion,
     SSEEventType,
     ToolResultEnvelope,
 )
@@ -20,7 +20,7 @@ from runtime.app.events import EventActorEnvelope, EventWriter
 
 
 class DeclarationHints:
-    """Builds the pending hint payload for a memory index declaration."""
+    """Builds the pending hint payload for a memory card suggestion declaration."""
 
     def present(self, event: EventEnvelope, raw_refs: list[str]) -> dict[str, Any]:
         declaration = event.payload["declaration"]
@@ -52,7 +52,7 @@ class DeclarationIdentityBuilder:
         declaration: DeclarativeToolEvent,
     ) -> EventEnvelope:
         seed = f"{state['session_id']}:{decision['tool_call_id']}"
-        if isinstance(declaration, MemoryIndexSuggestion):
+        if isinstance(declaration, MemoryCardSuggestion):
             identity = declaration.suggestion_id or uuid5(NAMESPACE_URL, f"sextans:memory:{seed}")
             declaration = declaration.model_copy(update={"suggestion_id": identity})
         else:
@@ -133,7 +133,7 @@ class McpDeclarationPublisher:
             causal_id=f"declaration:{state['session_id']}:{suggestion_id}",
             correlation_id=str(decision["tool_call_id"]),
             occurred_at=datetime.now(UTC),
-            type="memory.index.decided",
+            type="memory.card.decided",
             payload={
                 "tenant_id": str(state["tenant_id"]),
                 "user_id": str(state["user_id"]),
@@ -163,7 +163,7 @@ class McpDeclarationPublisher:
             return
         await self._events.emit(
             event.research_task_id,
-            SSEEventType.MEMORY_INDEX_DECIDED,
+            SSEEventType.MEMORY_CARD_DECIDED,
             EventActorEnvelope.apply(
                 {
                     **event.payload,
@@ -206,9 +206,9 @@ class McpDeclarationPublisher:
             if archived is None:
                 raise ArchiveUnavailable("declaration archive barrier is not configured")
             raw_refs = [*source_refs, str(archived.record_id)]
-            if isinstance(declaration, MemoryIndexSuggestion):
+            if isinstance(declaration, MemoryCardSuggestion):
                 hint = DeclarationHint.present(event, raw_refs)
-                event_type = SSEEventType.MEMORY_INDEX_SUGGESTED
+                event_type = SSEEventType.MEMORY_CARD_SUGGESTED
             else:
                 hint = {
                     "event_id": event.event_id,

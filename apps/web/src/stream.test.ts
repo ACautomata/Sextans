@@ -13,6 +13,17 @@ function event(type: SSEEvent["type"], data: Record<string, unknown>, id = "1-0"
   };
 }
 
+function memoryCard(overrides: Record<string, unknown> = {}) {
+  return {
+    card_id: "c1", tenant_id: "t1", session_id: "s1", key: "goal/main", version: 1,
+    kind: "goal", value: "目标", refs: ["raw-1"], tags: [], pinned: true,
+    state: "active", superseded_by: null, valid_to: null, idempotency_key: null,
+    author_user_id: "u1", actor_kind: "main_assistant", actor_id: "main", actor_role: "member",
+    content_sha256: "a".repeat(64), created_at: "2026-01-01T00:00:00Z", provenance: "agent_summary",
+    ...overrides,
+  };
+}
+
 function reviewData(decision: "allow" | "escalate" | "deny", reason = "理由") {
   return {
     tenant_id: "t1",
@@ -283,15 +294,52 @@ describe("run lifecycle events", () => {
   });
 });
 
-describe("hot-note replay", () => {
-  it("applies a versioned note once and keeps the newest replayed version", () => {
-    const note = { revision_id: "r2", version: 2, content: { goal: "目标" }, content_sha256: "b".repeat(64) };
-    const first = applyStreamEvent(emptyStreamState, event("memory.hot_note.updated", { version: 1, note: { ...note, revision_id: "r1", version: 1 }, provenance: "agent_summary" }));
-    const second = applyStreamEvent(first, event("memory.hot_note.updated", { version: 2, note, provenance: "agent_summary" }, "1-1"));
-    const replayed = applyStreamEvent(second, event("memory.hot_note.updated", { version: 2, note, provenance: "agent_summary" }, "1-1"));
-    expect(replayed.hotNote?.version).toBe(2);
-    expect(replayed.hotNote?.note?.content.goal).toBe("目标");
-    expect(replayed.hotNote?.note?.provenance).toBe("agent_summary");
+describe("memory card replay", () => {
+  it("applies a written card once and replaces the same key with the newer version", () => {
+    const first = event("memory.card.written", {
+      tenant_id: "t1", card: memoryCard(), superseded_card_id: null,
+    });
+    const second = event("memory.card.written", {
+      tenant_id: "t1",
+      card: memoryCard({ card_id: "c2", version: 2, value: "第二版目标" }),
+      superseded_card_id: "c1",
+    }, "1-1");
+    let state = applyStreamEvent(emptyStreamState, first);
+    state = applyStreamEvent(state, first);
+    expect(state.memoryCards).toHaveLength(1);
+    state = applyStreamEvent(state, second);
+    state = applyStreamEvent(state, second);
+    expect(state.memoryCards).toHaveLength(1);
+    expect(state.memoryCards[0]).toMatchObject({ card_id: "c2", key: "goal/main", version: 2, value: "第二版目标" });
+    expect(state.collaboration.activities.some((item) => item.kind === "memory")).toBe(true);
+  });
+
+  it("removes a forgotten card and records a tombstoned event", () => {
+    let state = applyStreamEvent(emptyStreamState, event("memory.card.written", {
+      tenant_id: "t1", card: memoryCard(), superseded_card_id: null,
+    }));
+    expect(state.memoryCards).toHaveLength(1);
+    state = applyStreamEvent(state, event("memory.card.tombstoned", {
+      tenant_id: "t1",
+      card: memoryCard({
+        card_id: "c2", version: 2, state: "tombstoned", value: null, pinned: false, tags: [],
+      }),
+      forgotten_card_id: "c1",
+    }, "1-1"));
+    expect(state.memoryCards).toHaveLength(0);
+    expect(state.collaboration.activities.some((item) => item.title === "记忆卡片已遗忘")).toBe(true);
+  });
+
+  it("keeps pinned cards before unpinned cards", () => {
+    let state = applyStreamEvent(emptyStreamState, event("memory.card.written", {
+      tenant_id: "t1",
+      card: memoryCard({ card_id: "c1", key: "note/a", kind: "note", pinned: false }),
+    }));
+    state = applyStreamEvent(state, event("memory.card.written", {
+      tenant_id: "t1",
+      card: memoryCard({ card_id: "c2", key: "goal/main", kind: "goal", pinned: true }),
+    }, "1-1"));
+    expect(state.memoryCards.map((card) => card.key)).toEqual(["goal/main", "note/a"]);
   });
 });
 
@@ -301,27 +349,6 @@ describe("team board replay", () => {
     const completed = { ...pending, version: 3, status: "completed" };
     const tasks = applyTeamBoardEvent([pending], { data: { task: completed } });
     expect(applyTeamBoardEvent(tasks, { data: { task: pending } })).toEqual([completed]);
-  });
-});
-
-describe("memory-index replay", () => {
-  it("upserts only newer revisions and never duplicates an index", () => {
-    const index = {
-      schema_version: "1", index_id: "i1", tenant_id: "t1", session_id: "s1", version: 1,
-      idempotency_key: "key", reason: "关键核验", summary: "第一版", tags: [],
-      record_refs: [], content_sha256: "a".repeat(64), user_id: "u1", actor_id: "main", actor_kind: "main_assistant",
-      created_at: "2026-01-01T00:00:00Z", provenance: "agent_summary",
-    };
-    const created = event("memory.index.created", { version: 1, index });
-    const revised = event("memory.index.revised", {
-      version: 2, index: { ...index, version: 2, summary: "第二版" },
-    }, "1-1");
-    let state = applyStreamEvent(emptyStreamState, created);
-    state = applyStreamEvent(state, created);
-    state = applyStreamEvent(state, revised);
-    state = applyStreamEvent(state, created);
-    expect(state.memoryIndexes).toHaveLength(1);
-    expect(state.memoryIndexes[0]).toMatchObject({ index_id: "i1", version: 2, summary: "第二版" });
   });
 });
 
@@ -381,7 +408,7 @@ describe("parallel collaborator gates", () => {
 describe("MCP declaration suggestions", () => {
   it("deduplicates replay and applies accepted and ignored agent decisions", () => {
     const suggestionId = crypto.randomUUID();
-    const suggested = event("memory.index.suggested", {
+    const suggested = event("memory.card.suggested", {
       event_id: `declaration:${suggestionId}:call-1`,
       suggestion_id: suggestionId, state: "pending", reason: "保留原始依据",
       tags: ["properties"], raw_record_refs: ["raw-tool-result"],
@@ -391,15 +418,15 @@ describe("MCP declaration suggestions", () => {
     state = applyStreamEvent(state, suggested);
     expect(state.declarations).toHaveLength(1);
     expect(state.declarations[0].state).toBe("pending");
-    expect(state.memoryIndexes).toHaveLength(0);
+    expect(state.memoryCards).toHaveLength(0);
 
-    state = applyStreamEvent(state, event("memory.index.decided", {
+    state = applyStreamEvent(state, event("memory.card.decided", {
       event_id: `decision:${suggestionId}`, suggestion_id: suggestionId,
-      state: "accepted", operation: { tool_name: "memory_index_create" },
+      state: "accepted", operation: { tool_name: "memory_write" },
     }));
     expect(state.declarations[0].state).toBe("accepted");
     state = applyStreamEvent(emptyStreamState, suggested);
-    state = applyStreamEvent(state, event("memory.index.decided", {
+    state = applyStreamEvent(state, event("memory.card.decided", {
       event_id: `decision:${suggestionId}`, suggestion_id: suggestionId,
       state: "ignored", operation: { tool_name: "memory_index_ignore" },
     }));

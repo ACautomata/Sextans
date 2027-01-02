@@ -50,8 +50,8 @@
       "type": "array"
     },
     "type": {
-      "const": "memory.index.suggested",
-      "default": "memory.index.suggested",
+      "const": "memory.card.suggested",
+      "default": "memory.card.suggested",
       "title": "Type",
       "type": "string"
     }
@@ -59,6 +59,6 @@
   "required": [
     "reason"
   ],
-  "title": "MemoryIndexSuggestion",
+  "title": "MemoryCardSuggestion",
   "type": "object"
 }

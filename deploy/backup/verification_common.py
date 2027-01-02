@@ -148,18 +148,16 @@ class PublicRecoveryEvidence:
         sequences = [row["sequence"] for row in records]
         if sequences != sorted(sequences) or len(sequences) != len(set(sequences)):
             raise RecoveryVerificationError("task sequence is not monotonic and unique")
-        note = self._client.request("GET", f"/api/sessions/{task_id}/hot-note")
-        history = self._client.request("GET", f"/api/sessions/{task_id}/hot-note/history")
-        indexes = self._client.request("GET", f"/api/sessions/{task_id}/memory-indexes")
+        cards = self._client.request("GET", f"/api/sessions/{task_id}/memory-cards")
         teammates = self._client.request("GET", f"/api/sessions/{task_id}/teammates")
         team_board = self._client.request("GET", f"/api/sessions/{task_id}/team-board")
         indexed_raw = {}
-        for index in indexes.get("indexes", []):
-            for reference in index.get("record_refs", []):
-                record = verified.get(reference["record_id"])
-                if record is None or record["sha256"] != reference["sha256"]:
-                    raise RecoveryVerificationError("index raw reference hash differs")
-                indexed_raw[reference["record_id"]] = record["payload"]
+        for card in cards.get("cards", []):
+            for record_id in card.get("refs", []):
+                record = verified.get(record_id)
+                if record is None:
+                    raise RecoveryVerificationError("memory card raw reference is not readable")
+                indexed_raw[record_id] = record["payload"]
         for item in [*team_board.get("tasks", []), *team_board.get("messages", [])]:
             for reference in item.get("record_refs", []):
                 record_id = str(reference).removeprefix("raw:")
@@ -187,9 +185,7 @@ class PublicRecoveryEvidence:
             "sha256": detail["sha256"],
             "byte_length": len(raw),
             "payload": detail["payload"],
-            "hot_note": note,
-            "hot_note_history": history,
-            "memory_indexes": indexes,
+            "memory_cards": cards,
             "teammates": teammates,
             "team_board": team_board,
             "declarations": declarations,
@@ -212,9 +208,7 @@ class PublicRecoveryEvidence:
             "sha256",
             "byte_length",
             "payload",
-            "hot_note",
-            "hot_note_history",
-            "memory_indexes",
+            "memory_cards",
             "teammates",
             "team_board",
             "declarations",

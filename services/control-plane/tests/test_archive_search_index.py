@@ -126,12 +126,6 @@ class TestArchiveSearchIndex:
             hit_count = cursor.fetchone()[0]
         assert entries == [(record.id, record.sequence, "tool.result")]
         assert snapshot.kind == "model.request" and hit_count == 1
-        with connections["session"].cursor() as cursor:
-            cursor.execute(
-                "SELECT count(*) FROM mcp_memory.memory_index_revision WHERE session_id=%s",
-                [str(session.id)],
-            )
-            assert cursor.fetchone()[0] == 0
 
     @pytest.mark.django_db(databases=["default", "session"], transaction=True)
     def test_backfill_is_idempotent_and_skips_snapshot_and_pending(

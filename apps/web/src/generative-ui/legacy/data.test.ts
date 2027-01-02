@@ -664,7 +664,7 @@ describe("authoritative task data resolver", () => {
       data: ethanol,
       declarations: [
         {
-          type: "memory.index.suggested",
+          type: "memory.card.suggested",
           reason: "保留可复现的确定性物性计算依据",
           summary: ethanol.summary,
           tags: ["properties", "deterministic"],

@@ -18,6 +18,9 @@ from sextans.contracts import (
     ArtifactValidationState,
     InterfaceDescriptor,
     InterfaceGeneratedData,
+    MemoryCardTombstonedData,
+    MemoryCardView,
+    MemoryCardWrittenData,
     OperationAcceptedData,
     PresentationDecision,
     PresentationRecord,
@@ -620,6 +623,65 @@ class OperationLedger:
         return operation
 
 
+class MemoryCardEventPublisher:
+    """Publishes memory card mutation events from completed memory tool results."""
+
+    EVENT_TYPES = {
+        "memory_write": SSEEventType.MEMORY_CARD_WRITTEN,
+        "memory_forget": SSEEventType.MEMORY_CARD_TOMBSTONED,
+    }
+
+    def __init__(self, emitter: SessionEventEmitter) -> None:
+        self._emitter = emitter
+
+    async def emit(
+        self,
+        state: dict[str, Any],
+        decision: dict[str, Any],
+        execution: ToolExecution,
+    ) -> None:
+        event_type = self.EVENT_TYPES.get(decision["tool_name"])
+        if event_type is None or execution.status is not ToolCallStatus.SUCCESS:
+            return
+        payload = execution.payload
+        if not isinstance(payload, dict) or payload.get("ok") is not True:
+            return
+        raw_card = payload.get("card")
+        if not isinstance(raw_card, dict):
+            return
+        tenant_id = str(state.get("tenant_id", ""))
+        try:
+            card = MemoryCardView.model_validate(
+                {
+                    **raw_card,
+                    "tenant_id": tenant_id,
+                    "session_id": str(state.get("session_id", "")),
+                }
+            )
+        except ValidationError:
+            logger.warning(
+                "skipping memory card event for malformed card payload",
+                extra={
+                    "tool_call_id": decision["tool_call_id"],
+                    "session_id": str(state.get("session_id", "")),
+                },
+            )
+            return
+        if event_type is SSEEventType.MEMORY_CARD_WRITTEN:
+            data = MemoryCardWrittenData(
+                tenant_id=tenant_id,
+                card=card,
+                superseded_card_id=payload.get("superseded_card_id"),
+            )
+        else:
+            data = MemoryCardTombstonedData(
+                tenant_id=tenant_id,
+                card=card,
+                forgotten_card_id=payload.get("forgotten_card_id"),
+            )
+        await self._emitter.emit(state, event_type, data.model_dump(mode="json"))
+
+
 class ToolCompletionReporter:
     """Emits tool lifecycle, declaration and memory events after durable capture."""
 
@@ -630,6 +692,7 @@ class ToolCompletionReporter:
     ) -> None:
         self._emitter = emitter
         self._declarations = declarations
+        self._memory_cards = MemoryCardEventPublisher(emitter)
 
     async def emit_skill_outcome(self, state: dict[str, Any], outcome: Any) -> None:
         if outcome.event is None or outcome.event_type is None:
@@ -701,6 +764,7 @@ class ToolCompletionReporter:
                 review_result=ReviewDecision(decision["review_result"]),
             ).model_dump(mode="json"),
         )
+        await self._memory_cards.emit(state, decision, execution)
         if (
             decision["tool_name"] == "memory_write"
             and execution.status == ToolCallStatus.SUCCESS

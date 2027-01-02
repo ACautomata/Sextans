@@ -260,7 +260,7 @@ describe("Workspace event stream recovery", () => {
         actor_kind: "teammate", actor_id: "teammate:one", run_id: "mate", status: "executing",
       }, "11-0");
       emit("message.completed", { run_id: "mate", content: [{ type: "text", text: "独立检索完成" }] }, "12-0");
-      emit("memory.index.suggested", {
+      emit("memory.card.suggested", {
         suggestion_id: "sugg", event_id: "suggestion", summary: "恢复记忆建议",
       }, "13-0");
       emit("tool_call.completed", {

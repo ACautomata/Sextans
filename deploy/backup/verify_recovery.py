@@ -186,7 +186,7 @@ class ConsumerRecoveryProbe:
             "SELECT inbox.event_id FROM session.event_inbox inbox "
             "JOIN session.task_event event ON event.event_id = inbox.event_id "
             "WHERE inbox.status='processed' AND event.task_id = '" + task_id + "' "
-            "AND event.event_type = 'memory.index.created' "
+            "AND event.event_type = 'memory.card.written' "
             "ORDER BY inbox.processed_at DESC LIMIT 1"
         )
         if not event:
