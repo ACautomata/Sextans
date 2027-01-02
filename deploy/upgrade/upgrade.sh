@@ -295,10 +295,14 @@ fi
 # DB migrations run before application code switches over.
 if [ "$DRY_RUN" -eq 1 ]; then
   printf '[dry-run] apply 03-existing-database-provisioning.sql before migrations\n'
+  printf '[dry-run] apply 04-mcp-databases.sql before migrations\n'
 else
   docker compose -p "${COMPOSE_PROJECT_NAME}" -f "${COMPOSE_FILE}" exec -T postgres sh -c \
     'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1' \
     < "${ROOT_DIR}/deploy/compose/initdb/03-existing-database-provisioning.sql"
+  docker compose -p "${COMPOSE_PROJECT_NAME}" -f "${COMPOSE_FILE}" exec -T postgres sh -c \
+    'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1' \
+    < "${ROOT_DIR}/deploy/compose/initdb/04-mcp-databases.sql"
 fi
 run docker compose -p "${COMPOSE_PROJECT_NAME}" -f "${COMPOSE_FILE}" run --pull never --rm --no-deps --entrypoint sh control-plane \
   -c "python manage.py migrate --database=default --noinput && python manage.py migrate --database=session --noinput"

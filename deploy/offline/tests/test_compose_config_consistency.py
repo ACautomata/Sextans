@@ -38,6 +38,16 @@ ROLE_DEFAULTS = {
     "MCP_PLANNING": "mcp_planning",
 }
 
+MCP_DATABASES = {
+    "MCP_COMPOUND": "sextans_mcp_compound",
+    "MCP_PROPERTIES": "sextans_mcp_properties",
+    "MCP_KNOWLEDGE": "sextans_mcp_knowledge",
+    "MCP_FORMULATION": "sextans_mcp_formulation",
+    "MCP_TEMPLATES": "sextans_mcp_templates",
+    "MCP_NUMERICS": "sextans_mcp_numerics",
+    "MCP_PLANNING": "sextans_mcp_planning",
+}
+
 DATABASE_URL_SERVICES = {
     "agent-runtime": "AGENT_RUNTIME",
     "compound-library": "MCP_COMPOUND",
@@ -259,9 +269,10 @@ class TestComposeConfigConsistency:
 
         for name, prefix in DATABASE_URL_SERVICES.items():
             default = ROLE_DEFAULTS[prefix]
+            database = MCP_DATABASES.get(prefix, "sextans")
             expected_url = (
                 f"postgresql://${{{prefix}_DB_USER:-{default}}}"
-                f":${{{prefix}_DB_PASSWORD:-{default}}}@postgres:5432/sextans"
+                f":${{{prefix}_DB_PASSWORD:-{default}}}@postgres:5432/{database}"
             )
             assert services[name]["environment"]["DATABASE_URL"] == expected_url, name
 
@@ -286,6 +297,13 @@ class TestComposeConfigConsistency:
         assert any(
             volume.startswith(
                 "./deploy/compose/initdb/03-existing-database-provisioning.sql:"
+                "/docker-entrypoint-initdb.d/"
+            )
+            for volume in volumes
+        )
+        assert any(
+            volume.startswith(
+                "./deploy/compose/initdb/04-mcp-databases.sql:"
                 "/docker-entrypoint-initdb.d/"
             )
             for volume in volumes

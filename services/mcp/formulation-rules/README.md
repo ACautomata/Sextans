@@ -1,6 +1,6 @@
 # 配方规则库（formulation-rules MCP 服务）
 
-`services/mcp/formulation-rules` 以 MCP Streamable HTTP（内部端口 8005，`/mcp`）暴露两个任务导向工具，使用内部 JWT（scope `mcp:formulation`，租户来自 token）鉴权，数据存放在 PostgreSQL 的 `mcp_formulation` schema（Alembic 管理迁移）。
+`services/mcp/formulation-rules` 以 MCP Streamable HTTP（内部端口 8005，`/mcp`）暴露两个任务导向工具，使用内部 JWT（scope `mcp:formulation`，租户来自 token）鉴权，数据存放在 PostgreSQL 的独立数据库 `sextans_mcp_formulation`（由登录角色 `mcp_formulation` 拥有，Alembic 管理迁移，表位于该库 `public` schema）。
 
 ## 工具
 
@@ -11,8 +11,8 @@
 
 ## 数据表
 
-- `mcp_formulation.formulation`：`id`、`tenant_id`、`name`、`components jsonb`、`spec jsonb`、`source`、`created_at`。
-- `mcp_formulation.rule`：`id`、`tenant_id`、`rule_key`、`description`、`expression jsonb`、`severity`（`error` | `warning`）、`active`、`created_at`；`UNIQUE(tenant_id, rule_key)`。
+- `formulation`：`id`、`tenant_id`、`name`、`components jsonb`、`spec jsonb`、`source`、`created_at`。
+- `rule`：`id`、`tenant_id`、`rule_key`、`description`、`expression jsonb`、`severity`（`error` | `warning`）、`active`、`created_at`；`UNIQUE(tenant_id, rule_key)`。
 
 ## 规则表达式
 

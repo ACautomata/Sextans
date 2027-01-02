@@ -38,7 +38,7 @@ class ArchiveDocumentCommand:
                     args.document_id,
                     args.identifier,
                     args.corpus,
-                    DatabaseUrl.conninfo(database_url, "mcp_knowledge", include_public=True),
+                    DatabaseUrl.conninfo(database_url),
                 )
             )
         except (InvalidKnowledgeSource, ValueError) as exc:

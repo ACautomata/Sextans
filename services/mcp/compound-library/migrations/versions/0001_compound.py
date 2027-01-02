@@ -1,4 +1,4 @@
-"""Create mcp_compound.compound table and indexes."""
+"""Create compound table and indexes."""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ class CompoundSchemaRevision:
     def upgrade(self) -> None:
         op.execute(
             """
-            CREATE TABLE IF NOT EXISTS mcp_compound.compound (
+            CREATE TABLE IF NOT EXISTS compound (
                 id uuid PRIMARY KEY,
                 tenant_id uuid NOT NULL,
                 name text NOT NULL,
@@ -32,19 +32,19 @@ class CompoundSchemaRevision:
         )
         op.execute(
             "CREATE INDEX IF NOT EXISTS compound_tenant_cas_idx "
-            "ON mcp_compound.compound (tenant_id, cas_number)"
+            "ON compound (tenant_id, cas_number)"
         )
         op.execute(
             "CREATE INDEX IF NOT EXISTS compound_tenant_smiles_idx "
-            "ON mcp_compound.compound (tenant_id, smiles)"
+            "ON compound (tenant_id, smiles)"
         )
         op.execute(
             "CREATE INDEX IF NOT EXISTS compound_tenant_name_idx "
-            "ON mcp_compound.compound (tenant_id, name)"
+            "ON compound (tenant_id, name)"
         )
 
     def downgrade(self) -> None:
-        op.execute("DROP TABLE IF EXISTS mcp_compound.compound")
+        op.execute("DROP TABLE IF EXISTS compound")
 
 
 compound_schema_revision = CompoundSchemaRevision()

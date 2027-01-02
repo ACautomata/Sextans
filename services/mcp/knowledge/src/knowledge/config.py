@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from sextans.common import DatabaseUrl
 from sextans.llm.provider import ProviderSettings
 
-DEFAULT_DATABASE_URL = "postgresql://mcp_knowledge:mcp_knowledge@localhost:5432/sextans"
+DEFAULT_DATABASE_URL = "postgresql://mcp_knowledge:mcp_knowledge@localhost:5432/sextans_mcp_knowledge"
 
 
 @dataclass(frozen=True)
@@ -95,4 +95,4 @@ class Settings:
         )
 
     def conninfo(self) -> str:
-        return DatabaseUrl.conninfo(self.database_url, "mcp_knowledge", include_public=True)
+        return DatabaseUrl.conninfo(self.database_url)

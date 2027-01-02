@@ -1,4 +1,4 @@
-"""Create mcp_knowledge corpus, document, chunk and retrieval_log tables."""
+"""Create corpus, document, chunk and retrieval_log tables."""
 
 from __future__ import annotations
 
@@ -30,7 +30,7 @@ class KnowledgeSchemaRevision:
         )
         op.execute(
             """
-            CREATE TABLE IF NOT EXISTS mcp_knowledge.corpus (
+            CREATE TABLE IF NOT EXISTS corpus (
                 id uuid PRIMARY KEY,
                 tenant_id uuid NOT NULL,
                 name text NOT NULL,
@@ -47,14 +47,14 @@ class KnowledgeSchemaRevision:
             """
         )
         op.execute(
-            "CREATE INDEX IF NOT EXISTS corpus_tenant_idx ON mcp_knowledge.corpus (tenant_id)"
+            "CREATE INDEX IF NOT EXISTS corpus_tenant_idx ON corpus (tenant_id)"
         )
         op.execute(
             """
-            CREATE TABLE IF NOT EXISTS mcp_knowledge.document (
+            CREATE TABLE IF NOT EXISTS document (
                 id uuid PRIMARY KEY,
                 tenant_id uuid NOT NULL,
-                corpus_id uuid NOT NULL REFERENCES mcp_knowledge.corpus (id),
+                corpus_id uuid NOT NULL REFERENCES corpus (id),
                 title text NOT NULL,
                 authors text,
                 year integer,
@@ -74,19 +74,19 @@ class KnowledgeSchemaRevision:
         )
         op.execute(
             "CREATE INDEX IF NOT EXISTS document_tenant_corpus_status_idx "
-            "ON mcp_knowledge.document (tenant_id, corpus_id, status)"
+            "ON document (tenant_id, corpus_id, status)"
         )
         op.execute(
             "CREATE INDEX IF NOT EXISTS document_tenant_identifier_idx "
-            "ON mcp_knowledge.document (tenant_id, identifier)"
+            "ON document (tenant_id, identifier)"
         )
         op.execute(
             """
-            CREATE TABLE IF NOT EXISTS mcp_knowledge.chunk (
+            CREATE TABLE IF NOT EXISTS chunk (
                 id uuid PRIMARY KEY,
                 tenant_id uuid NOT NULL,
-                document_id uuid NOT NULL REFERENCES mcp_knowledge.document (id) ON DELETE CASCADE,
-                corpus_id uuid NOT NULL REFERENCES mcp_knowledge.corpus (id),
+                document_id uuid NOT NULL REFERENCES document (id) ON DELETE CASCADE,
+                corpus_id uuid NOT NULL REFERENCES corpus (id),
                 chunk_index integer NOT NULL,
                 content text NOT NULL,
                 locator jsonb NOT NULL DEFAULT '{}'::jsonb,
@@ -102,18 +102,18 @@ class KnowledgeSchemaRevision:
         )
         op.execute(
             "CREATE INDEX IF NOT EXISTS chunk_tenant_corpus_idx "
-            "ON mcp_knowledge.chunk (tenant_id, corpus_id)"
+            "ON chunk (tenant_id, corpus_id)"
         )
         op.execute(
-            "CREATE INDEX IF NOT EXISTS chunk_tsv_idx ON mcp_knowledge.chunk USING GIN (tsv)"
+            "CREATE INDEX IF NOT EXISTS chunk_tsv_idx ON chunk USING GIN (tsv)"
         )
         op.execute(
-            "CREATE INDEX IF NOT EXISTS chunk_embedding_hnsw_idx ON mcp_knowledge.chunk "
+            "CREATE INDEX IF NOT EXISTS chunk_embedding_hnsw_idx ON chunk "
             "USING hnsw (embedding vector_cosine_ops) WITH (m = 16, ef_construction = 64)"
         )
         op.execute(
             """
-            CREATE TABLE IF NOT EXISTS mcp_knowledge.retrieval_log (
+            CREATE TABLE IF NOT EXISTS retrieval_log (
                 id uuid PRIMARY KEY,
                 tenant_id uuid NOT NULL,
                 query text NOT NULL,
@@ -128,14 +128,14 @@ class KnowledgeSchemaRevision:
         )
         op.execute(
             "CREATE INDEX IF NOT EXISTS retrieval_log_tenant_created_idx "
-            "ON mcp_knowledge.retrieval_log (tenant_id, created_at DESC)"
+            "ON retrieval_log (tenant_id, created_at DESC)"
         )
 
     def downgrade(self) -> None:
-        op.execute("DROP TABLE IF EXISTS mcp_knowledge.retrieval_log")
-        op.execute("DROP TABLE IF EXISTS mcp_knowledge.chunk")
-        op.execute("DROP TABLE IF EXISTS mcp_knowledge.document")
-        op.execute("DROP TABLE IF EXISTS mcp_knowledge.corpus")
+        op.execute("DROP TABLE IF EXISTS retrieval_log")
+        op.execute("DROP TABLE IF EXISTS chunk")
+        op.execute("DROP TABLE IF EXISTS document")
+        op.execute("DROP TABLE IF EXISTS corpus")
 
 
 knowledge_schema_revision = KnowledgeSchemaRevision()

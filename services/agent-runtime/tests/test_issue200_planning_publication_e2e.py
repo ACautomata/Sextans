@@ -114,10 +114,20 @@ class PlanningPublicationEnvironment:
         assert client.ping() is True
         return client
 
-    def ensure_planning_schema(self) -> str:
-        admin_dsn = self.admin_dsn()
+    def planning_db_name(self) -> str:
         cfg = settings.DATABASES["default"]
-        with psycopg.connect(admin_dsn, autocommit=True) as conn:
+        return f"{cfg['NAME']}_planning"
+
+    def planning_admin_dsn(self) -> str:
+        cfg = settings.DATABASES["default"]
+        return (
+            f"host={cfg['HOST']} port={cfg['PORT']} dbname={self.planning_db_name()} "
+            f"user={cfg['USER']} password={cfg['PASSWORD']}"
+        )
+
+    def ensure_planning_schema(self) -> str:
+        planning_db = self.planning_db_name()
+        with psycopg.connect(self.admin_dsn(), autocommit=True) as conn:
             conn.execute(
                 """
                 DO $$
@@ -133,11 +143,23 @@ class PlanningPublicationEnvironment:
                     pg_sql.Literal(ROLE_PASSWORD)
                 )
             )
-            conn.execute("CREATE SCHEMA IF NOT EXISTS mcp_planning")
-            conn.execute("ALTER SCHEMA mcp_planning OWNER TO mcp_planning")
+            exists = conn.execute(
+                "SELECT 1 FROM pg_database WHERE datname = %s", (planning_db,)
+            ).fetchone()
+            if exists is None:
+                conn.execute(
+                    pg_sql.SQL("CREATE DATABASE {} OWNER {}").format(
+                        pg_sql.Identifier(planning_db), pg_sql.Identifier("mcp_planning")
+                    )
+                )
             conn.execute(
-                pg_sql.SQL("GRANT CREATE ON DATABASE {} TO mcp_planning").format(
-                    pg_sql.Identifier(str(cfg["NAME"]))
+                pg_sql.SQL("REVOKE ALL ON DATABASE {} FROM PUBLIC").format(
+                    pg_sql.Identifier(planning_db)
+                )
+            )
+            conn.execute(
+                pg_sql.SQL("GRANT CONNECT ON DATABASE {} TO {}").format(
+                    pg_sql.Identifier(planning_db), pg_sql.Identifier("mcp_planning")
                 )
             )
 
@@ -164,8 +186,20 @@ class PlanningPublicationEnvironment:
     def owner_url(self) -> str:
         cfg = settings.DATABASES["default"]
         return (
-            f"postgresql://mcp_planning:{ROLE_PASSWORD}@{cfg['HOST']}:{cfg['PORT']}/{cfg['NAME']}"
+            f"postgresql://mcp_planning:{ROLE_PASSWORD}@"
+            f"{cfg['HOST']}:{cfg['PORT']}/{self.planning_db_name()}"
         )
+
+    def drop_planning_database(self) -> None:
+        try:
+            with psycopg.connect(self.admin_dsn(), autocommit=True) as conn:
+                conn.execute(
+                    pg_sql.SQL("DROP DATABASE IF EXISTS {} WITH (FORCE)").format(
+                        pg_sql.Identifier(self.planning_db_name())
+                    )
+                )
+        except Exception:
+            pass
 
     def start_live_planning(self) -> LivePlanningHttpServer:
         self.ensure_planning_schema()
@@ -361,21 +395,21 @@ class PlanningPublicationEnvironment:
         assert row.status == "success"
 
     def submission_counts(self, workspace: Workspace) -> tuple[int, int]:
-        with psycopg.connect(self.admin_dsn()) as conn:
+        with psycopg.connect(self.planning_admin_dsn()) as conn:
             submissions = conn.execute(
-                "SELECT count(*) FROM mcp_planning.report_submission WHERE session_id = %s",
+                "SELECT count(*) FROM report_submission WHERE session_id = %s",
                 (str(workspace.session_id),),
             ).fetchone()[0]
             publications = conn.execute(
-                "SELECT count(*) FROM mcp_planning.report_publication WHERE session_id = %s",
+                "SELECT count(*) FROM report_publication WHERE session_id = %s",
                 (str(workspace.session_id),),
             ).fetchone()[0]
         return int(submissions), int(publications)
 
     def publication(self, workspace: Workspace) -> tuple[Any, dict[str, Any], dict[str, Any]]:
-        with psycopg.connect(self.admin_dsn()) as conn:
+        with psycopg.connect(self.planning_admin_dsn()) as conn:
             row = conn.execute(
-                "SELECT artifact_id, card, payload FROM mcp_planning.report_publication "
+                "SELECT artifact_id, card, payload FROM report_publication "
                 "WHERE session_id = %s",
                 (str(workspace.session_id),),
             ).fetchone()
@@ -486,7 +520,10 @@ class TestPlanningPublicationEndToEnd:
         env.admin_dsn()
         client = env.redis_client()
         client.close()
-        yield
+        try:
+            yield
+        finally:
+            env.drop_planning_database()
 
     @pytest.mark.django_db(databases=["default", "session"], transaction=True)
     def test_submit_reject_after_human_gate_keeps_zero_submissions_and_artifacts(self) -> None:

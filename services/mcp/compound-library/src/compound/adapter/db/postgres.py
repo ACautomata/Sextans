@@ -17,7 +17,7 @@ SELECT_COLUMNS = (
 
 SEARCH_SQL = f"""
 SELECT {SELECT_COLUMNS}
-FROM mcp_compound.compound
+FROM compound
 WHERE tenant_id = %s
   AND (
     name ILIKE %s ESCAPE '\\'
@@ -32,19 +32,19 @@ LIMIT 1000
 
 GET_SQL = f"""
 SELECT {SELECT_COLUMNS}
-FROM mcp_compound.compound
+FROM compound
 WHERE tenant_id = %s AND id = %s
 """
 
 INSERT_SQL = """
-INSERT INTO mcp_compound.compound (
+INSERT INTO compound (
     id, tenant_id, name, cas_number, smiles, molecular_formula,
     molecular_weight, properties, source, created_at
 ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s, %s)
 """
 
 UPDATE_SQL = """
-UPDATE mcp_compound.compound
+UPDATE compound
 SET name = %s,
     cas_number = %s,
     smiles = %s,
@@ -57,7 +57,7 @@ WHERE tenant_id = %s AND id = %s
 
 
 class PostgresCompoundRepository:
-    """PostgreSQL adapter owning the mcp_compound schema."""
+    """PostgreSQL adapter owning the compound library database."""
 
     def __init__(self, pool: AsyncConnectionPool) -> None:
         self._pool = pool
@@ -149,13 +149,13 @@ class PostgresCompoundRepository:
     ) -> UUID | None:
         if compound.cas_number:
             cursor = await conn.execute(
-                "SELECT id FROM mcp_compound.compound "
+                "SELECT id FROM compound "
                 "WHERE tenant_id = %s AND cas_number = %s LIMIT 1",
                 (tenant_id, compound.cas_number),
             )
         else:
             cursor = await conn.execute(
-                "SELECT id FROM mcp_compound.compound "
+                "SELECT id FROM compound "
                 "WHERE tenant_id = %s AND name = %s AND cas_number IS NULL LIMIT 1",
                 (tenant_id, compound.name),
             )

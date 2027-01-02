@@ -94,7 +94,7 @@ class TestNumericsSettings:
         )
         assert settings.required_scope == "mcp:numerics"
         assert settings.port == 8014
-        assert "mcp_numerics" in settings.database_url
+        assert settings.database_url.endswith("/sextans_mcp_numerics")
         assert settings.internal_jwt_secret == SECRET
 
         custom = Settings.from_env(
@@ -326,29 +326,36 @@ class TestNumericsAlembicMigration:
             check=False,
         )
 
-    def test_upgrade_and_downgrade_touch_only_mcp_numerics_schema(
+    def test_upgrade_and_downgrade_touch_only_public_schema(
         self, database: TemporaryPostgresDatabase
     ) -> None:
         upgraded = self.alembic(database, "upgrade", "head")
         assert upgraded.returncode == 0, upgraded.stderr
         with psycopg.connect(database.url()) as conn:
-            versions = conn.execute(
-                "SELECT version_num FROM mcp_numerics.alembic_version"
-            ).fetchall()
-            public_tables = conn.execute(
-                "SELECT count(*) FROM pg_tables WHERE schemaname = 'public'"
-            ).fetchone()[0]
-            business_schemas = conn.execute(
-                "SELECT count(*) FROM pg_tables WHERE schemaname IN ('session', 'identity')"
-            ).fetchone()[0]
+            versions = conn.execute("SELECT version_num FROM alembic_version").fetchall()
+            tables = {
+                row[0]
+                for row in conn.execute(
+                    "SELECT tablename FROM pg_tables WHERE schemaname = 'public'"
+                ).fetchall()
+            }
+            schemas = {
+                row[0]
+                for row in conn.execute(
+                    "SELECT nspname FROM pg_namespace "
+                    "WHERE nspname !~ '^pg_' AND nspname <> 'information_schema'"
+                ).fetchall()
+            }
         assert versions == [("0002_numerical_run",)]
-        assert public_tables == 0
-        assert business_schemas == 0
+        assert tables == {"alembic_version", "numerical_run"}
+        assert schemas == {"public"}
 
         downgraded = self.alembic(database, "downgrade", "base")
         assert downgraded.returncode == 0, downgraded.stderr
         with psycopg.connect(database.url()) as conn:
             remaining = conn.execute(
-                "SELECT count(*) FROM mcp_numerics.alembic_version"
+                "SELECT count(*) FROM alembic_version"
             ).fetchone()[0]
+            run_table = conn.execute("SELECT to_regclass('public.numerical_run')").fetchone()[0]
         assert remaining == 0
+        assert run_table is None

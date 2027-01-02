@@ -13,7 +13,7 @@ from fastmcp import Client
 from fastmcp.client.transports import StreamableHttpTransport
 from planning.config import Settings
 from planning.main import PlanningApplication
-from postgres_harness import DbHandle, LiveAppServer, PlanningPostgresCluster, ToolCallSeeder
+from postgres_harness import DbHandle, LiveAppServer, PlanningPostgresCluster, ReportSeeder
 from runtime.app.skills.catalog import ToolCatalog
 from sextans.common import InternalToken
 from sextans.contracts import (
@@ -29,7 +29,7 @@ SERVICE_ROOT = Path(__file__).resolve().parents[1]
 _SUBMIT = "submit_experiment_planning_report"
 _SEARCH = "search_experiment_planning_reports"
 
-_seeder = ToolCallSeeder()
+_seeder = ReportSeeder()
 
 
 class PlanningToolHarness:
@@ -39,7 +39,6 @@ class PlanningToolHarness:
         self.tenant_id = str(uuid4())
         self.session_id = str(uuid4())
         self.user_id = str(uuid4())
-        _seeder.seed_session(self.db, self.tenant_id, self.session_id, self.user_id)
 
     def token(
         self,
@@ -112,8 +111,8 @@ class PlanningToolHarness:
         with psycopg.connect(self.db.admin_dsn()) as conn:
             row = conn.execute(
                 "SELECT "
-                "(SELECT count(*) FROM mcp_planning.report_submission), "
-                "(SELECT count(*) FROM mcp_planning.report_publication)"
+                "(SELECT count(*) FROM report_submission), "
+                "(SELECT count(*) FROM report_publication)"
             ).fetchone()
         assert row is not None
         return int(row[0]), int(row[1])
@@ -337,7 +336,6 @@ class TestPlanningIdempotencyAndConcurrency:
         async def tenant_submit() -> dict[str, Any]:
             t_id = str(uuid4())
             s_id = str(uuid4())
-            _seeder.seed_session(h.db, t_id, s_id, h.user_id)
             token = h.token(tenant_id=t_id, session_id=s_id)
             async with h.client(token) as c:
                 res = await c.call_tool(
@@ -449,7 +447,7 @@ class TestPlanningSearchRetentionAndBoundaries:
             odata = ToolResultEnvelope.model_validate(ores.structured_content).data
             assert odata == {"ok": True, "items": [], "total": 0}
 
-    async def test_session_deletion_preserves_submission_and_publication(
+    async def test_submission_accepts_session_without_external_tables(
         self, harness: PlanningToolHarness
     ) -> None:
         h = harness
@@ -463,17 +461,22 @@ class TestPlanningSearchRetentionAndBoundaries:
             assert out.published is True and out.artifact_card is not None
             card_model = out.artifact_card
 
-        with psycopg.connect(h.db.admin_dsn()) as conn, conn.transaction():
-            conn.execute("DELETE FROM session.tool_call WHERE session_id = %s", (h.session_id,))
-            conn.execute("DELETE FROM session.session WHERE id = %s", (h.session_id,))
         with psycopg.connect(h.db.admin_dsn()) as conn:
+            schemas = {
+                row[0]
+                for row in conn.execute(
+                    "SELECT nspname FROM pg_namespace "
+                    "WHERE nspname !~ '^pg_' AND nspname <> 'information_schema'"
+                ).fetchall()
+            }
             sub_rows = conn.execute(
                 "SELECT operation_id, reason, input_hash, payload "
-                "FROM mcp_planning.report_submission"
+                "FROM report_submission"
             ).fetchall()
             pub_rows = conn.execute(
-                "SELECT artifact_id, card, payload FROM mcp_planning.report_publication"
+                "SELECT artifact_id, card, payload FROM report_publication"
             ).fetchall()
+        assert schemas == {"public"}
         assert len(sub_rows) == 1 and len(pub_rows) == 1
         operation_id, reason, input_hash, sub_payload = sub_rows[0]
         assert operation_id == "op-retention"
@@ -485,7 +488,7 @@ class TestPlanningSearchRetentionAndBoundaries:
         assert card["artifact_id"] == str(artifact_id)
         assert payload == card_model.payload
 
-        # Search still returns the publication after session deletion.
+        # Search still returns the publication without any session rows in reach.
         async with h.client(h.token(include_session=False)) as client:
             found = await client.call_tool(_SEARCH, {"artifact_id": out.report_id})
             data = ToolResultEnvelope.model_validate(found.structured_content).data

@@ -29,7 +29,7 @@ class PurgeRetrievalLogCommand:
         )
         database_url = args.database_url or settings.database_url
         conninfo = DatabaseUrl.conninfo(
-            database_url, "mcp_knowledge", include_public=True
+            database_url
         )
         deleted = asyncio.run(self._execute(days, conninfo))
         print(f"已清理 {deleted} 条超过 {days} 天的检索日志")

@@ -610,6 +610,7 @@ class TestDeployArtifacts:
         )
         for mount in (
             "/docker-entrypoint-initdb.d/01-schemas.sql",
+            "/docker-entrypoint-initdb.d/04-mcp-databases.sql",
             "/etc/pgbackrest/pgbackrest.conf",
         ):
             assert (
@@ -626,6 +627,10 @@ class TestDeployArtifacts:
             "< '${DEPLOY_DIR}/deploy/compose/initdb/03-existing-database-provisioning.sql'"
             in installer
         )
+        assert (
+            "< '${DEPLOY_DIR}/deploy/compose/initdb/04-mcp-databases.sql'" in installer
+        )
+        assert installer.index("04-mcp-databases.sql") < installer.index("alembic upgrade head")
         assert "< '${DEPLOY_DIR}/deploy/compose/initdb/02-runtime-least-privilege.sql'" in installer
 
     def test_reinstall_preserves_env_values_and_updates_version(self, tmp_path) -> None:
@@ -1028,5 +1033,6 @@ class TestDeployArtifacts:
         prefix = "sextans-offline-9.9.9-test/"
         assert prefix + "deploy/operations/verify_restore.py" in names
         assert prefix + "deploy/compose/initdb/03-existing-database-provisioning.sql" in names
+        assert prefix + "deploy/compose/initdb/04-mcp-databases.sql" in names
         assert not any("/deploy/deploy/" in name or "__pycache__" in name for name in names)
         assert not list((tmp_path / "dist").glob(".sextans-offline-*"))

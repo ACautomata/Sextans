@@ -58,6 +58,7 @@ services:
       - pgbackrest-repo:/var/lib/pgbackrest
       - ./deploy/compose/initdb/01-schemas.sql:/docker-entrypoint-initdb.d/01-schemas.sql:ro
       - ./deploy/compose/initdb/03-existing-database-provisioning.sql:/docker-entrypoint-initdb.d/03-existing-database-provisioning.sql:ro
+      - ./deploy/compose/initdb/04-mcp-databases.sql:/docker-entrypoint-initdb.d/04-mcp-databases.sql:ro
       - ./deploy/backup/pgbackrest.conf:/etc/pgbackrest/pgbackrest.conf:ro
     ports:
       - "127.0.0.1:${POSTGRES_HOST_PORT:-5432}:5432"
@@ -462,7 +463,7 @@ services:
     environment:
       SERVICE_NAME: compound-library
       SEXTANS_VERSION: ${SEXTANS_VERSION:-0.1.0}
-      DATABASE_URL: postgresql://${MCP_COMPOUND_DB_USER:-mcp_compound}:${MCP_COMPOUND_DB_PASSWORD:-mcp_compound}@postgres:5432/sextans
+      DATABASE_URL: postgresql://${MCP_COMPOUND_DB_USER:-mcp_compound}:${MCP_COMPOUND_DB_PASSWORD:-mcp_compound}@postgres:5432/sextans_mcp_compound
       INTERNAL_JWT_SECRET: ${INTERNAL_JWT_SECRET:-dev-internal-jwt-secret}
       ALLOW_DEV_DEFAULTS: ${ALLOW_DEV_DEFAULTS:-true}
       SEED_COMPOUNDS: ${SEED_COMPOUNDS:-true}
@@ -489,7 +490,7 @@ services:
       SERVICE_NAME: molecule-properties
       SEXTANS_VERSION: ${SEXTANS_VERSION:-0.1.0}
       INTERNAL_JWT_SECRET: ${INTERNAL_JWT_SECRET:-dev-internal-jwt-secret}
-      DATABASE_URL: postgresql://${MCP_PROPERTIES_DB_USER:-mcp_properties}:${MCP_PROPERTIES_DB_PASSWORD:-mcp_properties}@postgres:5432/sextans
+      DATABASE_URL: postgresql://${MCP_PROPERTIES_DB_USER:-mcp_properties}:${MCP_PROPERTIES_DB_PASSWORD:-mcp_properties}@postgres:5432/sextans_mcp_properties
       ALLOW_DEV_DEFAULTS: ${ALLOW_DEV_DEFAULTS:-true}
       MCP_PROPERTIES_SCOPE: ${MCP_PROPERTIES_SCOPE:-mcp:properties}
       PORT: "8003"
@@ -513,7 +514,7 @@ services:
     environment:
       SERVICE_NAME: formulation-rules
       SEXTANS_VERSION: ${SEXTANS_VERSION:-0.1.0}
-      DATABASE_URL: postgresql://${MCP_FORMULATION_DB_USER:-mcp_formulation}:${MCP_FORMULATION_DB_PASSWORD:-mcp_formulation}@postgres:5432/sextans
+      DATABASE_URL: postgresql://${MCP_FORMULATION_DB_USER:-mcp_formulation}:${MCP_FORMULATION_DB_PASSWORD:-mcp_formulation}@postgres:5432/sextans_mcp_formulation
       INTERNAL_JWT_SECRET: ${INTERNAL_JWT_SECRET:-dev-internal-jwt-secret}
       ALLOW_DEV_DEFAULTS: ${ALLOW_DEV_DEFAULTS:-true}
       SEED_FORMULATION: ${SEED_FORMULATION:-true}
@@ -540,7 +541,7 @@ services:
     environment:
       SERVICE_NAME: experiment-templates
       SEXTANS_VERSION: ${SEXTANS_VERSION:-0.1.0}
-      DATABASE_URL: postgresql://${MCP_TEMPLATES_DB_USER:-mcp_templates}:${MCP_TEMPLATES_DB_PASSWORD:-mcp_templates}@postgres:5432/sextans
+      DATABASE_URL: postgresql://${MCP_TEMPLATES_DB_USER:-mcp_templates}:${MCP_TEMPLATES_DB_PASSWORD:-mcp_templates}@postgres:5432/sextans_mcp_templates
       INTERNAL_JWT_SECRET: ${INTERNAL_JWT_SECRET:-dev-internal-jwt-secret}
       ALLOW_DEV_DEFAULTS: ${ALLOW_DEV_DEFAULTS:-true}
       SEED_TEMPLATES: ${SEED_TEMPLATES:-true}
@@ -592,7 +593,7 @@ services:
     environment:
       SERVICE_NAME: numerics
       SEXTANS_VERSION: ${SEXTANS_VERSION:-0.1.0}
-      DATABASE_URL: postgresql://${MCP_NUMERICS_DB_USER:-mcp_numerics}:${MCP_NUMERICS_DB_PASSWORD:-mcp_numerics}@postgres:5432/sextans
+      DATABASE_URL: postgresql://${MCP_NUMERICS_DB_USER:-mcp_numerics}:${MCP_NUMERICS_DB_PASSWORD:-mcp_numerics}@postgres:5432/sextans_mcp_numerics
       INTERNAL_JWT_SECRET: ${INTERNAL_JWT_SECRET:-dev-internal-jwt-secret}
       ALLOW_DEV_DEFAULTS: ${ALLOW_DEV_DEFAULTS:-true}
       MCP_NUMERICS_SCOPE: ${MCP_NUMERICS_SCOPE:-mcp:numerics}
@@ -624,7 +625,7 @@ services:
     environment:
       SERVICE_NAME: planning
       SEXTANS_VERSION: ${SEXTANS_VERSION:-0.1.0}
-      DATABASE_URL: postgresql://${MCP_PLANNING_DB_USER:-mcp_planning}:${MCP_PLANNING_DB_PASSWORD:-mcp_planning}@postgres:5432/sextans
+      DATABASE_URL: postgresql://${MCP_PLANNING_DB_USER:-mcp_planning}:${MCP_PLANNING_DB_PASSWORD:-mcp_planning}@postgres:5432/sextans_mcp_planning
       INTERNAL_JWT_SECRET: ${INTERNAL_JWT_SECRET:-dev-internal-jwt-secret}
       ALLOW_DEV_DEFAULTS: ${ALLOW_DEV_DEFAULTS:-true}
       MCP_PLANNING_SCOPE: ${MCP_PLANNING_SCOPE:-mcp:planning}
@@ -693,7 +694,7 @@ services:
     environment:
       SERVICE_NAME: knowledge
       SEXTANS_VERSION: ${SEXTANS_VERSION:-0.1.0}
-      DATABASE_URL: postgresql://${MCP_KNOWLEDGE_DB_USER:-mcp_knowledge}:${MCP_KNOWLEDGE_DB_PASSWORD:-mcp_knowledge}@postgres:5432/sextans
+      DATABASE_URL: postgresql://${MCP_KNOWLEDGE_DB_USER:-mcp_knowledge}:${MCP_KNOWLEDGE_DB_PASSWORD:-mcp_knowledge}@postgres:5432/sextans_mcp_knowledge
       INTERNAL_JWT_SECRET: ${INTERNAL_JWT_SECRET:-dev-internal-jwt-secret}
       ALLOW_DEV_DEFAULTS: ${ALLOW_DEV_DEFAULTS:-true}
       LLM_PROVIDER: ${LLM_PROVIDER:-scripted}
@@ -757,7 +758,7 @@ services:
       SERVICE_NAME: knowledge-ingest
       SEXTANS_VERSION: ${SEXTANS_VERSION:-0.1.0}
       WORKER_PORT: "8010"
-      DATABASE_URL: postgresql://${MCP_KNOWLEDGE_DB_USER:-mcp_knowledge}:${MCP_KNOWLEDGE_DB_PASSWORD:-mcp_knowledge}@postgres:5432/sextans
+      DATABASE_URL: postgresql://${MCP_KNOWLEDGE_DB_USER:-mcp_knowledge}:${MCP_KNOWLEDGE_DB_PASSWORD:-mcp_knowledge}@postgres:5432/sextans_mcp_knowledge
       INTERNAL_JWT_SECRET: ${INTERNAL_JWT_SECRET:-dev-internal-jwt-secret}
       ALLOW_DEV_DEFAULTS: ${ALLOW_DEV_DEFAULTS:-true}
       LLM_PROVIDER: ${LLM_PROVIDER:-scripted}

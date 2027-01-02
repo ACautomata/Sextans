@@ -16,7 +16,7 @@ class AtomicPublicationSchemaRevision:
     def upgrade(self) -> None:
         op.execute(
             """
-            CREATE TABLE IF NOT EXISTS mcp_formulation.publication (
+            CREATE TABLE IF NOT EXISTS publication (
                 id uuid NOT NULL,
                 tenant_id uuid NOT NULL,
                 operation_id text NOT NULL,
@@ -39,11 +39,11 @@ class AtomicPublicationSchemaRevision:
         )
         op.execute(
             "CREATE INDEX IF NOT EXISTS publication_tenant_validation_idx "
-            "ON mcp_formulation.publication (tenant_id, id)"
+            "ON publication (tenant_id, id)"
         )
 
     def downgrade(self) -> None:
-        op.execute("DROP TABLE IF EXISTS mcp_formulation.publication")
+        op.execute("DROP TABLE IF EXISTS publication")
 
 
 atomic_publication_schema_revision = AtomicPublicationSchemaRevision()

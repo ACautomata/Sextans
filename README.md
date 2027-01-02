@@ -72,7 +72,7 @@ docker compose --profile vllm up --build
 
 ## 化合物库（MCP 服务）
 
-`services/mcp/compound-library` 以 MCP Streamable HTTP（内部端口 8002，`/mcp`）暴露 `search_compounds`、`get_compound`、`import_compounds`，使用内部 JWT（scope `mcp:compound`，租户来自 token）鉴权，数据存放在 PostgreSQL 的 `mcp_compound` schema（Alembic 管理迁移）。工具统一返回结构化 JSON + 摘要；「无结果」是 `ok: true` + 空列表，错误返回 `{ ok: false, error: { code, message, retryable, details } }`，错误码为固定枚举（`INVALID_INPUT` / `NOT_FOUND` / `DATA_MISSING` / `TIMEOUT` / `UPSTREAM_UNAVAILABLE` / `RATE_LIMITED`）。
+`services/mcp/compound-library` 以 MCP Streamable HTTP（内部端口 8002，`/mcp`）暴露 `search_compounds`、`get_compound`、`import_compounds`，使用内部 JWT（scope `mcp:compound`，租户来自 token）鉴权，数据存放在 PostgreSQL 的独立数据库 `sextans_mcp_compound`（由登录角色 `mcp_compound` 拥有，Alembic 管理迁移，表位于该库 `public` schema）。工具统一返回结构化 JSON + 摘要；「无结果」是 `ok: true` + 空列表，错误返回 `{ ok: false, error: { code, message, retryable, details } }`，错误码为固定枚举（`INVALID_INPUT` / `NOT_FOUND` / `DATA_MISSING` / `TIMEOUT` / `UPSTREAM_UNAVAILABLE` / `RATE_LIMITED`）。
 
 - 种子数据：`src/compound/seed/compounds.csv`，容器启动时由 `compound-seed` 幂等加载到演示租户（`SEED_TENANT_ID`，默认与 `seed_demo` 创建的演示租户一致）。
 - 导入 CLI：`compound-import --tenant-id <uuid> --source <csv|xlsx> [--format csv|xlsx]`（在服务目录或容器内执行），也可通过 MCP 工具 `import_compounds(source)` 导入。
@@ -91,7 +91,7 @@ docker compose --profile vllm up --build
 
 ## 配方规则库（MCP 服务）
 
-`services/mcp/formulation-rules` 以 MCP Streamable HTTP（内部端口 8005，`/mcp`）暴露 `validate_formulation(components, process_params?, name?)` 与 `find_similar_formulations(spec)`，使用内部 JWT（scope `mcp:formulation`，租户来自 token）鉴权，数据存放在 PostgreSQL 的 `mcp_formulation` schema（Alembic 管理迁移）。
+`services/mcp/formulation-rules` 以 MCP Streamable HTTP（内部端口 8005，`/mcp`）暴露 `validate_formulation(components, process_params?, name?)` 与 `find_similar_formulations(spec)`，使用内部 JWT（scope `mcp:formulation`，租户来自 token）鉴权，数据存放在 PostgreSQL 的独立数据库 `sextans_mcp_formulation`（由登录角色 `mcp_formulation` 拥有，Alembic 管理迁移，表位于该库 `public` schema）。
 
 - 数据表：`formulation`（`name`、`components jsonb`、`spec jsonb`、`source`）与 `rule`（`rule_key`、`description`、`expression jsonb`、`severity` `error|warning`、`active`；`UNIQUE(tenant_id, rule_key)`）。
 - 规则表达式：声明式 JSON，由确定性求值器解释（`ratio_sum`、`component_limit`、`component_ratio`、`component_presence`、`forbidden_component`、`process_param_range`、`incompatible_pair`），不依赖 LLM。
@@ -102,7 +102,7 @@ docker compose --profile vllm up --build
 
 ## 实验模板库（MCP 服务）
 
-`services/mcp/experiment-templates` 以 MCP Streamable HTTP（内部端口 8006，`/mcp`）暴露 `list_templates()` 与 `render_experiment_plan(template_id, params)`，使用内部 JWT（scope `mcp:templates`，租户来自 token）鉴权，数据存放在 PostgreSQL 的 `mcp_templates` schema（Alembic 管理迁移）。
+`services/mcp/experiment-templates` 以 MCP Streamable HTTP（内部端口 8006，`/mcp`）暴露 `list_templates()` 与 `render_experiment_plan(template_id, params)`，使用内部 JWT（scope `mcp:templates`，租户来自 token）鉴权，数据存放在 PostgreSQL 的独立数据库 `sextans_mcp_templates`（由登录角色 `mcp_templates` 拥有，Alembic 管理迁移，表位于该库 `public` schema）。
 
 - 数据表：`template`（`name`、`description`、`body jsonb`、`version`、`active`；`UNIQUE(tenant_id, name, version)`）。
 - 版本化模板文件：`src/templates/seed/templates/<模板名>/v<版本>.yaml`（内置 `electrolyte_preparation` v1/v2 与 `electrode_slurry_preparation` v1）；容器启动时由 `templates-seed` 幂等加载到演示租户（`SEED_TEMPLATES`、`SEED_TENANT_ID`）。
@@ -136,7 +136,7 @@ docker compose --profile vllm up --build
 
 ## 知识库（MCP 服务）
 
-`services/mcp/knowledge` 以 MCP Streamable HTTP（内部端口 8004，`/mcp`）暴露 `list_corpora`、`search_knowledge`、`fetch_passage`，使用内部 JWT（scope `mcp:knowledge`，租户与角色来自 token）鉴权。MCP server 无状态可水平扩展；`knowledge-ingest` 为单副本入库 worker。数据存放在 PostgreSQL 的 `mcp_knowledge` schema（Alembic 管理迁移），原始文档与解析产物存放在 MinIO `corpus` bucket（数据库只存 object key 与元数据）。
+`services/mcp/knowledge` 以 MCP Streamable HTTP（内部端口 8004，`/mcp`）暴露 `list_corpora`、`search_knowledge`、`fetch_passage`，使用内部 JWT（scope `mcp:knowledge`，租户与角色来自 token）鉴权。MCP server 无状态可水平扩展；`knowledge-ingest` 为单副本入库 worker。数据存放在 PostgreSQL 的独立数据库 `sextans_mcp_knowledge`（由登录角色 `mcp_knowledge` 拥有，Alembic 管理迁移，表位于该库 `public` schema），原始文档与解析产物存放在 MinIO `corpus` bucket（数据库只存 object key 与元数据）。
 
 - 语料与文档：`corpus`（`source_type`：`literature` / `patent` / `internal_report`；`visibility`：`tenant` / `restricted` + `allowed_roles`）、`document`（按 `(tenant_id, corpus_id, file_hash)` 幂等去重；同一标识的新文件自动升版本并归档旧版本；`status` 含 `pending` / `parsed` / `indexed` / `failed` / `archived`）、`chunk`、`retrieval_log`（保留 90 天，仅记录查询、过滤条件、得分、是否触发兜底与耗时，不含用户身份信息）。
 - 解析与切分：支持文本型 PDF（PyMuPDF）、Word（python-docx）、Excel（openpyxl）、Markdown/HTML；扫描件 OCR 留解析器接口（`OcrParser`）。结构感知切分约 500–800 tokens、重叠约 12%，保留 locator（页码/章节/工作表行号）。
