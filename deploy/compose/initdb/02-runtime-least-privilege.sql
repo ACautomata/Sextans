@@ -3,24 +3,6 @@
 -- only by docker compose is covered.
 \connect sextans
 
--- Idempotent role provisioning for restored databases (skipped for non-createrole users).
-DO $$
-BEGIN
-    IF EXISTS (
-        SELECT 1 FROM pg_roles
-        WHERE rolname = current_user AND (rolsuper OR rolcreaterole)
-    ) THEN
-        IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'mcp_numerics') THEN
-            CREATE ROLE mcp_numerics NOINHERIT LOGIN;
-        END IF;
-        IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'mcp_planning') THEN
-            CREATE ROLE mcp_planning NOINHERIT LOGIN;
-        END IF;
-        ALTER ROLE mcp_numerics NOINHERIT;
-        ALTER ROLE mcp_planning NOINHERIT;
-    END IF;
-END $$;
-
 DO $$
 BEGIN
     IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'agent_runtime') THEN

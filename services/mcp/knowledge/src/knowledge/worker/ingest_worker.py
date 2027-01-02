@@ -150,7 +150,7 @@ class IngestWorkerCommand:
                 settings,
                 args.once,
                 args.poll_interval,
-                DatabaseUrl.conninfo(database_url, "mcp_knowledge", include_public=True),
+                DatabaseUrl.conninfo(database_url),
                 args.health_port,
             )
         )

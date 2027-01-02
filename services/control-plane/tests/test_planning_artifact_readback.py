@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import atexit
 import copy
 import os
 import socket
@@ -147,6 +148,14 @@ class PlanningLiveServer:
 class PlanningSchemaProvisioner:
     def __init__(self) -> None:
         self._prepared = False
+        self._planning_db = ""
+
+    def _admin_dsn(self) -> str:
+        cfg = settings.DATABASES["default"]
+        return (
+            f"host={cfg['HOST']} port={cfg['PORT']} dbname=postgres "
+            f"user={cfg['USER']} password={cfg['PASSWORD']}"
+        )
 
     def ensure(self) -> None:
         if self._prepared:
@@ -154,21 +163,40 @@ class PlanningSchemaProvisioner:
         cfg = settings.DATABASES["default"]
         assert cfg["HOST"] in ("127.0.0.1", "localhost")
         assert int(cfg["PORT"]) != 5432, "tests must never use the shared 5432 PostgreSQL"
-        admin_dsn = (
-            f"host={cfg['HOST']} port={cfg['PORT']} dbname={cfg['NAME']} "
-            f"user={cfg['USER']} password={cfg['PASSWORD']}"
-        )
-        with psycopg.connect(admin_dsn, autocommit=True) as conn:
+        self._planning_db = f"{cfg['NAME']}_planning"
+        with psycopg.connect(self._admin_dsn(), autocommit=True) as conn:
             conn.execute(
-                SQL("ALTER ROLE mcp_planning WITH LOGIN PASSWORD {}").format(
+                """
+                DO $$
+                BEGIN
+                    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'mcp_planning') THEN
+                        CREATE ROLE mcp_planning NOINHERIT LOGIN;
+                    END IF;
+                END $$;
+                """
+            )
+            conn.execute(
+                SQL("ALTER ROLE mcp_planning WITH LOGIN NOINHERIT PASSWORD {}").format(
                     Literal(ROLE_PASSWORD)
                 )
             )
-            conn.execute("CREATE SCHEMA IF NOT EXISTS mcp_planning")
-            conn.execute("ALTER SCHEMA mcp_planning OWNER TO mcp_planning")
+            exists = conn.execute(
+                "SELECT 1 FROM pg_database WHERE datname = %s", (self._planning_db,)
+            ).fetchone()
+            if exists is None:
+                conn.execute(
+                    SQL("CREATE DATABASE {} OWNER {}").format(
+                        Identifier(self._planning_db), Identifier("mcp_planning")
+                    )
+                )
             conn.execute(
-                SQL("GRANT CREATE ON DATABASE {} TO mcp_planning").format(
-                    Identifier(str(cfg["NAME"]))
+                SQL("REVOKE ALL ON DATABASE {} FROM PUBLIC").format(
+                    Identifier(self._planning_db)
+                )
+            )
+            conn.execute(
+                SQL("GRANT CONNECT ON DATABASE {} TO {}").format(
+                    Identifier(self._planning_db), Identifier("mcp_planning")
                 )
             )
         env = {
@@ -194,11 +222,26 @@ class PlanningSchemaProvisioner:
         cfg = settings.DATABASES["default"]
         return (
             f"postgresql://mcp_planning:{ROLE_PASSWORD}@"
-            f"{cfg['HOST']}:{cfg['PORT']}/{cfg['NAME']}"
+            f"{cfg['HOST']}:{cfg['PORT']}/{self._planning_db}"
         )
+
+    def cleanup(self) -> None:
+        if not self._planning_db:
+            return
+        try:
+            with psycopg.connect(self._admin_dsn(), autocommit=True) as conn:
+                conn.execute(
+                    SQL("DROP DATABASE IF EXISTS {} WITH (FORCE)").format(
+                        Identifier(self._planning_db)
+                    )
+                )
+        except Exception:
+            pass
+        self._planning_db = ""
 
 
 provisioner = PlanningSchemaProvisioner()
+atexit.register(provisioner.cleanup)
 
 
 class TestPlanningArtifactReadback:

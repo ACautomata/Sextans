@@ -1,4 +1,4 @@
-"""Create mcp_templates.template table and indexes."""
+"""Create template table and indexes."""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ class TemplateSchemaRevision:
     def upgrade(self) -> None:
         op.execute(
             """
-            CREATE TABLE IF NOT EXISTS mcp_templates.template (
+            CREATE TABLE IF NOT EXISTS template (
                 id uuid PRIMARY KEY,
                 tenant_id uuid NOT NULL,
                 name text NOT NULL,
@@ -31,11 +31,11 @@ class TemplateSchemaRevision:
         )
         op.execute(
             "CREATE INDEX IF NOT EXISTS template_tenant_name_active_idx "
-            "ON mcp_templates.template (tenant_id, name, active)"
+            "ON template (tenant_id, name, active)"
         )
 
     def downgrade(self) -> None:
-        op.execute("DROP TABLE IF EXISTS mcp_templates.template")
+        op.execute("DROP TABLE IF EXISTS template")
 
 
 template_schema_revision = TemplateSchemaRevision()

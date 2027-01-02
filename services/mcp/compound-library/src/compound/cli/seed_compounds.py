@@ -32,7 +32,7 @@ class SeedCompoundsCommand:
         database_url = args.database_url or settings.database_url
         tenant_id = UUID(args.tenant_id or settings.seed_tenant_id)
         try:
-            conninfo = DatabaseUrl.conninfo(database_url, "mcp_compound")
+            conninfo = DatabaseUrl.conninfo(database_url)
             output = asyncio.run(self._execute(tenant_id, args.source, conninfo))
         except (InvalidCompoundSource, ValueError) as exc:
             print(f"种子数据加载失败：{exc}")

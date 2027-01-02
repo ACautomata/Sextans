@@ -57,12 +57,12 @@ class DatabaseHarness:
 
     def truncate(self) -> None:
         with psycopg.connect(self.dsn(), autocommit=True) as conn:
-            conn.execute("TRUNCATE TABLE mcp_templates.template")
+            conn.execute("TRUNCATE TABLE template")
 
     def dsn(self) -> str:
         return (
             f"host=127.0.0.1 port={POSTGRES_PORT} dbname={self._name} "
-            "user=postgres password=postgres options='-c search_path=mcp_templates'"
+            "user=postgres password=postgres options='-c search_path=public'"
         )
 
 

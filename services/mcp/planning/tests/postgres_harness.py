@@ -21,17 +21,8 @@ import uvicorn
 from psycopg.sql import SQL, Identifier, Literal
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
-CONTROL_PLANE_ROOT = REPO_ROOT / "services" / "control-plane"
 PLANNING_ROOT = REPO_ROOT / "services" / "mcp" / "planning"
 ROLE_PASSWORD = "planning_itest_password"
-
-DJANGO_MIGRATE_SNIPPET = (
-    "import django;"
-    "django.setup();"
-    "from django.core.management import call_command;"
-    "call_command('migrate', database='default', verbosity=0, interactive=False);"
-    "call_command('migrate', database='session', verbosity=0, interactive=False);"
-)
 
 
 class PlanningPostgresCluster:
@@ -168,46 +159,39 @@ class PlanningPostgresCluster:
     def owner_url(self, dbname: str) -> str:
         return self.url(dbname, user="mcp_planning", password=ROLE_PASSWORD)
 
+    def _create_database(self, name: str, *, template: str | None = None) -> None:
+        with psycopg.connect(self.dsn("postgres"), autocommit=True) as conn:
+            if template is None:
+                conn.execute(
+                    SQL("CREATE DATABASE {} OWNER {}").format(
+                        Identifier(name), Identifier("mcp_planning")
+                    )
+                )
+            else:
+                conn.execute(
+                    SQL("CREATE DATABASE {} OWNER {} TEMPLATE {}").format(
+                        Identifier(name), Identifier("mcp_planning"), Identifier(template)
+                    )
+                )
+            conn.execute(
+                SQL("REVOKE ALL ON DATABASE {} FROM PUBLIC").format(Identifier(name))
+            )
+            conn.execute(
+                SQL("GRANT CONNECT ON DATABASE {} TO {}").format(
+                    Identifier(name), Identifier("mcp_planning")
+                )
+            )
+
     def ensure_template(self) -> str:
         self.ensure_started()
         if self.template_db is not None:
             return self.template_db
+        self._ensure_cluster_roles()
         name = f"planning_template_{os.getpid()}_{uuid4().hex[:8]}"
-        with psycopg.connect(self.dsn("postgres"), autocommit=True) as conn:
-            conn.execute(SQL("CREATE DATABASE {}").format(Identifier(name)))
-        with psycopg.connect(self.dsn(name), autocommit=True) as conn:
-            conn.execute("CREATE SCHEMA IF NOT EXISTS identity")
-            conn.execute("CREATE SCHEMA IF NOT EXISTS session")
-        self._run_django_migrations(name)
-        self._prepare_planning_owner_and_roles(name)
+        self._create_database(name)
         self._alembic(name, "upgrade", "head")
         self.template_db = name
         return name
-
-    def _run_django_migrations(self, name: str) -> None:
-        env = {
-            **os.environ,
-            "DJANGO_SETTINGS_MODULE": "config.settings",
-            "DJANGO_DEBUG": "true",
-            "DJANGO_SECRET_KEY": "planning-itest-secret-key-0123456789abcdef",
-            "POSTGRES_HOST": self.host,
-            "POSTGRES_PORT": str(self.port),
-            "POSTGRES_DB": name,
-            "POSTGRES_USER": self.user,
-            "POSTGRES_PASSWORD": self.password,
-            "PYTHONPATH": os.pathsep.join([str(CONTROL_PLANE_ROOT), str(REPO_ROOT / "services")]),
-        }
-        result = subprocess.run(
-            [sys.executable, "-c", DJANGO_MIGRATE_SNIPPET],
-            cwd=str(CONTROL_PLANE_ROOT),
-            env=env,
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=180,
-        )
-        if result.returncode != 0:
-            raise RuntimeError(f"Django session migrations failed:\n{result.stderr}")
 
     def _ensure_cluster_roles(self) -> None:
         self._require_private_cluster()
@@ -231,14 +215,6 @@ class PlanningPostgresCluster:
                         Identifier(role), Literal(ROLE_PASSWORD)
                     )
                 )
-    def _prepare_planning_owner_and_roles(self, name: str) -> None:
-        self._ensure_cluster_roles()
-        with psycopg.connect(self.dsn(name), autocommit=True) as conn:
-            conn.execute("CREATE SCHEMA IF NOT EXISTS mcp_planning")
-            conn.execute("ALTER SCHEMA mcp_planning OWNER TO mcp_planning")
-            conn.execute(
-                SQL("GRANT CREATE ON DATABASE {} TO mcp_planning").format(Identifier(name))
-            )
 
     def _alembic(self, name: str, *args: str) -> subprocess.CompletedProcess[str]:
         url = self.owner_url(name)
@@ -270,10 +246,7 @@ class PlanningPostgresCluster:
     def create_database(self) -> str:
         template = self.ensure_template()
         name = f"planning_test_{uuid4().hex[:12]}"
-        with psycopg.connect(self.dsn("postgres"), autocommit=True) as conn:
-            conn.execute(
-                SQL("CREATE DATABASE {} TEMPLATE {}").format(Identifier(name), Identifier(template))
-            )
+        self._create_database(name, template=template)
         return name
 
     def create_raw_database(self) -> str:
@@ -281,11 +254,7 @@ class PlanningPostgresCluster:
         self._ensure_cluster_roles()
         name = f"planning_raw_{uuid4().hex[:12]}"
         try:
-            with psycopg.connect(self.dsn("postgres"), autocommit=True) as conn:
-                conn.execute(SQL("CREATE DATABASE {}").format(Identifier(name)))
-                conn.execute(
-                    SQL("GRANT CREATE ON DATABASE {} TO mcp_planning").format(Identifier(name))
-                )
+            self._create_database(name)
         except Exception:
             self.drop_database(name)
             raise
@@ -386,21 +355,11 @@ class DbHandle:
         return self.cluster.dsn(self.name, user=role, password=ROLE_PASSWORD)
 
 
-class ToolCallSeeder:
-    def seed_session(self, db: DbHandle, tenant_id: str, session_id: str, user_id: str) -> None:
-        with psycopg.connect(db.admin_dsn()) as conn:
-            conn.execute(
-                "INSERT INTO session.session (id, tenant_id, user_id, kind, status, "
-                "review_mode, run_state, depth, waiting_for, created_at, updated_at) "
-                "VALUES (%s, %s, %s, 'research_task', 'active', 'auto', 'idle', 0, "
-                "'[]'::jsonb, now(), now())",
-                (session_id, tenant_id, user_id),
-            )
-
+class ReportSeeder:
     def insert_submission_sql(self, suffix: str = "1") -> str:
         sub_id = uuid4()
         return (
-            "INSERT INTO mcp_planning.report_submission ("
+            "INSERT INTO report_submission ("
             "id, tenant_id, session_id, user_id, report_id, payload, input_hash, reason) "
             "VALUES ("
             f"'{sub_id}', gen_random_uuid(), gen_random_uuid(), 'user-1', "

@@ -28,7 +28,7 @@ class PostgresPublicationRepository:
     async def publish(self, tenant_id: UUID, value: MoleculePublication) -> MoleculePublication:
         async with self._pool.connection() as conn, conn.transaction():
             cursor = await conn.execute(
-                "SELECT input_hash FROM mcp_properties.publication "
+                "SELECT input_hash FROM publication "
                 "WHERE tenant_id = %s AND operation_id = %s FOR UPDATE",
                 (tenant_id, value.operation_id),
             )
@@ -36,7 +36,7 @@ class PostgresPublicationRepository:
             if claimed is None:
                 await self._claim_operation(conn, tenant_id, value)
             cursor = await conn.execute(
-                "SELECT input_hash, report, artifact_card FROM mcp_properties.publication "
+                "SELECT input_hash, report, artifact_card FROM publication "
                 "WHERE tenant_id = %s AND operation_id = %s FOR UPDATE",
                 (tenant_id, value.operation_id),
             )
@@ -45,7 +45,7 @@ class PostgresPublicationRepository:
                 raise PublicationConflict("operation_id 已用于另一份输入")
             if existing["report"] is None:
                 await conn.execute(
-                    """UPDATE mcp_properties.publication SET
+                    """UPDATE publication SET
                         id = %s, status = %s, report = %s::jsonb,
                         artifact_card = %s::jsonb, created_at = NOW()
                     WHERE tenant_id = %s AND operation_id = %s""",
@@ -66,7 +66,7 @@ class PostgresPublicationRepository:
         # Insert-before-lock closes the SELECT-then-INSERT race. Concurrent
         # duplicates wait here, then read the winner's committed outcome.
         await conn.execute(
-            """INSERT INTO mcp_properties.publication (
+            """INSERT INTO publication (
                 id, tenant_id, operation_id, input, input_hash, status,
                 report, artifact_card, created_at
             ) VALUES (%s, %s, %s, %s::jsonb, %s, %s, NULL, NULL, NOW())
@@ -86,7 +86,7 @@ class PostgresPublicationRepository:
     ) -> MoleculePublication | None:
         async with self._pool.connection() as conn:
             cursor = await conn.execute(
-                "SELECT operation_id, report, artifact_card FROM mcp_properties.publication "
+                "SELECT operation_id, report, artifact_card FROM publication "
                 "WHERE tenant_id = %s AND id = %s",
                 (tenant_id, validation_id),
             )

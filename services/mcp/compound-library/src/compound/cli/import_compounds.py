@@ -34,7 +34,7 @@ class ImportCompoundsCommand:
                     UUID(args.tenant_id),
                     args.source,
                     args.format,
-                    DatabaseUrl.conninfo(database_url, "mcp_compound"),
+                    DatabaseUrl.conninfo(database_url),
                 )
             )
         except (InvalidCompoundSource, ValueError) as exc:

@@ -278,25 +278,6 @@ BEGIN
 END $$;
 """
 
-NUMERICAL_PLANNING_ROLES_SQL = """
-DO $$
-BEGIN
-    IF EXISTS (
-        SELECT 1 FROM pg_roles
-        WHERE rolname = current_user AND (rolsuper OR rolcreaterole)
-    ) THEN
-        IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'mcp_numerics') THEN
-            CREATE ROLE mcp_numerics NOINHERIT LOGIN;
-        END IF;
-        IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'mcp_planning') THEN
-            CREATE ROLE mcp_planning NOINHERIT LOGIN;
-        END IF;
-        ALTER ROLE mcp_numerics NOINHERIT;
-        ALTER ROLE mcp_planning NOINHERIT;
-    END IF;
-END $$;
-"""
-
 class Migration(migrations.Migration):
 
     initial = True
@@ -899,5 +880,4 @@ class Migration(migrations.Migration):
         ),
         migrations.RunSQL(RUNTIME_LEAST_PRIVILEGE_GRANTS_SQL, reverse_sql=migrations.RunSQL.noop),
         migrations.RunSQL(AUTHORITATIVE_READ_GRANTS_SQL, reverse_sql=migrations.RunSQL.noop),
-        migrations.RunSQL(NUMERICAL_PLANNING_ROLES_SQL, reverse_sql=migrations.RunSQL.noop),
     ]

@@ -145,6 +145,7 @@ class TestIssue124Operations:
         upgrade = (ROOT / "deploy/upgrade/upgrade.sh").read_text()
         package = (ROOT / "deploy/offline/build_package.sh").read_text()
         assert "02-runtime-least-privilege.sql" in upgrade
+        assert "04-mcp-databases.sql" in upgrade
         assert "--profile operations" in upgrade and "--no-deps" in upgrade
         assert '"sextans-operations:${VERSION}"' in package
 

@@ -1,4 +1,4 @@
-"""Create mcp_formulation.formulation and rule tables and indexes."""
+"""Create formulation and rule tables and indexes."""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ class FormulationSchemaRevision:
     def upgrade(self) -> None:
         op.execute(
             """
-            CREATE TABLE IF NOT EXISTS mcp_formulation.formulation (
+            CREATE TABLE IF NOT EXISTS formulation (
                 id uuid PRIMARY KEY,
                 tenant_id uuid NOT NULL,
                 name text NOT NULL,
@@ -29,11 +29,11 @@ class FormulationSchemaRevision:
         )
         op.execute(
             "CREATE INDEX IF NOT EXISTS formulation_tenant_name_idx "
-            "ON mcp_formulation.formulation (tenant_id, name)"
+            "ON formulation (tenant_id, name)"
         )
         op.execute(
             """
-            CREATE TABLE IF NOT EXISTS mcp_formulation.rule (
+            CREATE TABLE IF NOT EXISTS rule (
                 id uuid PRIMARY KEY,
                 tenant_id uuid NOT NULL,
                 rule_key text NOT NULL,
@@ -48,12 +48,12 @@ class FormulationSchemaRevision:
         )
         op.execute(
             "CREATE INDEX IF NOT EXISTS rule_tenant_active_idx "
-            "ON mcp_formulation.rule (tenant_id, active)"
+            "ON rule (tenant_id, active)"
         )
 
     def downgrade(self) -> None:
-        op.execute("DROP TABLE IF EXISTS mcp_formulation.rule")
-        op.execute("DROP TABLE IF EXISTS mcp_formulation.formulation")
+        op.execute("DROP TABLE IF EXISTS rule")
+        op.execute("DROP TABLE IF EXISTS formulation")
 
 
 formulation_schema_revision = FormulationSchemaRevision()

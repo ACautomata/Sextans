@@ -17,7 +17,7 @@ TEST_DATABASE_URL = f"postgresql://postgres:postgres@127.0.0.1:{POSTGRES_PORT}/{
 TEST_JWT_SECRET = "test-internal-jwt-secret-for-knowledge-library"
 TEST_CONNINFO = (
     f"host=127.0.0.1 port={POSTGRES_PORT} dbname={TEST_DB} user=postgres password=postgres "
-    "options='-c search_path=mcp_knowledge,public'"
+    "options='-c search_path=public'"
 )
 
 TENANT_A = UUID("0190f000-0000-7000-8000-0000000000a1")

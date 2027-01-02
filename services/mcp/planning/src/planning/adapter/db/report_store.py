@@ -29,7 +29,7 @@ _PUBLICATION_COLUMNS = (
 )
 
 _INSERT_SUBMISSION_SQL = (
-    "INSERT INTO mcp_planning.report_submission ("
+    "INSERT INTO report_submission ("
     "id, tenant_id, session_id, user_id, tool_call_id, operation_id, report_id, "
     "payload, input_hash, reason"
     ") VALUES ("
@@ -38,7 +38,7 @@ _INSERT_SUBMISSION_SQL = (
 )
 
 _INSERT_PUBLICATION_SQL = (
-    "INSERT INTO mcp_planning.report_publication ("
+    "INSERT INTO report_publication ("
     "artifact_id, report_id, submission_id, tenant_id, session_id, user_id, title, goal, "
     "card, payload"
     ") VALUES ("
@@ -103,7 +103,7 @@ class PostgresReportTransaction:
         if operation_id is None:
             return None
         cursor = await self._conn.execute(
-            f"SELECT {_SUBMISSION_COLUMNS} FROM mcp_planning.report_submission "
+            f"SELECT {_SUBMISSION_COLUMNS} FROM report_submission "
             "WHERE tenant_id = %(tenant_id)s::uuid AND operation_id = %(operation_id)s "
             "ORDER BY created_at ASC LIMIT 1",
             {"tenant_id": str(tenant_id), "operation_id": operation_id},
@@ -115,7 +115,7 @@ class PostgresReportTransaction:
         self, submission_id: str
     ) -> ReportPublicationRecord | None:
         cursor = await self._conn.execute(
-            f"SELECT {_PUBLICATION_COLUMNS} FROM mcp_planning.report_publication "
+            f"SELECT {_PUBLICATION_COLUMNS} FROM report_publication "
             "WHERE submission_id = %(sid)s::uuid LIMIT 1",
             {"sid": str(submission_id)},
         )
@@ -199,7 +199,7 @@ class PostgresReportRepository:
             "SELECT artifact_id::text AS artifact_id, report_id::text AS report_id, "
             "title, goal, card, created_at, "
             "COUNT(*) OVER() AS total_count "
-            f"FROM mcp_planning.report_publication WHERE {where} "
+            f"FROM report_publication WHERE {where} "
             "ORDER BY created_at DESC, artifact_id DESC "
             "LIMIT %(limit)s OFFSET %(offset)s"
         )

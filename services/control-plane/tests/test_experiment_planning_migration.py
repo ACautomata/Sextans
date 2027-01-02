@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import importlib
 import os
 import subprocess
 from collections.abc import Iterator
@@ -20,7 +19,6 @@ from psycopg.errors import CheckViolation, InsufficientPrivilege
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 INITDB_DIR = REPO_ROOT / "deploy/compose/initdb"
-BASELINE_MODULE = "adapter.db.session.migrations.0001_initial"
 
 
 class PlanningDatabase:
@@ -156,7 +154,6 @@ class TestExperimentPlanningBaseline:
                         "experiment_planning_report",
                     ],
                 )
-            self.assert_roles_and_least_privilege(database)
             self.assert_invalid_artifact_type_rejected(database)
             self.assert_init_scripts_idempotent_and_least_privilege(database, tmp_path)
         finally:
@@ -177,37 +174,6 @@ class TestExperimentPlanningBaseline:
                     (uuid4(), uuid4(), value),
                 )
             conn.rollback()
-
-    def assert_roles_and_least_privilege(self, database: PlanningDatabase) -> None:
-        with psycopg.connect(database.db_dsn()) as conn:
-            roles = {
-                row[0]: (row[1], row[2])
-                for row in conn.execute(
-                    "SELECT rolname, rolcanlogin, rolinherit FROM pg_roles"
-                    " WHERE rolname IN ('mcp_numerics', 'mcp_planning', 'mcp_planning_read')"
-                ).fetchall()
-            }
-            assert roles == {
-                "mcp_numerics": (True, False),
-                "mcp_planning": (True, False),
-            }
-            members = conn.execute(
-                "SELECT count(*) FROM pg_auth_members m"
-                " JOIN pg_roles r ON r.oid = m.roleid"
-                " WHERE r.rolname = 'mcp_planning_read'"
-            ).fetchone()[0]
-            assert members == 0
-
-        for role in ("mcp_numerics", "mcp_planning"):
-            for denied_sql in (
-                "SELECT count(*) FROM session.tool_call",
-                "SELECT count(*) FROM session.session",
-                "SELECT count(*) FROM session.artifact",
-                "UPDATE session.tool_call SET status = status",
-                "DELETE FROM session.tool_call",
-            ):
-                with pytest.raises(InsufficientPrivilege):
-                    database.run_sql_as_role(role, [denied_sql])
 
     def assert_invalid_artifact_type_rejected(self, database: PlanningDatabase) -> None:
         self.assert_artifact_type_rejected(database, "bogus_type")
@@ -251,11 +217,32 @@ class TestExperimentPlanningBaseline:
         database.run_psql_sql("02-grants.sql", two_text, tmp_path)
         database.run_psql_sql("02-grants.sql", two_text, tmp_path)
 
+        with psycopg.connect(database.db_dsn()) as conn:
+            roles = {
+                row[0]: (row[1], row[2])
+                for row in conn.execute(
+                    "SELECT rolname, rolcanlogin, rolinherit FROM pg_roles"
+                    " WHERE rolname IN ('mcp_numerics', 'mcp_planning', 'mcp_planning_read')"
+                ).fetchall()
+            }
+            assert roles == {
+                "mcp_numerics": (True, False),
+                "mcp_planning": (True, False),
+            }
+            members = conn.execute(
+                "SELECT count(*) FROM pg_auth_members m"
+                " JOIN pg_roles r ON r.oid = m.roleid"
+                " WHERE r.rolname = 'mcp_planning_read'"
+            ).fetchone()[0]
+            assert members == 0
+
         for role in ("mcp_planning", "mcp_numerics"):
             for denied_sql in (
                 "SELECT count(*) FROM session.tool_call",
                 "SELECT count(*) FROM session.session",
+                "SELECT count(*) FROM session.artifact",
                 "UPDATE session.tool_call SET status = status",
+                "DELETE FROM session.tool_call",
                 "CREATE TABLE session.forbidden_table (id int)",
             ):
                 with pytest.raises(InsufficientPrivilege):
@@ -286,7 +273,17 @@ class TestInitSqlStaticContracts:
         )
         assert "mcp_planning_read" not in three
         assert "MCP_PLANNING_READ_ROLE" not in three
-        baseline = importlib.import_module(BASELINE_MODULE)
-        migration = " ".join(baseline.NUMERICAL_PLANNING_ROLES_SQL.split())
+        baseline = (
+            REPO_ROOT / "services/control-plane/adapter/db/session/migrations/0001_initial.py"
+        )
+        migration = " ".join(baseline.read_text(encoding="utf-8").split())
+        assert "CREATE ROLE mcp_numerics" not in migration
+        assert "CREATE ROLE mcp_planning" not in migration
         assert "mcp_planning_read" not in migration
-        assert "session.tool_call" not in migration
+        assert "mcp_numerics" not in migration
+        assert "mcp_planning" not in migration
+        four = " ".join(
+            (INITDB_DIR / "04-mcp-databases.sql").read_text().split()
+        )
+        assert "session.tool_call" not in four
+        assert "mcp_planning_read" not in four

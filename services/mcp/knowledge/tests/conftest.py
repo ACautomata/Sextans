@@ -60,8 +60,7 @@ class DatabaseHarness:
     def truncate(self) -> None:
         with psycopg.connect(TEST_CONNINFO, autocommit=True) as conn:
             conn.execute(
-                "TRUNCATE TABLE mcp_knowledge.retrieval_log, mcp_knowledge.chunk, "
-                "mcp_knowledge.document, mcp_knowledge.corpus CASCADE"
+                "TRUNCATE TABLE retrieval_log, chunk, document, corpus CASCADE"
             )
 
 

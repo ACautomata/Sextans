@@ -64,7 +64,7 @@ class SolverComposePoolScenario:
                 "postgres": {
                     "image": "postgres:16-alpine",
                     "environment": {
-                        "POSTGRES_DB": "sextans",
+                        "POSTGRES_DB": "sextans_mcp_numerics",
                         "POSTGRES_USER": "postgres",
                         "POSTGRES_PASSWORD": "postgres",
                     },
@@ -85,8 +85,8 @@ class SolverComposePoolScenario:
                     "entrypoint": [],
                     "command": ["alembic", "upgrade", "head"],
                     "environment": {
-                        "DATABASE_URL": "postgresql://postgres:postgres@postgres:5432/sextans",
-                        "NUMERICS_DATABASE_URL": "postgresql://postgres:postgres@postgres:5432/sextans",
+                        "DATABASE_URL": "postgresql://postgres:postgres@postgres:5432/sextans_mcp_numerics",
+                        "NUMERICS_DATABASE_URL": "postgresql://postgres:postgres@postgres:5432/sextans_mcp_numerics",
                     },
                     "depends_on": {
                         "postgres": {"condition": "service_healthy"}
@@ -100,7 +100,7 @@ class SolverComposePoolScenario:
                         "migrate": {"condition": "service_completed_successfully"}
                     },
                     "environment": {
-                        "DATABASE_URL": "postgresql://postgres:postgres@postgres:5432/sextans",
+                        "DATABASE_URL": "postgresql://postgres:postgres@postgres:5432/sextans_mcp_numerics",
                         "INTERNAL_JWT_SECRET": self.jwt_secret,
                         "MCP_NUMERICS_SCOPE": "mcp:numerics",
                         "SOLVER_WORKER_TOKEN": self.worker_token,

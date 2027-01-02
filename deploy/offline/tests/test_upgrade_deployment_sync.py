@@ -384,7 +384,7 @@ class TestUpgradeDeploymentSync:
             for index, call in enumerate(calls)
             if "exec -T postgres sh -c" in call["args"]
         ]
-        assert len(provision_indices) == 2
+        assert len(provision_indices) == 3
         assert {
             calls[index]["compose_hash"] for index in provision_indices
         } == {new_compose_digest}
@@ -392,7 +392,8 @@ class TestUpgradeDeploymentSync:
             index for index, call in enumerate(calls) if "manage.py migrate" in call["args"]
         ]
         assert provision_indices[0] < migration_indices[0]
-        assert migration_indices[-1] < provision_indices[1]
+        assert provision_indices[1] < migration_indices[0]
+        assert migration_indices[-1] < provision_indices[2]
         assert (install / ".sextans-previous-deploy/docker-compose.yml").is_file()
         assert (
             "TRUSTED_PROXY_CIDRS:"

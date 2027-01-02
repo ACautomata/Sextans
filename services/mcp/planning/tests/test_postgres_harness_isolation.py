@@ -24,8 +24,8 @@ class TestPlanningHarnessRoleAndSafety:
 
             with psycopg.connect(handle.owner_url()) as conn:
                 assert conn.execute("SELECT current_user").fetchone()[0] == "mcp_planning"
-            with psycopg.connect(handle.role_dsn("mcp_numerics")) as conn:
-                assert conn.execute("SELECT current_user").fetchone()[0] == "mcp_numerics"
+            with pytest.raises(psycopg.OperationalError):
+                psycopg.connect(handle.role_dsn("mcp_numerics"), connect_timeout=3)
 
             db_from_template = cluster.create_database()
             names.append(db_from_template)

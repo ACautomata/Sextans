@@ -58,7 +58,7 @@ class TestPlanningSettings:
         settings = Settings.from_env({"INTERNAL_JWT_SECRET": SECRET})
         assert settings.required_scope == "mcp:planning"
         assert settings.port == 8015
-        assert "mcp_planning" in settings.database_url
+        assert settings.database_url.endswith("/sextans_mcp_planning")
         assert settings.internal_jwt_secret == SECRET
 
         custom = Settings.from_env(
@@ -213,27 +213,40 @@ class TestPlanningAlembicMigration:
             check=False,
         )
 
-    def test_upgrade_and_downgrade_touch_only_mcp_planning_schema(self, database: DbHandle) -> None:
+    def test_upgrade_and_downgrade_touch_only_public_schema(self, database: DbHandle) -> None:
         upgraded = self.alembic(database, "upgrade", "head")
         assert upgraded.returncode == 0, upgraded.stderr
         with psycopg.connect(database.url()) as conn:
-            versions = conn.execute(
-                "SELECT version_num FROM mcp_planning.alembic_version"
-            ).fetchall()
-            public_tables = conn.execute(
-                "SELECT count(*) FROM pg_tables WHERE schemaname = 'public'"
-            ).fetchone()[0]
-            business_schemas = conn.execute(
-                "SELECT count(*) FROM pg_tables WHERE schemaname IN ('session', 'identity')"
-            ).fetchone()[0]
+            versions = conn.execute("SELECT version_num FROM alembic_version").fetchall()
+            public_tables = {
+                row[0]
+                for row in conn.execute(
+                    "SELECT tablename FROM pg_tables WHERE schemaname = 'public'"
+                ).fetchall()
+            }
+            schemas = {
+                row[0]
+                for row in conn.execute(
+                    "SELECT nspname FROM pg_namespace "
+                    "WHERE nspname !~ '^pg_' AND nspname <> 'information_schema'"
+                ).fetchall()
+            }
         assert versions == [("0002_report_tables",)]
-        assert public_tables == 0
-        assert business_schemas == 0
+        assert public_tables == {
+            "alembic_version",
+            "report_submission",
+            "report_publication",
+        }
+        assert schemas == {"public"}
 
         downgraded = self.alembic(database, "downgrade", "base")
         assert downgraded.returncode == 0, downgraded.stderr
         with psycopg.connect(database.url()) as conn:
             remaining = conn.execute(
-                "SELECT count(*) FROM mcp_planning.alembic_version"
+                "SELECT count(*) FROM alembic_version"
+            ).fetchone()[0]
+            functions = conn.execute(
+                "SELECT count(*) FROM pg_proc WHERE proname = 'prevent_report_mutation'"
             ).fetchone()[0]
         assert remaining == 0
+        assert functions == 0

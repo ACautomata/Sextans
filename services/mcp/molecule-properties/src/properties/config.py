@@ -39,4 +39,4 @@ class Settings:
         )
 
     def conninfo(self) -> str:
-        return DatabaseUrl.conninfo(self.database_url or "", "mcp_properties")
+        return DatabaseUrl.conninfo(self.database_url or "")

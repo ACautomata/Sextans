@@ -10,10 +10,10 @@ import pytest
 from postgres_harness import (
     DbHandle,
     PlanningPostgresCluster,
-    ToolCallSeeder,
+    ReportSeeder,
 )
 
-_seeder = ToolCallSeeder()
+_seeder = ReportSeeder()
 
 
 class PostgresTestFixtures:
@@ -38,21 +38,29 @@ class TestPlanningTablesAndRoles:
             tables = {
                 row[0]
                 for row in conn.execute(
-                    "SELECT tablename FROM pg_tables WHERE schemaname = 'mcp_planning'"
+                    "SELECT tablename FROM pg_tables WHERE schemaname = 'public'"
                 ).fetchall()
             }
             assert {"report_submission", "report_publication"} <= tables
+            schemas = {
+                row[0]
+                for row in conn.execute(
+                    "SELECT nspname FROM pg_namespace "
+                    "WHERE nspname !~ '^pg_' AND nspname <> 'information_schema'"
+                ).fetchall()
+            }
+            assert schemas == {"public"}
             fks = conn.execute(
                 "SELECT conname FROM pg_constraint WHERE contype = 'f' AND conrelid IN "
-                "('mcp_planning.report_submission'::regclass, "
-                "'mcp_planning.report_publication'::regclass)"
+                "('public.report_submission'::regclass, "
+                "'public.report_publication'::regclass)"
             ).fetchall()
             assert fks == []
             sub_cols = {
                 row[0]
                 for row in conn.execute(
                     "SELECT column_name FROM information_schema.columns "
-                    "WHERE table_schema = 'mcp_planning' AND table_name = 'report_submission'"
+                    "WHERE table_schema = 'public' AND table_name = 'report_submission'"
                 ).fetchall()
             }
             assert sub_cols == {
@@ -72,7 +80,7 @@ class TestPlanningTablesAndRoles:
                 row[0]
                 for row in conn.execute(
                     "SELECT column_name FROM information_schema.columns "
-                    "WHERE table_schema = 'mcp_planning' AND table_name = 'report_publication'"
+                    "WHERE table_schema = 'public' AND table_name = 'report_publication'"
                 ).fetchall()
             }
             assert pub_cols == {
@@ -96,7 +104,7 @@ class TestPlanningTablesAndRoles:
             defs = [
                 row[0]
                 for row in conn.execute(
-                    "SELECT indexdef FROM pg_indexes WHERE schemaname = 'mcp_planning' "
+                    "SELECT indexdef FROM pg_indexes WHERE schemaname = 'public' "
                     "AND tablename = 'report_submission' AND indexdef ILIKE '%UNIQUE%'"
                 ).fetchall()
             ]
@@ -107,66 +115,59 @@ class TestPlanningTablesAndRoles:
         pub_id = str(uuid4())
         with psycopg.connect(database.owner_url(), autocommit=True) as conn:
             conn.execute(
-                "INSERT INTO mcp_planning.report_submission ("
+                "INSERT INTO report_submission ("
                 "id, tenant_id, session_id, user_id, report_id, payload, input_hash, reason) "
                 f"VALUES ('{sub_id}', gen_random_uuid(), gen_random_uuid(), 'u1', '{uuid4()}', "
                 "'{}', 'h', '通过')"
             )
             conn.execute(
-                "INSERT INTO mcp_planning.report_publication ("
+                "INSERT INTO report_publication ("
                 "artifact_id, report_id, submission_id, tenant_id, session_id, user_id, "
                 "title, goal, card, payload) "
                 f"VALUES ('{pub_id}', '{uuid4()}', '{sub_id}', gen_random_uuid(), "
                 "gen_random_uuid(), 'u1', '标题', '目标', '{}', '{}')"
             )
             statements = [
-                f"UPDATE mcp_planning.report_submission SET reason = '改' WHERE id = '{sub_id}'",
-                f"DELETE FROM mcp_planning.report_submission WHERE id = '{sub_id}'",
-                f"UPDATE mcp_planning.report_publication SET title = '改' "
-                f"WHERE artifact_id = '{pub_id}'",
-                f"DELETE FROM mcp_planning.report_publication WHERE artifact_id = '{pub_id}'",
+                f"UPDATE report_submission SET reason = '改' WHERE id = '{sub_id}'",
+                f"DELETE FROM report_submission WHERE id = '{sub_id}'",
+                f"UPDATE report_publication SET title = '改' WHERE artifact_id = '{pub_id}'",
+                f"DELETE FROM report_publication WHERE artifact_id = '{pub_id}'",
             ]
             for statement in statements:
                 with pytest.raises(psycopg.errors.RaiseException), conn.transaction():
                     conn.execute(statement)
             counts = conn.execute(
                 "SELECT "
-                "(SELECT count(*) FROM mcp_planning.report_submission), "
-                "(SELECT count(*) FROM mcp_planning.report_publication)"
+                "(SELECT count(*) FROM report_submission), "
+                "(SELECT count(*) FROM report_publication)"
             ).fetchone()
         assert counts == (1, 1)
 
-    def test_role_permission_matrix_has_no_session_tool_call_access(
+    def test_role_owns_public_schema_and_other_mcp_roles_cannot_connect(
         self, database: DbHandle
     ) -> None:
-        tenant_id, session_id, user_id = str(uuid4()), str(uuid4()), str(uuid4())
-        _seeder.seed_session(database, tenant_id, session_id, user_id)
-
         with psycopg.connect(database.owner_url()) as conn:
+            assert conn.execute("SELECT current_user").fetchone()[0] == "mcp_planning"
             assert conn.execute(
                 "SELECT count(*) FROM pg_roles WHERE rolname = 'mcp_planning_read'"
             ).fetchone()[0] == 0
-            assert conn.execute(
-                "SELECT has_table_privilege('mcp_planning', c.oid, 'SELECT')"
-                " FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace"
-                " WHERE n.nspname = 'session' AND c.relname = 'tool_call'"
-            ).fetchone()[0] is False
-            # mcp_planning is NOINHERIT: direct SELECT on session.tool_call must be denied.
-            with pytest.raises(psycopg.ProgrammingError), conn.transaction():
-                conn.execute("SELECT count(*) FROM session.tool_call")
+            owners = {
+                row[0]
+                for row in conn.execute(
+                    "SELECT tableowner FROM pg_tables "
+                    "WHERE schemaname = 'public' AND tablename IN "
+                    "('report_submission', 'report_publication')"
+                ).fetchall()
+            }
+            assert owners == {"mcp_planning"}
 
             # Owner can insert into its own submission table in a write transaction.
             with conn.transaction():
                 conn.execute(_seeder.insert_submission_sql("perm"))
             conn.rollback()
 
-        # mcp_numerics has zero session schema privileges.
-        with (
-            psycopg.connect(database.role_dsn("mcp_numerics")) as conn,
-            pytest.raises(psycopg.ProgrammingError),
-            conn.transaction(),
-        ):
-            conn.execute("SELECT count(*) FROM session.tool_call")
+        with pytest.raises(psycopg.OperationalError):
+            psycopg.connect(database.role_dsn("mcp_numerics"), connect_timeout=3)
 
 
 class TestPlanningPrivateClusterHarness:

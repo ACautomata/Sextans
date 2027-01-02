@@ -427,6 +427,11 @@ if ! run compose exec -T postgres sh -c \
   < "${ROOT_DIR}/deploy/compose/initdb/03-existing-database-provisioning.sql"; then
   rollback_restore "database provisioning failed after restore"
 fi
+if ! run compose exec -T postgres sh -c \
+  'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1' \
+  < "${ROOT_DIR}/deploy/compose/initdb/04-mcp-databases.sql"; then
+  rollback_restore "MCP database provisioning failed after restore"
+fi
 if ! run compose run --pull never --rm --no-deps --entrypoint sh control-plane \
   -c "python manage.py migrate --database=default --noinput && python manage.py migrate --database=session --noinput"; then
   rollback_restore "control-plane migration failed after restore"
