@@ -35,7 +35,7 @@ class RawArchiveAccessPolicy:
         session: Session,
         record: RawArchiveRecord,
     ) -> None:
-        if user.role not in ("admin", "member"):
+        if user.role != "member":
             raise RawArchiveActorForbidden("role cannot read runtime memory")
         if record.tenant_id != session.tenant_id or record.session_id != session.id:
             raise RawArchiveActorForbidden("record is outside the research task")

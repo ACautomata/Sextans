@@ -1,17 +1,12 @@
 from __future__ import annotations
 
 import asyncio
-import atexit
 import copy
-import os
 import socket
-import subprocess
-import sys
 import threading
 import time
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -33,7 +28,6 @@ from fastmcp import Client
 from fastmcp.client.transports import StreamableHttpTransport
 from planning.config import Settings as PlanningSettings
 from planning.main import PlanningApplication
-from psycopg.sql import SQL, Identifier, Literal
 from sextans.common import InternalToken
 from sextans.contracts import (
     SSEEvent,
@@ -42,8 +36,8 @@ from sextans.contracts import (
     ToolResultEnvelope,
 )
 
-REPO_ROOT = Path(__file__).resolve().parents[3]
-PLANNING_ROOT = REPO_ROOT / "services" / "mcp" / "planning"
+from services.planning_test_database import PlanningTestDatabase
+
 PLANNING_SECRET = "planning-authoritative-itest-secret-0123456789"
 ROLE_PASSWORD = "planning_cp_itest_password"
 DOMAIN = "experiment_planning_report"
@@ -145,103 +139,11 @@ class PlanningLiveServer:
         asyncio.run(self._server.serve(sockets=[sock]))
 
 
-class PlanningSchemaProvisioner:
-    def __init__(self) -> None:
-        self._prepared = False
-        self._planning_db = ""
-
-    def _admin_dsn(self) -> str:
-        cfg = settings.DATABASES["default"]
-        return (
-            f"host={cfg['HOST']} port={cfg['PORT']} dbname=postgres "
-            f"user={cfg['USER']} password={cfg['PASSWORD']}"
-        )
-
-    def ensure(self) -> None:
-        if self._prepared:
-            return
-        cfg = settings.DATABASES["default"]
-        assert cfg["HOST"] in ("127.0.0.1", "localhost")
-        assert int(cfg["PORT"]) != 5432, "tests must never use the shared 5432 PostgreSQL"
-        self._planning_db = f"{cfg['NAME']}_planning"
-        with psycopg.connect(self._admin_dsn(), autocommit=True) as conn:
-            conn.execute(
-                """
-                DO $$
-                BEGIN
-                    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'mcp_planning') THEN
-                        CREATE ROLE mcp_planning NOINHERIT LOGIN;
-                    END IF;
-                END $$;
-                """
-            )
-            conn.execute(
-                SQL("ALTER ROLE mcp_planning WITH LOGIN NOINHERIT PASSWORD {}").format(
-                    Literal(ROLE_PASSWORD)
-                )
-            )
-            exists = conn.execute(
-                "SELECT 1 FROM pg_database WHERE datname = %s", (self._planning_db,)
-            ).fetchone()
-            if exists is None:
-                conn.execute(
-                    SQL("CREATE DATABASE {} OWNER {}").format(
-                        Identifier(self._planning_db), Identifier("mcp_planning")
-                    )
-                )
-            conn.execute(
-                SQL("REVOKE ALL ON DATABASE {} FROM PUBLIC").format(
-                    Identifier(self._planning_db)
-                )
-            )
-            conn.execute(
-                SQL("GRANT CONNECT ON DATABASE {} TO {}").format(
-                    Identifier(self._planning_db), Identifier("mcp_planning")
-                )
-            )
-        env = {
-            **os.environ,
-            "DATABASE_URL": self.owner_url(),
-            "PLANNING_DATABASE_URL": self.owner_url(),
-            "INTERNAL_JWT_SECRET": PLANNING_SECRET,
-        }
-        result = subprocess.run(
-            [sys.executable, "-m", "alembic", "upgrade", "head"],
-            cwd=str(PLANNING_ROOT),
-            env=env,
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=120,
-        )
-        if result.returncode != 0:
-            raise RuntimeError(f"planning alembic upgrade failed:\n{result.stderr}")
-        self._prepared = True
-
-    def owner_url(self) -> str:
-        cfg = settings.DATABASES["default"]
-        return (
-            f"postgresql://mcp_planning:{ROLE_PASSWORD}@"
-            f"{cfg['HOST']}:{cfg['PORT']}/{self._planning_db}"
-        )
-
-    def cleanup(self) -> None:
-        if not self._planning_db:
-            return
-        try:
-            with psycopg.connect(self._admin_dsn(), autocommit=True) as conn:
-                conn.execute(
-                    SQL("DROP DATABASE IF EXISTS {} WITH (FORCE)").format(
-                        Identifier(self._planning_db)
-                    )
-                )
-        except Exception:
-            pass
-        self._planning_db = ""
-
-
-provisioner = PlanningSchemaProvisioner()
-atexit.register(provisioner.cleanup)
+provisioner = PlanningTestDatabase(
+    name="planning_readback_itest",
+    password=ROLE_PASSWORD,
+    jwt_secret=PLANNING_SECRET,
+)
 
 
 class TestPlanningArtifactReadback:

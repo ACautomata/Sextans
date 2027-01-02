@@ -393,6 +393,7 @@ class Teammate(models.Model):
     idempotency_key = models.TextField()
     tool_call_id = models.TextField(default="")
     status = models.TextField(default="created")
+    retired_by_goal = models.BooleanField(default=False)
     run_id = models.TextField(null=True, blank=True)
     result = models.TextField(null=True, blank=True)
     error = models.JSONField(null=True, blank=True)

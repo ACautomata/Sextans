@@ -371,15 +371,6 @@ class TestUseCases:
             GetSession(repo).execute(other_tenant_user, session.id)
         assert ListSessions(repo).execute(other_tenant_user) == []
 
-    def test_admin_sees_all_sessions_in_tenant_only(self) -> None:
-        repo = InMemorySessions()
-        owner = self.make_user()
-        admin = self.make_user(role="admin", tenant_id=owner.tenant_id)
-        other_admin = self.make_user(role="admin")
-        session = CreateSession(repo).execute(owner)
-        assert [s.id for s in ListSessions(repo).execute(admin)] == [session.id]
-        assert ListSessions(repo).execute(other_admin) == []
-
     def test_send_message_persists_then_calls_runtime_with_incrementing_seq(self) -> None:
         repo = InMemorySessions()
         runtime = FakeRuntime()
@@ -541,29 +532,26 @@ class TestUseCases:
         with pytest.raises(SessionNotFound):
             GetSession(repo).execute(other_viewer, session.id)
 
-    def test_admin_can_write_only_own_sessions(self) -> None:
-
+    def test_member_can_write_only_own_sessions(self) -> None:
         repo = InMemorySessions()
         owner = self.make_user("member")
-        admin = self.make_user("admin", tenant_id=owner.tenant_id)
+        other = self.make_user("member", tenant_id=owner.tenant_id)
         owner_session = CreateSession(repo).execute(owner)
-        admin_session = CreateSession(repo).execute(admin)
+        other_session = CreateSession(repo).execute(other)
         audit = RecordingAudit()
         guard = SessionAccessGuard(repo, audit)
 
-        assert {s.id for s in ListSessions(repo).execute(admin)} == {
-            owner_session.id,
-            admin_session.id,
-        }
-        assert GetSession(repo).execute(admin, owner_session.id).id == owner_session.id
+        assert [s.id for s in ListSessions(repo).execute(other)] == [other_session.id]
         with pytest.raises(SessionForbidden):
-            SendMessage(repo, FakeRuntime()).execute(admin, owner_session.id, "越权", "req-1")
+            GetSession(repo).execute(other, owner_session.id)
         with pytest.raises(SessionForbidden):
-            guard.require_write(admin, owner_session)
-        assert audit.entries[-1]["detail"] == {"reason": "not_session_owner", "role": "admin"}
+            SendMessage(repo, FakeRuntime()).execute(other, owner_session.id, "越权", "req-1")
+        with pytest.raises(SessionForbidden):
+            guard.require_write(other, owner_session)
+        assert audit.entries[-1]["detail"] == {"reason": "not_session_owner", "role": "member"}
 
-        guard.require_write(admin, admin_session)
+        guard.require_write(other, other_session)
         message, _ = SendMessage(repo, FakeRuntime()).execute(
-            admin, admin_session.id, "自己的会话", "req-2"
+            other, other_session.id, "自己的会话", "req-2"
         )
         assert message.seq == 1

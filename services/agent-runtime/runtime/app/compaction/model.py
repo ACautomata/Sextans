@@ -12,6 +12,8 @@ from runtime.app.archive.model import ArchiveRecord
 from runtime.app.context import ContextBudgetConfigError
 
 PROJECTION_NAMESPACE = uuid5(NAMESPACE_DNS, "sextans.context-projection")
+DEFAULT_TRIGGER_FRACTION = 0.70
+DEFAULT_TAIL_FRACTION = 0.20
 
 
 class CompactionConfigError(ContextBudgetConfigError):
@@ -34,8 +36,8 @@ class CompactionTargetNotFound(Exception):
 class CompactionConfig:
     """Validated configuration for deterministic projection compaction."""
 
-    trigger_fraction: float = 0.70
-    tail_fraction: float = 0.20
+    trigger_fraction: float = DEFAULT_TRIGGER_FRACTION
+    tail_fraction: float = DEFAULT_TAIL_FRACTION
     sync_p95_target_ms: int = 500
     failure_threshold: int = 3
 

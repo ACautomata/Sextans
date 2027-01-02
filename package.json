@@ -4,12 +4,13 @@
   "packageManager": "pnpm@10.12.1",
   "scripts": {
     "dev": "pnpm --filter @sextans/web dev",
-    "build": "pnpm --filter @sextans/web build",
+    "build": "pnpm -r --if-present build",
     "lint": "pnpm -r --if-present lint",
     "test": "pnpm -r --if-present test",
     "typecheck": "pnpm -r --if-present typecheck",
     "e2e": "pnpm --filter @sextans/web e2e",
-    "e2e:smoke": "pnpm --filter @sextans/web e2e:smoke"
+    "e2e:smoke": "pnpm --filter @sextans/web e2e:smoke",
+    "dev:admin": "pnpm --filter @sextans/admin dev"
   },
   "pnpm": {
     "onlyBuiltDependencies": []

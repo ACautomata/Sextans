@@ -278,11 +278,10 @@ export interface SessionWriteAccess {
 }
 
 export function canCreateSession(user: User): boolean {
-  return user.role === "admin" || user.role === "member";
+  return user.role === "member";
 }
 
 export function userRoleLabel(role: string): string {
-  if (role === "admin") return "管理员";
   if (role === "viewer") return "查看者";
   return "成员";
 }
@@ -308,7 +307,7 @@ export function writeAccessReason(access: SessionWriteAccess): string {
     case "viewer":
       return "查看者只读，可浏览任务、证据与团队动态";
     case "not_owner":
-      return "仅任务所有者可操作，管理员只读查看";
+      return "仅任务所有者可操作";
     case "not_active":
       return "会话初始化中";
     default:

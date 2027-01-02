@@ -9,13 +9,19 @@ from uuid import uuid4
 
 import pytest
 from adapter.db.confirmation_repository import DjangoConfirmationRepository
+from adapter.db.identity.models import AdminAccount as AdminAccountRow
 from adapter.db.identity.models import Tenant as TenantRow
 from adapter.db.identity.models import User as UserRow
-from adapter.db.repositories import DjangoAuditRepository, DjangoSessionRepository
+from adapter.db.repositories import (
+    DjangoAdminAccountRepository,
+    DjangoAuditRepository,
+    DjangoSessionRepository,
+)
 from adapter.db.session.management.commands import consume_events
 from adapter.db.session.models import AuditLog as AuditLogRow
 from adapter.db.session.models import ToolCall as ToolCallRow
 from adapter.events.consumer import EventConsumer
+from adapter.web.admin_session import AdminSessionManager
 from application.audit.use_case import AuditRecorder
 from application.session.confirmation import ConfirmationConflict
 from application.session.model import Session
@@ -69,6 +75,17 @@ class TestConsumerAudit:
         session = client.session
         session["user_id"] = str(user.id)
         session.save()
+
+    def create_admin(self, username: str | None = None) -> AdminAccountRow:
+        return AdminAccountRow.objects.using("default").create(
+            username=username or f"admin-{uuid4().hex[:8]}",
+            password_hash=make_password("Admin-passphrase-2026"),
+        )
+
+    def login_admin_client(self, client: Client, admin: AdminAccountRow) -> None:
+        account = DjangoAdminAccountRepository().find_by_id(admin.id)
+        assert account is not None
+        client.cookies["admin_sessionid"] = AdminSessionManager().start(account)
 
     def create_session(self, user: UserRow) -> Session:
         session = Session.create(
@@ -241,10 +258,8 @@ class TestConsumerAudit:
     @pytest.mark.django_db(databases=["default", "session"])
     def test_default_consumer_persists_review_and_failure_audit_for_admin_api(self) -> None:
         tenant = self.create_tenant()
-        other_tenant = self.create_tenant()
         member = self.create_user("member", tenant)
-        admin = self.create_user("admin", tenant)
-        other_admin = self.create_user("admin", other_tenant)
+        admin = self.create_admin()
         session = self.create_session(member)
         artifact_id = uuid4()
         consumer = EventConsumer(group="test-group")
@@ -389,17 +404,16 @@ class TestConsumerAudit:
         assert by_action["tool_call.reviewed"].resource_id is not None
 
         admin_client = Client()
-        self.login_client(admin_client, admin)
+        self.login_admin_client(admin_client, admin)
         listed = admin_client.get("/api/admin/audit-logs?limit=200")
         assert listed.status_code == 200
         entries = listed.json()["entries"]
         assert expected_actions <= {entry["action"] for entry in entries}
-        assert all(entry["tenant_id"] == str(tenant.id) for entry in entries)
+        assert any(entry["tenant_id"] == str(tenant.id) for entry in entries)
 
-        other_client = Client()
-        self.login_client(other_client, other_admin)
-        other_entries = other_client.get("/api/admin/audit-logs?limit=200").json()["entries"]
-        assert not (expected_actions & {entry["action"] for entry in other_entries})
+        denied = Client()
+        self.login_client(denied, member)
+        assert denied.get("/api/admin/audit-logs?limit=200").status_code == 401
 
     @pytest.mark.django_db(databases=["default", "session"])
     def test_consume_events_command_uses_database_audit_recorder(self, monkeypatch) -> None:
@@ -435,7 +449,7 @@ class TestConsumerAudit:
     def test_resume_interrupt_api_records_human_decision_and_actor(self) -> None:
         tenant = self.create_tenant()
         member = self.create_user("member", tenant)
-        admin = self.create_user("admin", tenant)
+        admin = self.create_admin()
         session = self.create_session(member)
         repo = DjangoSessionRepository()
         now = datetime.now(UTC)
@@ -474,7 +488,7 @@ class TestConsumerAudit:
         assert "top_k" not in json.dumps(entry.detail)
 
         admin_client = Client()
-        self.login_client(admin_client, admin)
+        self.login_admin_client(admin_client, admin)
         listed = admin_client.get("/api/admin/audit-logs?action=review.decided")
         assert listed.status_code == 200
         assert [e["actor_id"] for e in listed.json()["entries"]] == [str(member.id)]

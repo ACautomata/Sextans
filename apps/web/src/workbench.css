@@ -1137,3 +1137,58 @@
 .goal-row > div { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .goal-details { white-space: pre-wrap; overflow-wrap: anywhere; }
 .goal-row time { font-size: 12px; color: var(--ink-2); }
+
+.ctx-usage-meter {
+  position: relative;
+  height: 10px;
+  margin: 6px 0 4px;
+  background: var(--paper-2);
+  border: 1px solid var(--rule);
+}
+
+.ctx-usage-fill {
+  display: block;
+  height: 100%;
+  background: var(--ink-2);
+}
+
+.ctx-usage-trigger {
+  position: absolute;
+  top: -3px;
+  bottom: -3px;
+  width: 2px;
+  background: #9b3a2e;
+  transform: translateX(-1px);
+}
+
+.ctx-usage-tail {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: #2f7d5b;
+}
+
+.ctx-compaction-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 4px 8px;
+  margin-top: 4px;
+}
+
+.ctx-field {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-family: var(--sans);
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.ctx-field input {
+  width: 72px;
+  padding: 2px 4px;
+  font-family: var(--sans);
+  font-size: 12px;
+}

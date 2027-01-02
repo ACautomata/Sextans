@@ -178,6 +178,17 @@ class TestExperimentPlanningBaseline:
     def assert_invalid_artifact_type_rejected(self, database: PlanningDatabase) -> None:
         self.assert_artifact_type_rejected(database, "bogus_type")
 
+    @staticmethod
+    def planning_read_members(database: PlanningDatabase) -> set[str]:
+        with psycopg.connect(database.db_dsn()) as conn:
+            rows = conn.execute(
+                "SELECT m.rolname FROM pg_auth_members a"
+                " JOIN pg_roles r ON r.oid = a.roleid"
+                " JOIN pg_roles m ON m.oid = a.member"
+                " WHERE r.rolname = 'mcp_planning_read'"
+            ).fetchall()
+        return {row[0] for row in rows}
+
     def assert_init_scripts_idempotent_and_least_privilege(
         self, database: PlanningDatabase, tmp_path: Path
     ) -> None:
@@ -205,6 +216,11 @@ class TestExperimentPlanningBaseline:
                 "ALTER TABLE session.raw_archive_search_entry OWNER TO control_plane"
             )
 
+        # Roles and their memberships are cluster-global, so a shared server may
+        # carry a legacy mcp_planning_read role from older provisioning. The init
+        # scripts must never grant membership in it (static checks cover creating it).
+        legacy_members_before = self.planning_read_members(database)
+
         three_sql = (INITDB_DIR / "03-existing-database-provisioning.sql").read_text(
             encoding="utf-8"
         )
@@ -222,19 +238,14 @@ class TestExperimentPlanningBaseline:
                 row[0]: (row[1], row[2])
                 for row in conn.execute(
                     "SELECT rolname, rolcanlogin, rolinherit FROM pg_roles"
-                    " WHERE rolname IN ('mcp_numerics', 'mcp_planning', 'mcp_planning_read')"
+                    " WHERE rolname IN ('mcp_numerics', 'mcp_planning')"
                 ).fetchall()
             }
             assert roles == {
                 "mcp_numerics": (True, False),
                 "mcp_planning": (True, False),
             }
-            members = conn.execute(
-                "SELECT count(*) FROM pg_auth_members m"
-                " JOIN pg_roles r ON r.oid = m.roleid"
-                " WHERE r.rolname = 'mcp_planning_read'"
-            ).fetchone()[0]
-            assert members == 0
+        assert self.planning_read_members(database) == legacy_members_before
 
         for role in ("mcp_planning", "mcp_numerics"):
             for denied_sql in (

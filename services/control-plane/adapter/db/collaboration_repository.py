@@ -4,6 +4,7 @@ import json
 from datetime import UTC, datetime
 from uuid import UUID
 
+from application import clock
 from application.collaboration.board_use_case import UpdateBoardTask
 from application.collaboration.model import (
     CollaborationActor,
@@ -31,6 +32,14 @@ from adapter.db.board_repository import DjangoTeamBoardRepository
 from adapter.db.event_repository import DjangoEventRepository
 from adapter.db.session.models import Goal, Session, TaskEventOutbox, TeamTask
 from adapter.db.session.models import Teammate as TeammateRow
+from adapter.db.teammate_cancel import TeammateCancelRequests
+
+TERMINAL_TEAMMATE_STATUSES = frozenset({"completed", "failed", "cancelled"})
+RUNTIME_TERMINAL_STATUSES = {
+    "completed": "completed",
+    "error": "failed",
+    "cancelled": "cancelled",
+}
 
 
 class DjangoTeammateRepository:
@@ -60,6 +69,7 @@ class DjangoTeammateRepository:
                 result=row.result,
                 error=row.error,
                 raw_record_refs=tuple(row.raw_record_refs),
+                retired_by_goal=row.retired_by_goal,
                 created_at=row.created_at,
                 updated_at=row.updated_at,
             ),
@@ -175,6 +185,21 @@ class DjangoTeammateRepository:
             )
         return teammate
 
+    def _save_cancelled(self, row: TeammateRow, teammate: Teammate, now: datetime) -> None:
+        row.status = teammate.progress.status
+        row.retired_by_goal = teammate.progress.retired_by_goal
+        row.updated_at = now
+        row.save(
+            using="session", update_fields=["status", "retired_by_goal", "updated_at"]
+        )
+        TeammateCancelRequests().queue(
+            teammate_id=row.id,
+            tenant_id=row.tenant_id,
+            task_id=row.task_id,
+            run_id=row.run_id,
+            now=now,
+        )
+
     def cancel(
         self, scope: CollaborationScope, teammate_id: UUID, now: datetime
     ) -> Teammate | None:
@@ -192,23 +217,51 @@ class DjangoTeammateRepository:
             )
             if row is None:
                 return None
-            teammate = self._domain(row).finish("cancelled", now=now)
-            if row.status != "cancelled":
-                row.status = teammate.progress.status
-                row.updated_at = now
-                row.save(using="session", update_fields=["status", "updated_at"])
-                TaskEventOutbox.objects.using("session").get_or_create(
-                    idempotency_key=f"teammate-cancel:{row.id}",
-                    defaults={
-                        "id": Uuid7.new(),
-                        "tenant_id": row.tenant_id,
-                        "task_id": row.task_id,
-                        "event_type": "teammate.cancel.requested",
-                        "payload": {"teammate_id": str(row.id), "run_id": row.run_id},
-                        "created_at": now,
-                    },
-                )
+            teammate = self._domain(row).cancel(now)
+            if teammate.progress.status != row.status:
+                self._save_cancelled(row, teammate, now)
             return teammate
+
+    def for_goal(self, goal_id: UUID) -> list[Teammate]:
+        rows = (
+            TeammateRow.objects.using("session")
+            .filter(goal_id=goal_id)
+            .order_by("created_at")
+        )
+        return [self._domain(row) for row in rows]
+
+    def retire_for_goal(self, goal_id: UUID, teammate: Teammate, now: datetime) -> None:
+        """Cancels a teammate for a terminal goal and voids its queued work.
+
+        Besides marking the teammate cancelled and queueing a single runtime cancel,
+        this voids any undelivered teammate run request and any main-run resume
+        request queued for that teammate's confirmation: the goal is over, so those
+        reservations must never wake a run after retirement.
+        """
+        with transaction.atomic(using="session"):
+            row = (
+                TeammateRow.objects.using("session")
+                .select_for_update()
+                .filter(id=teammate.identity.id)
+                .first()
+            )
+            if row is None or self._domain(row).terminal:
+                return
+            ended = self._domain(row).cancel(now, retired_by_goal=True)
+            self._save_cancelled(row, ended, now)
+            TaskEventOutbox.objects.using("session").filter(
+                task_id=row.task_id,
+                event_type="teammate.run.requested",
+                published_at__isnull=True,
+                payload__teammate_id=str(row.id),
+            ).update(published_at=now)
+            TaskEventOutbox.objects.using("session").filter(
+                task_id=row.task_id,
+                event_type="main.run.requested",
+                published_at__isnull=True,
+                payload__request__resume__actor_kind=ActorKind.TEAMMATE,
+                payload__request__resume__actor_id=row.actor_id,
+            ).update(published_at=now)
 
     def get(self, scope: CollaborationScope, teammate_id: UUID) -> Teammate | None:
         row = (
@@ -238,97 +291,122 @@ class TeammateEventProjection:
         self._events = events or DjangoEventRepository()
 
     def handle(self, event) -> None:
-        self._handle(event)
-        if ActorKind.is_teammate(event.data.get("actor_kind")):
-            self._project_team_task(event)
-
-    def _handle(self, event) -> None:
         if not ActorKind.is_teammate(event.data.get("actor_kind")):
             self._record_fact(event)
             return
+        with transaction.atomic(using="session"):
+            row = self._matched_row(event)
+            if row is None:
+                return
+            project_board = self._apply_status(event, row)
+        if project_board:
+            self._project_team_task(event)
+
+    def _matched_row(self, event) -> TeammateRow | None:
         teammate_id = event.data.get("teammate_id") or ActorKind.teammate_id_from_actor_id(
             str(event.data.get("actor_id", ""))
         )
-        with transaction.atomic(using="session"):
-            try:
-                row = (
-                    TeammateRow.objects.using("session")
-                    .select_for_update()
-                    .get(id=UUID(str(teammate_id)), task_id=event.session_id)
-                )
-            except (TeammateRow.DoesNotExist, ValueError):
-                return
-            if row.actor_id != event.data.get("actor_id"):
-                return
-            if row.run_id is not None and row.run_id != event.data.get("run_id"):
-                return
-            if row.status in {"completed", "failed", "cancelled"}:
-                return
-            if event.type == "session.status":
-                status = event.data.get("status")
-                if status == "running":
-                    row.status = "executing"
-                    row.run_id = event.data.get("run_id")
-                elif status == "waiting":
-                    row.status = "waiting"
-                else:
-                    return
-                row.updated_at = datetime.now(UTC)
-                row.save(using="session", update_fields=["status", "run_id", "updated_at"])
-                self._record_fact(event)
-                return
-            if event.type != "run.completed":
-                self._record_fact(event)
-                return
-            status = {
-                "completed": "completed",
-                "error": "failed",
-                "cancelled": "cancelled",
-            }.get(event.data.get("status"))
-            if status is None:
-                if event.data.get("status") == "waiting":
-                    row.status = "waiting"
-                    row.updated_at = datetime.now(UTC)
-                    row.save(using="session", update_fields=["status", "updated_at"])
-                    self._record_fact(event)
-                return
-            row.status = status
-            row.result = event.data.get("summary")
-            row.error = event.data.get("error")
-            row.raw_record_refs = event.data.get("raw_record_refs") or []
-            row.updated_at = datetime.now(UTC)
-            row.save(
-                using="session",
-                update_fields=["status", "result", "error", "raw_record_refs", "updated_at"],
+        try:
+            row = (
+                TeammateRow.objects.using("session")
+                .select_for_update()
+                .get(id=UUID(str(teammate_id)), task_id=event.session_id)
             )
-            ReceiveEvent(self._events).execute(
-                EventInput(
-                    research_task_id=row.task_id,
-                    actor_kind="teammate",
-                    actor_id=row.actor_id,
-                    type=f"teammate.{status}",
-                    correlation_id=row.run_id or str(row.id),
-                    causal_id=event.id,
-                    event_id=f"teammate-terminal:{row.id}",
-                    payload={
-                        "operation_id": str(row.id),
-                        "tool_call_id": row.tool_call_id,
-                        "tool_name": "create_teammate",
-                        "run_id": row.run_id,
-                        "output": {
-                            "teammate": {
-                                "id": str(row.id),
-                                "actor_id": row.actor_id,
-                                "status": row.status,
-                                "result": row.result,
-                                "raw_record_refs": row.raw_record_refs,
-                            }
-                        },
-                        "error": row.error,
-                        "teammate_id": str(row.id),
+        except (TeammateRow.DoesNotExist, ValueError):
+            return None
+        if row.actor_id != event.data.get("actor_id"):
+            return None
+        if row.run_id is not None and row.run_id != event.data.get("run_id"):
+            return None
+        return row
+
+    @staticmethod
+    def _runtime_terminal_status(event) -> str | None:
+        if event.type != "run.completed":
+            return None
+        return RUNTIME_TERMINAL_STATUSES.get(event.data.get("status"))
+
+    def _apply_status(self, event, row: TeammateRow) -> bool:
+        """Applies the event to the teammate row and reports whether to project the board.
+
+        A terminal teammate never revives: only a goal-retired teammate may still turn
+        from cancelled to failed when the runtime reports its run failed.
+        """
+        if row.status in TERMINAL_TEAMMATE_STATUSES:
+            return self._apply_terminal_status(event, row)
+        if event.type == "session.status":
+            status = event.data.get("status")
+            if status == "running":
+                row.status = "executing"
+                row.run_id = event.data.get("run_id")
+            elif status == "waiting":
+                row.status = "waiting"
+            else:
+                return False
+            row.updated_at = clock.CLOCK.now()
+            row.save(using="session", update_fields=["status", "run_id", "updated_at"])
+            self._record_fact(event)
+            return True
+        if event.type != "run.completed":
+            self._record_fact(event)
+            return True
+        status = self._runtime_terminal_status(event)
+        if status is None:
+            if event.data.get("status") == "waiting":
+                row.status = "waiting"
+                row.updated_at = clock.CLOCK.now()
+                row.save(using="session", update_fields=["status", "updated_at"])
+                self._record_fact(event)
+            return True
+        self._finish(row, status, event)
+        return True
+
+    def _apply_terminal_status(self, event, row: TeammateRow) -> bool:
+        status = self._runtime_terminal_status(event)
+        if status is None:
+            return False
+        if row.status == "cancelled" and row.retired_by_goal and status == "failed":
+            self._finish(row, "failed", event)
+        return True
+
+    def _finish(self, row: TeammateRow, status: str, event) -> None:
+        row.status = status
+        row.result = event.data.get("summary")
+        row.error = event.data.get("error")
+        row.raw_record_refs = event.data.get("raw_record_refs") or []
+        row.updated_at = clock.CLOCK.now()
+        row.save(
+            using="session",
+            update_fields=["status", "result", "error", "raw_record_refs", "updated_at"],
+        )
+        ReceiveEvent(self._events).execute(
+            EventInput(
+                research_task_id=row.task_id,
+                actor_kind=ActorKind.TEAMMATE,
+                actor_id=row.actor_id,
+                type=f"teammate.{status}",
+                correlation_id=row.run_id or str(row.id),
+                causal_id=event.id,
+                event_id=f"teammate-terminal:{row.id}",
+                payload={
+                    "operation_id": str(row.id),
+                    "tool_call_id": row.tool_call_id,
+                    "tool_name": "create_teammate",
+                    "run_id": row.run_id,
+                    "output": {
+                        "teammate": {
+                            "id": str(row.id),
+                            "actor_id": row.actor_id,
+                            "status": row.status,
+                            "result": row.result,
+                            "raw_record_refs": row.raw_record_refs,
+                        }
                     },
-                )
+                    "error": row.error,
+                    "teammate_id": str(row.id),
+                },
             )
+        )
 
     def _project_team_task(self, event) -> None:
         teammate_id = event.data.get("teammate_id") or ActorKind.teammate_id_from_actor_id(
@@ -369,9 +447,7 @@ class TeammateEventProjection:
         elif event.type == "session.status" and event.data.get("status") == "running":
             status, result = "executing", None
         elif event.type == "run.completed":
-            status = {"completed": "completed", "error": "failed", "cancelled": "cancelled"}.get(
-                event.data.get("status")
-            )
+            status = RUNTIME_TERMINAL_STATUSES.get(event.data.get("status"))
             result = event.data.get("summary")
         else:
             return

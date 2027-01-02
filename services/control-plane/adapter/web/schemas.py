@@ -16,7 +16,143 @@ class UserSerializer(serializers.Serializer):
     tenant_id = serializers.CharField()
     username = serializers.CharField()
     display_name = serializers.CharField(allow_null=True)
-    role = serializers.ChoiceField(choices=["admin", "member", "viewer"])
+    role = serializers.ChoiceField(choices=["member", "viewer"])
+
+
+class AdminSerializer(serializers.Serializer):
+    id = serializers.CharField()
+    username = serializers.CharField()
+    email = serializers.CharField(allow_null=True)
+    display_name = serializers.CharField(allow_null=True)
+
+
+class AdminEnvelopeSerializer(serializers.Serializer):
+    admin = AdminSerializer()
+
+
+class AdminMeEnvelopeSerializer(serializers.Serializer):
+    admin = AdminSerializer(allow_null=True)
+
+
+class AdminLoginRequestSerializer(serializers.Serializer):
+    username = serializers.CharField()
+    password = serializers.CharField()
+
+
+class AdminBootstrapStatusSerializer(serializers.Serializer):
+    initialized = serializers.BooleanField()
+
+
+class AdminBootstrapRequestSerializer(serializers.Serializer):
+    setup_token = serializers.CharField()
+    username = serializers.CharField()
+    password = serializers.CharField()
+    email = serializers.CharField(required=False, allow_null=True, allow_blank=True)
+    display_name = serializers.CharField(required=False, allow_null=True, allow_blank=True)
+
+
+class AdminBootstrapEnvelopeSerializer(serializers.Serializer):
+    admin = AdminSerializer()
+
+
+class AdminTenantSerializer(serializers.Serializer):
+    id = serializers.CharField()
+    name = serializers.CharField()
+    slug = serializers.CharField()
+
+
+class AdminTenantsEnvelopeSerializer(serializers.Serializer):
+    tenants = AdminTenantSerializer(many=True)
+
+
+class AdminCorpusSerializer(serializers.Serializer):
+    corpus_id = serializers.CharField()
+    name = serializers.CharField()
+    source_type = serializers.ChoiceField(
+        choices=["literature", "patent", "internal_report"]
+    )
+    visibility = serializers.ChoiceField(choices=["tenant", "restricted"])
+    allowed_roles = serializers.ListField(child=serializers.CharField())
+    document_count = serializers.IntegerField()
+
+
+class AdminCorporaEnvelopeSerializer(serializers.Serializer):
+    corpora = AdminCorpusSerializer(many=True)
+
+
+class AdminDocumentSerializer(serializers.Serializer):
+    document_id = serializers.CharField()
+    corpus_id = serializers.CharField()
+    title = serializers.CharField()
+    filename = serializers.CharField()
+    archive_path = serializers.CharField(allow_null=True)
+    archive_filename = serializers.CharField(allow_null=True)
+    status = serializers.ChoiceField(
+        choices=["pending", "parsed", "indexed", "failed", "archived"]
+    )
+    error = serializers.CharField(allow_null=True)
+    version = serializers.IntegerField()
+    created_at = serializers.DateTimeField(allow_null=True)
+    updated_at = serializers.DateTimeField(allow_null=True)
+
+
+class AdminDocumentsEnvelopeSerializer(serializers.Serializer):
+    documents = AdminDocumentSerializer(many=True)
+
+
+class AdminDocumentEnvelopeSerializer(serializers.Serializer):
+    document = AdminDocumentSerializer()
+
+
+class AdminDocumentActionRequestSerializer(serializers.Serializer):
+    tenant_id = serializers.UUIDField()
+
+
+class AdminIngestedDocumentSerializer(serializers.Serializer):
+    document_id = serializers.CharField()
+    title = serializers.CharField()
+    filename = serializers.CharField()
+    status = serializers.ChoiceField(choices=["pending", "skipped"])
+    reason = serializers.CharField(allow_null=True)
+    version = serializers.IntegerField()
+
+
+class AdminArchiveSkipSerializer(serializers.Serializer):
+    path = serializers.CharField()
+    filename = serializers.CharField()
+    reason = serializers.CharField()
+
+
+class AdminArchiveSummarySerializer(serializers.Serializer):
+    filename = serializers.CharField()
+    kind = serializers.ChoiceField(choices=["zip", "tar.gz"])
+
+
+class AdminIngestionRequestSerializer(serializers.Serializer):
+    tenant_id = serializers.UUIDField()
+    corpus_id = serializers.UUIDField(required=False, allow_null=True)
+    corpus_name = serializers.CharField(required=False, allow_blank=True, allow_null=True)
+    visibility = serializers.ChoiceField(
+        choices=["tenant", "restricted"], required=False, default="tenant"
+    )
+    allowed_roles = serializers.ListField(
+        child=serializers.CharField(), required=False
+    )
+    title = serializers.CharField(required=False, allow_blank=True, allow_null=True)
+    title_overrides = serializers.CharField(
+        required=False,
+        allow_blank=True,
+        allow_null=True,
+        help_text="标题覆盖：JSON 对象字符串，键为包内相对路径，值为文档标题。",
+    )
+    file = serializers.FileField()
+
+
+class AdminIngestionEnvelopeSerializer(serializers.Serializer):
+    corpus = AdminCorpusSerializer()
+    documents = AdminIngestedDocumentSerializer(many=True)
+    skipped = AdminArchiveSkipSerializer(many=True)
+    archive = AdminArchiveSummarySerializer(allow_null=True)
 
 
 class ResearchTaskEventRequestSerializer(serializers.Serializer):

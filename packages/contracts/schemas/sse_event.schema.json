@@ -25,7 +25,8 @@
         "operation.completed",
         "goal.changed",
         "team.board.updated",
-        "interface.generated"
+        "interface.generated",
+        "context.usage.updated"
       ],
       "title": "SSEEventType",
       "type": "string"

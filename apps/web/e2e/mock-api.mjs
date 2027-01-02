@@ -52,11 +52,22 @@ const users = {
   viewer: {
     id: "v1", tenant_id: "t1", username: "viewer", display_name: "访客", role: "viewer",
   },
-  admin: {
-    id: "a1", tenant_id: "t1", username: "admin", display_name: "管理账号", role: "admin",
+  otherMember: {
+    id: "u2", tenant_id: "t1", username: "chen", display_name: "陈工", role: "member",
   },
 };
 let currentUser = null;
+const DEFAULT_COMPACTION_SETTINGS = {
+  trigger_fraction: 0.7,
+  tail_fraction: 0.2,
+  default_trigger_fraction: 0.7,
+  default_tail_fraction: 0.2,
+  output_reserve_tokens: 8000,
+  input_budget_tokens: 24000,
+  context_window_tokens: 32000,
+  updated_at: null,
+};
+let compactionSettings = { ...DEFAULT_COMPACTION_SETTINGS };
 let eventSeq = 0;
 let messageSeq = 0;
 let sessionSeq = 1;
@@ -2037,14 +2048,38 @@ const server = http.createServer(async (req, res) => {
     const name = String(body.username || "").toLowerCase();
     currentUser = name.includes("viewer") || name.includes("guest")
       ? users.viewer
-      : name.includes("admin")
-        ? users.admin
+      : name.includes("chen")
+        ? users.otherMember
         : users.member;
     return sendJson(res, 200, { user: currentUser });
   }
   if (method === "POST" && path === "/api/auth/logout") {
     currentUser = null;
     return sendJson(res, 204, null);
+  }
+  if (method === "GET" && path === "/api/compaction-settings") {
+    return sendJson(res, 200, { compaction_settings: compactionSettings });
+  }
+  if (method === "PUT" && path === "/api/compaction-settings") {
+    const body = await readBody(req);
+    const trigger = body.trigger_fraction;
+    const tail = body.tail_fraction;
+    const invalid =
+      typeof trigger !== "number" ? "压缩阈值必须是数值"
+        : typeof tail !== "number" ? "保留比例必须是数值"
+          : trigger <= 0 ? "压缩阈值必须大于 0"
+            : trigger > 1 ? "压缩阈值必须不超过 1"
+              : tail <= 0 ? "保留比例必须大于 0"
+                : tail >= trigger ? "保留比例必须小于压缩阈值"
+                  : null;
+    if (invalid) return sendJson(res, 400, { code: "INVALID_INPUT", message: invalid });
+    compactionSettings = {
+      ...compactionSettings,
+      trigger_fraction: trigger,
+      tail_fraction: tail,
+      updated_at: now(),
+    };
+    return sendJson(res, 200, { compaction_settings: compactionSettings });
   }
   if (method === "GET" && path === "/api/sessions/lineage") {
     return sendJson(res, 200, { roots: lineageTree() });

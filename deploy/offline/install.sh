@@ -212,6 +212,9 @@ reserve_edge_network() {
   export COMPOSE_SUBNET="${subnet}"
   export COMPOSE_IP_RANGE="${ip_range}"
   export WEB_EDGE_IP="${address}"
+  # The admin portal nginx takes the next host address inside the same pinned
+  # subnet, outside the dynamic range that excludes the workbench address.
+  export ADMIN_EDGE_IP="${address%.*}.$(( ${address##*.} + 1 ))"
   local network_name="${COMPOSE_PROJECT_NAME}_${network}"
   if [ "$DRY_RUN" -eq 0 ] && docker network inspect "${network_name}" >/dev/null 2>&1; then
     local existing_ipam=""
@@ -266,9 +269,10 @@ for service in "${MCP_MIGRATION_SERVICES[@]}"; do
 done
 run env COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME}" SEXTANS_VERSION="${SEXTANS_VERSION}" bash -c "cd '${DEPLOY_DIR}' && docker compose -p \"${COMPOSE_PROJECT_NAME}\" exec -T postgres sh -c 'psql -U \"\$POSTGRES_USER\" -d \"\$POSTGRES_DB\" -v ON_ERROR_STOP=1' < '${DEPLOY_DIR}/deploy/compose/initdb/02-runtime-least-privilege.sql'"
 run env COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME}" SEXTANS_VERSION="${SEXTANS_VERSION}" bash -c "cd '${DEPLOY_DIR}' && docker compose -p \"${COMPOSE_PROJECT_NAME}\" up -d --no-build --pull never"
-# nginx resolves its control-plane upstream at startup; recreate web after the
-# full stack is up so it always resolves the current control-plane container.
+# nginx resolves its control-plane upstream at startup; recreate web and admin
+# after the full stack is up so they always resolve the current control-plane container.
 run env COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME}" SEXTANS_VERSION="${SEXTANS_VERSION}" bash -c "cd '${DEPLOY_DIR}' && docker compose -p \"${COMPOSE_PROJECT_NAME}\" up -d --no-build --pull never --no-deps --force-recreate web"
+run env COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME}" SEXTANS_VERSION="${SEXTANS_VERSION}" bash -c "cd '${DEPLOY_DIR}' && docker compose -p \"${COMPOSE_PROJECT_NAME}\" up -d --no-build --pull never --no-deps --force-recreate admin"
 if [ "$SKIP_HEALTH" -eq 0 ]; then
   run env COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME}" SEXTANS_VERSION="${SEXTANS_VERSION}" bash -c "cd '${DEPLOY_DIR}' && python3 deploy/offline/healthcheck.py --timeout '${HEALTH_TIMEOUT}'"
 fi
@@ -277,4 +281,5 @@ run env COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME}" SEXTANS_VERSION="${SEXTAN
 echo "Sextans installed into ${INSTALL_DIR}."
 echo "Configuration: ${INSTALL_DIR}/.env"
 echo "Web UI: http://localhost:8080"
+echo "Admin:  http://localhost:${ADMIN_HOST_PORT:-8081}"
 echo "API:    http://localhost:8000"

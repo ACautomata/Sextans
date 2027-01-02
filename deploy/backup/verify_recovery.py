@@ -241,8 +241,8 @@ class RecoveryVerificationCommand:
             description="Public API and consumer-cursor recovery acceptance"
         )
         parser.add_argument("--api-url", default=os.environ.get("API_URL", "http://127.0.0.1:8000"))
-        parser.add_argument("--username", default=os.environ.get("SMOKE_USERNAME", "admin"))
-        parser.add_argument("--password", default=os.environ.get("SMOKE_PASSWORD", "admin1234"))
+        parser.add_argument("--username", default=os.environ.get("SMOKE_USERNAME", "demo"))
+        parser.add_argument("--password", default=os.environ.get("SMOKE_PASSWORD", "demo1234"))
         parser.add_argument("--task-id", default=os.environ.get("SMOKE_TASK_ID", ""))
         parser.add_argument("--record-id", default="")
         parser.add_argument("--evidence", type=Path)
@@ -314,8 +314,8 @@ class DeliverySmokeCommand:
     def run(self, argv: list[str] | None = None) -> int:
         parser = argparse.ArgumentParser(description="Real public-API backup/recovery fixture")
         parser.add_argument("--api-url", default=os.environ.get("API_URL", "http://127.0.0.1:8000"))
-        parser.add_argument("--username", default=os.environ.get("SMOKE_USERNAME", "admin"))
-        parser.add_argument("--password", default=os.environ.get("SMOKE_PASSWORD", "admin1234"))
+        parser.add_argument("--username", default=os.environ.get("SMOKE_USERNAME", "demo"))
+        parser.add_argument("--password", default=os.environ.get("SMOKE_PASSWORD", "demo1234"))
         parser.add_argument("--timeout", type=float, default=300)
         parser.add_argument("--with-confirmation", action="store_true")
         parser.add_argument("--compose-file", type=Path)

@@ -311,6 +311,15 @@ it("shows the goal reply and restores earlier revisions without resuming a pause
   expect(screen.getByRole("button", { name: "恢复目标" })).toBeVisible();
 });
 
+it("shows the remaining retry seconds and attempt while the goal backs off", async () => {
+  const goal = { id: "g-backoff", objective: "检索论文", revision: 1, status: "running",
+    notice: "运行失败（TIMEOUT），60 秒后第 1 次重试。",
+    retry_in_seconds: 42, retry_attempt: 1 };
+  const api = fakeApi({ listGoals: vi.fn().mockResolvedValue([goal]) });
+  render(<Workspace api={api} user={user} onLogout={vi.fn()} />);
+  expect(await screen.findByText(/第 1 次重试 · 剩余 42 秒/)).toBeVisible();
+});
+
 it("restores the reason for an automatic pause and allows explicit resume", async () => {
   const goal = { id: "g", objective: "检索论文", revision: 1, status: "paused",
     notice: "连续 5 轮没有新证据或结论，目标已暂停。请调整策略后恢复。" };

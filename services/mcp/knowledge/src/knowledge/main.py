@@ -15,9 +15,14 @@ from starlette.routing import Mount, Route
 
 from knowledge.adapter.db.postgres import PostgresKnowledgeRepository
 from knowledge.adapter.embedding.provider import ProviderEmbedder
+from knowledge.adapter.http.internal_api import KnowledgeInternalApi
 from knowledge.adapter.llm.rewriter import LlmQueryRewriter
-from knowledge.adapter.storage.minio import MinioReadinessProbe
+from knowledge.adapter.parsers.registry import KnowledgeParserRegistry
+from knowledge.adapter.storage.minio import MinioObjectStore, MinioReadinessProbe
 from knowledge.application.knowledge.embedding import TextEmbedder
+from knowledge.application.knowledge.ingestion import IngestionCollaborators
+from knowledge.application.knowledge.object_store import ObjectStore
+from knowledge.application.knowledge.parser import ParserRegistry
 from knowledge.application.knowledge.repository import RepositoryHandle
 from knowledge.application.knowledge.retriever import (
     QueryRewriter,
@@ -42,9 +47,28 @@ class KnowledgeApplication:
         rewriter: QueryRewriter | None = None,
         llm_provider: LLMProvider | None = None,
         minio_probe: Callable[[], bool] | None = None,
+        object_store: ObjectStore | None = None,
+        parser_registry: ParserRegistry | None = None,
     ) -> None:
         self._settings = settings
         self._minio_probe = minio_probe
+        storage = settings.storage
+        resolved_store = (
+            object_store
+            if object_store is not None
+            else MinioObjectStore(
+                storage.minio_endpoint,
+                storage.minio_access_key,
+                storage.minio_secret_key,
+                storage.minio_bucket,
+                storage.minio_secure,
+            )
+        )
+        resolved_parsers = (
+            parser_registry
+            if parser_registry is not None
+            else KnowledgeParserRegistry.create()
+        )
         self._metrics = ServiceMetrics(
             service=os.environ.get("SERVICE_NAME", "knowledge"),
             version=os.environ.get("SEXTANS_VERSION", "0.1.0"),
@@ -64,6 +88,11 @@ class KnowledgeApplication:
                 rewriter = LlmQueryRewriter(
                     provider.chat_model(ModelPurpose.KNOWLEDGE_SEARCH)
                 )
+        self._collaborators = IngestionCollaborators(
+            object_store=resolved_store,
+            parser_registry=resolved_parsers,
+            embedder=embedder,
+        )
         engine = RetrievalEngine(
             self._handle,
             embedder,
@@ -78,10 +107,16 @@ class KnowledgeApplication:
                 fallback_enabled=settings.retrieval.fallback_enabled,
             ),
         )
-        self._mcp = KnowledgeMcpServer(self._handle, engine, settings).build()
-        self._mcp_app = self._mcp.http_app(path="/mcp")
+        mcp = KnowledgeMcpServer(self._handle, engine, settings).build()
+        self._mcp_app = mcp.http_app(path="/mcp")
+        internal_api = KnowledgeInternalApi(
+            self._handle,
+            settings,
+            self._collaborators,
+        )
         self.app = Starlette(
             routes=[
+                *internal_api.routes(),
                 Route("/healthz", self.healthz, methods=["GET"]),
                 Route("/readyz", self.readyz, methods=["GET"]),
                 Route("/metrics", self.metrics, methods=["GET"]),

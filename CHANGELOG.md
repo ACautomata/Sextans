@@ -8,6 +8,51 @@ Upgrades only make backward-compatible database changes (add column / dual write
 switch reads, drop later), so rolling back to the previous image package does not
 require down migrations.
 
+## [0.7.0] - 2027-01-02
+
+### Added
+
+- 管理员独立管理端：新增独立前端应用 `apps/admin`（Vite + React 19 + TypeScript，自带路由、页面与构建产物）与由控制面管理 API 生成的客户端包 `packages/admin-api-client`，工作台不再内置管理页面。管理端使用独立的管理员账号表 `admin_account`（独立用户名空间、口令策略与登录锁定，不是工作台用户，也没有工作台角色），登录走 `/api/admin/login`、`/api/admin/logout`、`/api/admin/me`，使用独立会话 cookie `admin_sessionid`；管理端会话访问工作台接口被拒绝，工作台会话访问管理端接口也被拒绝。部署新增 `deploy/compose/nginx/admin.conf` 与 Compose 服务 `admin`（`ADMIN_HOST_PORT` 默认 `8081`，`edge` 网络静态地址 `ADMIN_EDGE_IP` 默认 `172.28.0.3`）（#238）。
+- 首个管理员一次性 setup 口令引导：没有管理员账号时管理端显示引导页，提交控制面启动日志打印的一次性口令创建首个管理员账号；可用 `ADMIN_SETUP_TOKEN` 预先指定口令（不少于 16 字符），否则启动时用安全随机数生成并持久化在 `admin_setup` 表（重启后沿用）。口令校验有限流与失败锁定，并发提交只会创建一个管理员；首个管理员创建后引导永久关闭，后续请求返回「已初始化」（409）。新增管理命令 `admin_setup_token` 查看当前口令，控制面入口脚本启动时自动执行（#238）。
+- 管理端企业文档录入与文档管理：支持单份文档（PDF、Word、Excel、HTML、Markdown）与压缩包（`.zip`、`.tar.gz`、`.tgz`，只解压一层，拒绝嵌套压缩包、路径穿越与符号链接）批量录入语料，新语料 `source_type` 固定为 `internal_report`；按整包大小、解压总量、文件数、单文件大小与压缩比设限（`ADMIN_ARCHIVE_*` / `ADMIN_DOCUMENT_MAX_BYTES`）。文档列表显示状态（待解析 / 已索引 / 失败 / 已下架）、失败原因与来源，支持重试失败文档（重新置为待解析并入队）与下架文档（标记 `archived`，不再参与检索，保留原始文件与切分记录）。录入经 control-plane 管理 API（`/api/admin/tenants`、`/api/admin/corpora`、`/api/admin/documents`、`/api/admin/documents/<id>/retry`、`/api/admin/documents/<id>/unpublish`）转发到 knowledge 服务内部 HTTP 接口（`/internal/corpora`、`/internal/documents`，内部 JWT scope `knowledge:ingest`），控制面不直连 knowledge 数据库（#238）。
+- 管理端只读审计日志页：`GET /api/admin/audit-logs` 改由管理端会话授权，支持按动作、资源类型、资源 id、结果与时间范围筛选并分页；工作台用户（包括原 `admin` 角色）被拒绝（#238）。
+- 用户级上下文压缩设置：新增 `user_compaction_setting` 表与 `GET`/`PUT /api/compaction-settings`，每个用户一份设置（压缩阈值 `trigger_fraction` 与保留比例 `tail_fraction`，校验 `0 < 保留比例 < 压缩阈值 ≤ 100%`），适用于该用户名下全部研发任务；agent-runtime 在每次模型调用前经内部接口（scope `runtime:compaction-settings`）读取并短时缓存，读取失败回退默认 `0.70` / `0.20` 并记警告，不阻塞模型调用（#238）。
+- 上下文用量上报与上下文面板「上下文用量与压缩」块：runtime 在每次模型调用前经内部接口（scope `runtime:context-usage`）上报完整组装提示词的 token 估算（含只读记忆块、工具 schema、消息历史与目标指令前缀），控制面记录并以 SSE 事件 `context.usage.updated` 推送（契约新增 `ContextUsageData` 与 JSON Schema）；上下文面板新增用量进度条、压缩阈值线、保留比例标记与两个可编辑字段，输入预算与上下文窗口只读展示（#238）。
+- 自主目标终态收尾协作者：目标取消或完成时统一收尾名下全部非终态协作者（已创建、等待中、执行中）——已启动的向 runtime 发出取消请求，排队未派发的待投递任务标记为已处理，活跃名额立即释放；完成目标不再因队友待处理的人工确认而拒绝结案，收尾同时作废该协作者尚未投递的队友恢复请求（#262、#256）。
+- 目标恢复后自动消费暂停期间到达的人工确认与计算结果；退避到期后由每秒周期派发自动重试，重试次数耗尽后清除退避状态并暂停目标并给出说明（#262、#256）。
+- 目标条展示重试状态：目标视图新增 `retry_in_seconds` 与 `retry_attempt`，工作台目标条显示「第 N 次重试 · 剩余 M 秒」（#262、#256）。
+
+### Changed
+
+- 工作台角色收缩为 `member` 与 `viewer`：删除登录、OIDC、会话可见范围、协作写入、身份读写与演示种子中的 `admin` 分支；迁移 `0005` 把既有 `admin` 用户改写为 `member`。`seed_demo` 只创建 `demo`（member）与 `viewer`（viewer），不再创建 `admin/admin1234`；`create_tenant_admin` 改为创建租户与管理端管理员账号（不占用工作台角色）；交付验收与冒烟脚本改用 `demo` 账号（#238）。
+- 知识库文档录入路径：不再提供导入与下架 CLI，录入、重试与下架统一走管理端 → control-plane 管理 API → knowledge 内部 HTTP 接口 → 既有 `knowledge-ingest` worker 异步解析、切分、嵌入与索引（#238）。
+- 自主目标完成证据校验只把主助手的人工确认视为阻塞：队友的人工确认属于其自身运行，随目标收尾作废；取消/完成目标后队友的迟到回报不再改写团队看板也不唤醒已取消目标；已取消队友的终态事件投影到团队看板；目标重试退避截止时间改用可注入的 `application.clock` 时间源（#262）。
+- 部署定义：`docker-compose.yml` 新增 `admin` 服务（镜像 `sextans-admin:${SEXTANS_VERSION}`，依赖 control-plane 健康），`TRUSTED_PROXY_CIDRS` 默认推导为 `<WEB_EDGE_IP>/32,<ADMIN_EDGE_IP>/32`；control-plane 读取与 agent-runtime 相同的 `CONTEXT_WINDOW_TOKENS`、`LLM_MAX_OUTPUT_TOKENS`、`CONTEXT_MAX_TOKENS` 用于只读展示输入预算与上下文窗口；knowledge 服务与 control-plane 新增 `KNOWLEDGE_INGEST_SCOPE`，control-plane 新增 `KNOWLEDGE_INTERNAL_URL` 与 `ADMIN_*` 上传/压缩包上限；离线包 `BUILT_IMAGES` 新增 `sextans-admin:${SEXTANS_VERSION}`，安装、升级与回滚脚本把 `admin` 纳入滚动重启与 `--force-recreate` 顺序并导出生效的 `ADMIN_EDGE_IP`（#238）。
+- 客户端与检查：`make api-client` 同时生成 `packages/api-client` 与 `packages/admin-api-client`；`make lint-app`、`make test-app` 与 CI 的 `web` job 覆盖管理端应用与管理端客户端（#238）。
+
+### Removed
+
+- knowledge 服务的 `knowledge-import` 与 `knowledge-archive` CLI 及对应模块与入口；保留 `knowledge-purge` 运维 CLI（#238）。
+- 工作台的 `admin` 角色及其全部权限分支、工作台审计日志入口，以及演示账号 `admin/admin1234`；`TeammateRunRequest` 契约的 `role` 不再接受 `admin`（#238）。
+
+### Fixed
+
+- 修复目标重试次数耗尽后仍残留退避状态的问题：耗尽后清除 `retry_at` 与 `retries` 并暂停目标（#262）。
+- 修复人工确认暂缓收据的消费判定过宽的问题：只有目标门禁（暂停、阻塞或重试退避）可以保持暂缓，恢复后由周期派发消费（#262）。
+- 修复队友待处理的人工确认阻塞已完成目标结案的问题（#262）。
+- 修复上下文用量统计遗漏组装后目标指令前缀的问题（#238）。
+
+### Upgrade notes
+
+- 数据库迁移：控制面 `identity_db` 新增 `0004_usercompactionsetting`（`user_compaction_setting`）与 `0005_adminaccount_adminsetup_remove_user_user_role_valid_and_more`（创建 `admin_account`、`admin_setup`，把既有 `user.role='admin'` 改写为 `member` 并把角色约束收紧为 `member` / `viewer`）；`session_db` 新增 `0002_teammate_retired_by_goal`（`teammate.retired_by_goal`）。`upgrade.sh` 仍先对 `default` 与 `session` 数据库执行控制面 `python manage.py migrate` 再滚动重启，无需手工 SQL，也不要跳过迁移直接启动新镜像。
+- 新增 Compose 服务 `admin` 与 nginx 配置 `deploy/compose/nginx/admin.conf`：镜像 `sextans-admin:${SEXTANS_VERSION}`，入口 `http://127.0.0.1:8081`（`ADMIN_HOST_PORT` 默认 `8081`），`edge` 网络静态地址 `ADMIN_EDGE_IP` 默认 `172.28.0.3`。`ADMIN_EDGE_IP` 须位于 `COMPOSE_SUBNET` 内、`COMPOSE_IP_RANGE` 之外且不同于 `WEB_EDGE_IP`；`TRUSTED_PROXY_CIDRS` 默认改为 `<WEB_EDGE_IP>/32,<ADMIN_EDGE_IP>/32`（默认 `172.28.0.2/32,172.28.0.3/32`），若既有 `.env` 手工写过只含工作台 nginx 的旧值须补入管理端 nginx 地址。新增 `admin` 的静态地址会被 `upgrade.sh` / `rollback.sh` 判为拓扑变化，按既有流程 `down --remove-orphans` 重建 `edge` 网络并依次 `--force-recreate web` 与 `--force-recreate admin`（短暂停服，数据卷保留）。
+- 离线包与镜像：`build_package.sh` 的 `BUILT_IMAGES` 新增 `sextans-admin:${SEXTANS_VERSION}`，构建机须先构建管理端镜像，离线包与 `manifest.json` 的镜像清单随之为 14 个内置镜像。
+- 新增环境变量：`ADMIN_HOST_PORT`、`ADMIN_EDGE_IP`、`ADMIN_SETUP_TOKEN`、`KNOWLEDGE_INTERNAL_URL`、`KNOWLEDGE_INGEST_SCOPE`、`ADMIN_DOCUMENT_MAX_BYTES`、`ADMIN_ARCHIVE_MAX_BYTES`、`ADMIN_ARCHIVE_MAX_EXTRACTED_BYTES`、`ADMIN_ARCHIVE_MAX_FILES`、`ADMIN_ARCHIVE_MAX_FILE_BYTES`、`ADMIN_ARCHIVE_MAX_COMPRESSION_RATIO`。`.env` 不会被包覆盖，须对照同步后的 `.env.example` 手工补入。control-plane 现在也读取 `CONTEXT_WINDOW_TOKENS`、`LLM_MAX_OUTPUT_TOKENS`、`CONTEXT_MAX_TOKENS`（默认 `32000` / `8000` / `24000`，须满足输入预算加输出预留不超过上下文窗口），与 agent-runtime 共用同一组变量与默认值；上下文面板只读展示的输入预算与窗口即来自这三个变量。
+- 管理员账号与引导：升级后原有工作台 `admin` 用户已变为 `member`，不再拥有管理权限。首个管理员可通过管理端引导页创建（口令取自控制面启动日志「管理员引导一次性 setup 口令」，或 `docker compose -p <project> exec control-plane python manage.py admin_setup_token`，也可预先设置 `ADMIN_SETUP_TOKEN`），或用 `create_tenant_admin` 管理命令创建（现创建的是管理端管理员账号）；演示种子不再提供 `admin/admin1234`。
+- 管理端入口与授权：`GET /api/admin/audit-logs` 改由管理端会话授权，工作台用户会被拒绝；管理端使用独立会话 cookie `admin_sessionid`，管理员账号不能登录工作台。
+- 运维 CLI：`knowledge-import` 与 `knowledge-archive` 已删除，文档录入、重试与下架改在管理端完成；`knowledge-purge` 保留。
+- 回滚：新增表与列对 `0.6.0` 镜像无害且回滚不执行 down migration，但迁移 `0005` 把原 `admin` 用户改写为 `member` 的数据变更不会随回滚恢复，需要原角色时请手工改回；旧镜像也不会使用管理端相关表。
+
 ## [0.6.0] - 2027-01-02
 
 ### Added

@@ -50,6 +50,9 @@ class AuditAction(StrEnum):
     SKILL_DEACTIVATED = "skill.deactivated"
     PERMISSION_DENIED = "permission.denied"
     ADMIN_AUDIT_VIEWED = "admin.audit_viewed"
+    DOCUMENT_INGESTED = "admin.document_ingested"
+    DOCUMENT_RETRIED = "admin.document_retried"
+    DOCUMENT_UNPUBLISHED = "admin.document_unpublished"
 
 
 @dataclass(frozen=True)
@@ -89,5 +92,15 @@ class AuditQuery:
     resource_type: str | None = None
     resource_id: UUID | None = None
     outcome: str | None = None
+    created_from: datetime | None = None
+    created_to: datetime | None = None
     limit: int = 50
     offset: int = 0
+
+    def __post_init__(self) -> None:
+        if (
+            self.created_from is not None
+            and self.created_to is not None
+            and self.created_from > self.created_to
+        ):
+            raise AuditError("created_from must not be after created_to")

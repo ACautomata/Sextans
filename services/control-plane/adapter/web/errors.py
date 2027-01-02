@@ -4,6 +4,10 @@ import logging
 from datetime import UTC, datetime
 from math import ceil
 
+from application.admin_identity.model import (
+    AdminLocked,
+    InvalidAdminCredentials,
+)
 from application.archive.exceptions import (
     RawArchiveUnavailable,
     RawRecordIntegrityError,
@@ -17,7 +21,16 @@ from application.artifact.model import (
     UnsupportedArtifactType,
 )
 from application.audit.model import AuditForbidden
+from application.compaction.model import InvalidCompactionSettings
 from application.identity.model import AccountLocked, InvalidCredentials
+from application.ingestion.model import (
+    CorpusNotFound,
+    DocumentNotFound,
+    DocumentStateConflict,
+    InvalidEnterpriseDocument,
+    KnowledgeIngestionUnavailable,
+    TenantNotFound,
+)
 from application.session.confirmation import ConfirmationOutsideTask
 from application.session.model import (
     InterruptNotPending,
@@ -65,11 +78,11 @@ ApiErrorResponse = ApiErrorEnvelopeWriter()
 class ApiExceptionHandler:
     def __call__(self, exc, context):
         request = context.get("request")
-        if isinstance(exc, InvalidCredentials):
+        if isinstance(exc, (InvalidCredentials, InvalidAdminCredentials)):
             return ApiErrorResponse.build(
                 ErrorCode.UNAUTHENTICATED, str(exc), status.HTTP_401_UNAUTHORIZED, request
             )
-        if isinstance(exc, AccountLocked):
+        if isinstance(exc, (AccountLocked, AdminLocked)):
             response = ApiErrorResponse.build(
                 ErrorCode.ACCOUNT_LOCKED,
                 "登录失败次数过多，账号已暂时锁定",
@@ -145,6 +158,29 @@ class ApiExceptionHandler:
         ):
             return ApiErrorResponse.build(
                 ErrorCode.INVALID_INPUT, str(exc), status.HTTP_400_BAD_REQUEST, request
+            )
+        if isinstance(exc, InvalidCompactionSettings):
+            return ApiErrorResponse.build(
+                ErrorCode.INVALID_INPUT, str(exc), status.HTTP_400_BAD_REQUEST, request
+            )
+        if isinstance(exc, InvalidEnterpriseDocument):
+            return ApiErrorResponse.build(
+                ErrorCode.INVALID_INPUT, exc.message, status.HTTP_400_BAD_REQUEST, request
+            )
+        if isinstance(exc, (TenantNotFound, CorpusNotFound, DocumentNotFound)):
+            return ApiErrorResponse.build(
+                ErrorCode.NOT_FOUND, exc.message, status.HTTP_404_NOT_FOUND, request
+            )
+        if isinstance(exc, DocumentStateConflict):
+            return ApiErrorResponse.build(
+                ErrorCode.CONFLICT, exc.message, status.HTTP_409_CONFLICT, request
+            )
+        if isinstance(exc, KnowledgeIngestionUnavailable):
+            return ApiErrorResponse.build(
+                ErrorCode.UPSTREAM_UNAVAILABLE,
+                exc.message,
+                status.HTTP_503_SERVICE_UNAVAILABLE,
+                request,
             )
         if isinstance(exc, RuntimeRateLimited):
             response = ApiErrorResponse.build(

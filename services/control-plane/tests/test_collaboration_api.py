@@ -186,7 +186,7 @@ class TestCollaborationApi:
         assert Teammate.objects.using("session").count() == 1
 
     @pytest.mark.django_db(databases=["default", "session"])
-    def test_viewer_admin_other_owner_tool_escalation_and_capacity_are_denied(self) -> None:
+    def test_viewer_other_owner_tool_escalation_and_capacity_are_denied(self) -> None:
         task_id, tenant_id, user_id, _ = self.make_task()
         viewer = self.call_create(task_id, tenant_id, user_id, role="viewer")
         assert viewer.status_code == 403
@@ -195,8 +195,10 @@ class TestCollaborationApi:
         Session.objects.using("session").filter(id=other_task_id).update(
             tenant_id=tenant_id, user_id=other_user_id
         )
-        admin = self.call_create(other_task_id, tenant_id, user_id, role="admin", key="admin-other")
-        assert admin.status_code == 403
+        other_owner = self.call_create(
+            other_task_id, tenant_id, user_id, role="member", key="member-other"
+        )
+        assert other_owner.status_code == 403
 
         assert self.call_create(task_id, tenant_id, user_id, key="active-1").status_code == 202
 

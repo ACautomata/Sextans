@@ -1,22 +1,23 @@
 from __future__ import annotations
 
 import pytest
-from application.identity.model import InvalidIdentityInput, Tenant, User
+from application.admin_identity.model import AdminAccount
+from application.admin_identity.use_case import CreateTenantAdmin
+from application.identity.model import InvalidIdentityInput, Tenant
 from application.identity.password import PasswordPolicy
-from application.identity.use_case import CreateTenantAdmin
 
 
 class RecordingTenantProvisioningRepository:
     def __init__(self) -> None:
-        self.created: list[tuple[Tenant, User]] = []
+        self.created: list[tuple[Tenant, AdminAccount]] = []
 
     def find_tenant_by_slug(self, slug: str) -> Tenant | None:
         return None
 
-    def find_by_username(self, username: str) -> User | None:
+    def find_by_username(self, username: str) -> AdminAccount | None:
         return None
 
-    def create_tenant_admin(self, tenant: Tenant, admin: User) -> None:
+    def create_tenant_admin(self, tenant: Tenant, admin: AdminAccount) -> None:
         self.created.append((tenant, admin))
 
 
@@ -41,7 +42,9 @@ class TestCreateTenantAdminPasswordPolicy:
         tenant_slug: str = "acme-materials-co",
         tenant_name: str = "艾克米材料",
         policy: PasswordPolicy | None = None,
-    ) -> tuple[RecordingTenantProvisioningRepository, RecordingPasswordHasher, Tenant, User]:
+    ) -> tuple[
+        RecordingTenantProvisioningRepository, RecordingPasswordHasher, Tenant, AdminAccount
+    ]:
         repository = RecordingTenantProvisioningRepository()
         hasher = RecordingPasswordHasher()
         use_case = CreateTenantAdmin(repository, hasher, policy=policy)
@@ -82,7 +85,8 @@ class TestCreateTenantAdminPasswordPolicy:
 
         assert len(repository.created) == 1
         assert repository.created[0] == (tenant, admin)
-        assert admin.role == "admin"
+        assert admin.username == "admin-user-001"
+        assert admin.email is None
         assert hasher.hashed_inputs == [password]
         assert admin.password_hash == "encoded-password-1"
         assert admin.password_hash != password

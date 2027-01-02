@@ -66,7 +66,7 @@ class TeammateRunRequest(BaseModel):
     actor_id: str
     tenant_id: UUID
     user_id: UUID
-    role: Literal["admin", "member", "viewer"]
+    role: Literal["member", "viewer"]
     name: str
     task: str
     tools: list[str] = Field(default_factory=list)
