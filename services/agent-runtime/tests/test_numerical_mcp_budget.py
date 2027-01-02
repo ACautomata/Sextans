@@ -23,7 +23,6 @@ EXISTING_SERVERS = (
     "formulation",
     "collaboration",
     "templates",
-    "memory",
 )
 
 NEW_TOOL_NAMES = (
@@ -50,7 +49,7 @@ class TestNumericalMcpBudgetConfig:
         assert settings.mcp_planning_url.endswith("/mcp")
 
         configs = self.server_map(settings)
-        assert len(configs) == 9
+        assert len(configs) == 8
         for name in EXISTING_SERVERS:
             assert name in configs
 
@@ -69,7 +68,7 @@ class TestNumericalMcpBudgetConfig:
         # Existing server timeouts and global budget are unchanged.
         assert configs["properties"].timeout_seconds == 30.0
         assert configs["knowledge"].timeout_seconds == 35.0
-        for name in ("compound", "formulation", "collaboration", "templates", "memory"):
+        for name in ("compound", "formulation", "collaboration", "templates"):
             assert configs[name].timeout_seconds == 10.0
         for name in EXISTING_SERVERS:
             assert configs[name].call_budget_seconds == 40.0

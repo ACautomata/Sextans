@@ -175,7 +175,7 @@ python3 deploy/backup/verify_recovery.py --create-smoke \
   --verify-continued-work
 ```
 
-`delivery_demo` 是显式选择的确定性开发/验收脚本，不影响默认模型行为。它通过现有 MCP 和 API 调用写入工具原始结果、热点笔记及索引、协作者任务。验收比对 raw record 的公开列表、详情、原始字节、SHA256、字节数、完整性与序号，以及热点笔记历史、索引和协作者；`--with-confirmation` 还会通过公开 API 确认真实主助手 gate，并用同一幂等键重放，要求回执一致。恢复后除公开 raw/记忆/协作证据外，还比对 `ReviewConfirmation`、`InterruptResume`、actor/work operation 与已投递 lease，并通过真实 `PostgresOperationStore` 和 `OperationResumeReceiptStore` 重读回执、尝试重复 claim；已投递 lease 必须拒绝再次投递。随后通过真实消费者事务重放一个已处理事件，要求 Inbox/Outbox、消息、工具调用、确认回执和终态 operation 计数均不变；`--verify-continued-work` 继续创建并完成新工作，再次验证无重复外部效果。
+`delivery_demo` 是显式选择的确定性开发/验收脚本，不影响默认模型行为。它通过现有 MCP 和 API 调用写入工具原始结果、记忆卡片与协作者任务。验收比对 raw record 的公开列表、详情、原始字节、SHA256、字节数、完整性与序号，以及记忆卡片和协作者；`--with-confirmation` 还会通过公开 API 确认真实主助手 gate，并用同一幂等键重放，要求回执一致。恢复后除公开 raw/记忆/协作证据外，还比对 `ReviewConfirmation`、`InterruptResume`、actor/work operation 与已投递 lease，并通过真实 `PostgresOperationStore` 和 `OperationResumeReceiptStore` 重读回执、尝试重复 claim；已投递 lease 必须拒绝再次投递。随后通过真实消费者事务重放一个已处理事件，要求 Inbox/Outbox、消息、工具调用、确认回执和终态 operation 计数均不变；`--verify-continued-work` 继续创建并完成新工作，再次验证无重复外部效果。
 
 ### 最终树隔离验收脚本（privileged environment）
 
@@ -207,8 +207,8 @@ python3 deploy/backup/verify_recovery.py --create-smoke \
 - raw archive 是 append-only。恢复不更新已确认 raw 内容、哈希或序号，不删除 trajectory，不用 Redis 过期策略做保留政策。对账会报告缺失、长度/哈希异常、无引用 final 对象和过期 staging 对象；自动删除不属于恢复操作。
 - `ARCHIVE_WARNING_BYTES` 和 `ARCHIVE_FAIL_CLOSED_BYTES` 均为显式新写入硬门槛；到达 warning 即停止新写入并报警，fail-closed 是更严重状态。须由运维扩容并重新评估阈值，不能通过静默删除档案解除。
 - 恢复是对所选备份的时间回退。备份后的数据可能不再出现在恢复后的数据库；对象镜像中保留的较新对象会作为 orphan 异常处理，不能擅自重新关联。失败回滚只回退 PostgreSQL/Redis 快照，必须保留日志和对象 manifest 由人工分析。
-- 已有数据库的 initdb 不会自动执行。升级脚本先执行 raw archive 与 memory 索引迁移，再重放幂等的 `02-runtime-least-privilege.sql`。跨 schema 授权由表所有者完成，memory 角色仅有必要的 raw SELECT，无更新/删除权限。
+- 已有数据库的 initdb 不会自动执行。升级脚本先执行控制面迁移与 raw archive 相关迁移，再重放幂等的 `02-runtime-least-privilege.sql`。控制面与 agent-runtime 共享 `sextans` 库，schema 隔离。
 - runtime 的 `operation_event_receipt` / `operation_delivery_receipt` 仅保存工具幂等和投递回执，不是 raw archive。外部 operation 身份采用使用 `ON UPDATE CASCADE` 保留这些引用；旧镜像回滚时只能删除仍为未决占位的记录及其 runtime 回执，不能删除已接受或已完成的 operation。Redis 使用项目独立的 `redisdata` 卷做失败回滚快照，不作为档案事实源。
 - 升级或恢复后必须运行 `docker compose -p "$COMPOSE_PROJECT_NAME" -f "$COMPOSE_FILE" --profile operations run --rm --no-deps operations`，验证缺失服务、bucket 实际 put/get、对象对账、容量和持久化投递状态。`operations-exporter` 只发布元数据指标，不发布 payload、prompt、记忆摘要、SQL 或团队任务正文。
 
-离线包包含 `sextans-operations` 镜像、所有 init/迁移 SQL、运维与恢复脚本。空库安装先执行 control-plane 迁移，再启动 memory 等迁移服务。旧库升级必须保留数据卷，不能用空库重建代替升级测试。
+离线包包含 `sextans-operations` 镜像、所有 init/迁移 SQL、运维与恢复脚本。空库安装先执行 control-plane 迁移，再启动其余 MCP 等迁移服务。旧库升级必须保留数据卷，不能用空库重建代替升级测试。

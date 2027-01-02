@@ -17,7 +17,6 @@ DEFAULT_SERVICES = [
     "knowledge",
     "formulation-rules",
     "experiment-templates",
-    "memory",
     "numerics",
     "planning",
     "solver-worker",

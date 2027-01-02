@@ -64,11 +64,6 @@ class TestIssue124ArchiveDelivery:
             "GRANT SELECT ON session.tool_call, session.artifact, session.session "
             "TO agent_runtime" in sql
         )
-        assert "GRANT USAGE ON SCHEMA mcp_memory TO agent_runtime" in sql
-        assert (
-            "GRANT SELECT ON mcp_memory.hot_note_current, mcp_memory.memory_index_revision "
-            "TO agent_runtime" in sql
-        )
         session_migration = normalized(
             "services/control-plane/adapter/db/session/migrations/"
             "0001_initial.py"
@@ -77,19 +72,12 @@ class TestIssue124ArchiveDelivery:
             "GRANT SELECT ON session.tool_call, session.artifact, session.session "
             "TO agent_runtime" in session_migration
         )
-        memory_migration = normalized(
-            "services/mcp/memory/migrations/versions/0003_authoritative_read_grants.py"
-        )
-        assert (
-            "GRANT SELECT ON mcp_memory.hot_note_current, mcp_memory.memory_index_revision "
-            "TO agent_runtime" in memory_migration
-        )
 
-    def test_archive_and_memory_health_are_readiness_checks_not_liveness_only(self) -> None:
+    def test_archive_health_is_a_readiness_check_not_liveness_only(self) -> None:
         compose = yaml.safe_load((ROOT / "docker-compose.yml").read_text())
-        for service, port in (("agent-runtime", 8001), ("memory", 8007)):
-            command = compose["services"][service]["healthcheck"]["test"][-1]
-            assert f"localhost:{port}/readyz" in command
+        command = compose["services"]["agent-runtime"]["healthcheck"]["test"][-1]
+        assert "localhost:8001/readyz" in command
+        assert "memory" not in compose["services"]
         assert (ROOT / "deploy/compose/initdb/02-runtime-least-privilege.sql").exists()
 
     def test_control_plane_reconciliation_recurses_into_object_prefixes(self) -> None:

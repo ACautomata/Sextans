@@ -24,8 +24,6 @@ from langchain_core.messages import (
     ToolMessage,
 )
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
-from memory.config import Settings as MemorySettings
-from memory.main import MemoryApplication
 from psycopg.rows import dict_row
 from psycopg_pool import AsyncConnectionPool
 from runtime.app.archive.postgres import PostgresArchiveRecorder
@@ -39,7 +37,6 @@ from runtime.app.gate.idempotency import InMemoryIdempotencyStore
 from runtime.app.graph import ReActGraph
 from runtime.app.llm import ScriptedToolModel
 from runtime.app.main import RuntimeApplication
-from runtime.app.mcp.client import McpServerConfig, McpToolClient, McpToolRegistry
 from runtime.app.metrics import RuntimeMetrics
 from runtime.app.operations import InMemoryOperationStore
 from runtime.app.projection_store import (
@@ -53,7 +50,7 @@ from runtime.app.review.rules import DeterministicReviewRules
 from runtime.app.runner import RunOrchestrator
 from runtime.app.skills.catalog import ToolCatalog
 from runtime.app.skills.registry import SkillRegistry
-from runtime.app.tools import ToolContext, ToolInvoker
+from runtime.app.tools import ToolContext
 from sextans.common import InternalToken
 from sextans.contracts import (
     InterruptAction,
@@ -64,10 +61,7 @@ from sextans.contracts import (
     RuntimeResumeRequest,
     RuntimeRunRequest,
 )
-from test_collaboration_mcp import LiveHttpService
 from testsupport.rbac_fixtures import tenants, users
-
-from services.control_plane_test_database import ControlPlaneTestDatabase
 
 LEDGER_UPDATE_OLD = "固化温度不得超过 60 度。"
 LEDGER_UPDATE_NEW = "固化温度上限调整为 85 度。"
@@ -218,20 +212,6 @@ class PendingPropertiesTool:
             "operation_id": f"op-{context.tool_call_id}",
             "correlation_id": context.tool_call_id,
         }
-
-
-class RecordingMcpInvoker:
-    def __init__(
-        self, name: str, inner: ToolInvoker, log: list[tuple[str, dict[str, Any]]]
-    ) -> None:
-        self.name = name
-        self.inner = inner
-        self.log = log
-
-    async def invoke(self, args: dict[str, Any], context: ToolContext) -> dict[str, Any]:
-        result = await self.inner.invoke(args, context)
-        self.log.append((self.name, result))
-        return result
 
 
 class ModelScript:
@@ -398,7 +378,7 @@ class PrometheusText:
 
 
 class PgRig:
-    """One full ReActGraph/RunOrchestrator + Postgres + live Memory MCP stack."""
+    """One full ReActGraph/RunOrchestrator + Postgres stack."""
 
     def __init__(self, pools: dict[str, Any], meta: dict[str, Any]) -> None:
         self.pools = pools
@@ -410,7 +390,6 @@ class PgRig:
         self.script = ModelScript()
         self.budget: ContextBudget
         self.runtime_app: RuntimeApplication
-        self.mcp_outputs: list[tuple[str, dict[str, Any]]] = []
 
     @property
     def session_id(self) -> UUID:
@@ -427,11 +406,6 @@ class PgRig:
     @property
     def checks(self) -> PromptContractChecks:
         return self.meta["checks"]
-
-    def last_mcp(self, name: str) -> dict[str, Any]:
-        matches = [payload for tool, payload in self.mcp_outputs if tool == name]
-        assert matches, f"no MCP invocation recorded for {name}"
-        return matches[-1]
 
     def run_request(
         self,
@@ -532,14 +506,6 @@ class PgRig:
         assert response.status_code == 200
         return response.text
 
-    async def memory_metrics_text(self) -> str:
-        live: LiveHttpService | None = self.meta.get("memory_live")
-        assert live is not None
-        async with httpx.AsyncClient() as client:
-            response = await client.get(f"{live.base_url}/metrics")
-        assert response.status_code == 200
-        return response.text
-
     async def archive_records(
         self, kind: str | None = None, session_id: UUID | None = None
     ) -> list[Any]:
@@ -549,9 +515,6 @@ class PgRig:
         return [record for record in records if record.kind == kind]
 
     async def close(self) -> None:
-        live: LiveHttpService | None = self.meta.get("memory_live")
-        if live is not None:
-            await live.stop()
         for key in ("cp_pool", "archive_pool"):
             pool = self.pools.get(key)
             if pool is not None:
@@ -579,7 +542,6 @@ class RigFactory:
         max_result_chars: int = 1200,
         active_skills: tuple[str, ...] = (),
         inject_probes: bool = True,
-        with_memory: bool = True,
         with_db_session: bool = True,
         retention_max_chars: int | None = None,
     ) -> PgRig:
@@ -633,7 +595,6 @@ class RigFactory:
         session_id = uuid4()
         tenant_id = uuid4()
         user_id = uuid4()
-        memory_live: LiveHttpService | None = None
         if with_db_session:
             seeder = SessionOrmSeeder()
             member = await sync_to_async(
@@ -645,33 +606,6 @@ class RigFactory:
                 session_id, tenant_id, user_id
             )
 
-        if with_memory:
-            memory_url = (
-                f"postgresql://{ControlPlaneTestDatabase.memory_role}:"
-                f"{ControlPlaneTestDatabase.memory_role_password}@"
-                f"{self.host}:{self.port}/{self.dbname}"
-            )
-            memory_app = MemoryApplication(
-                MemorySettings(
-                    database_url=memory_url,
-                    internal_jwt_secret=secret,
-                    archive_search_mode="bigram",
-                )
-            )
-            memory_live = LiveHttpService(memory_app.app, lifespan="on")
-            await memory_live.start()
-            mcp_client = McpToolClient(
-                McpServerConfig(
-                    name="memory",
-                    url=f"{memory_live.base_url}/mcp",
-                    scope="mcp:memory",
-                    timeout_seconds=20.0,
-                    max_retries=0,
-                ),
-                secret,
-            )
-            discovered = await McpToolRegistry([mcp_client], catalog).discover()
-
         rig = PgRig(
             pools={"cp_pool": cp_pool, "archive_pool": archive_pool},
             meta={
@@ -681,7 +615,6 @@ class RigFactory:
                 "active_skills": active_skills,
                 "catalog_names": catalog_names,
                 "runtime_settings": runtime_settings,
-                "memory_live": memory_live,
                 "checks": PromptContractChecks(budget, max_tokens),
             },
         )
@@ -690,10 +623,6 @@ class RigFactory:
         rig.budget = budget
         rig.meta["filler"] = filler
         rig.meta["pending"] = pending_tool
-
-        if with_memory:
-            for name, mcp_tool in discovered.items():
-                tools[name] = RecordingMcpInvoker(name, mcp_tool, rig.mcp_outputs)
 
         model = rig.script.build_model()
         policy = ReviewPolicy(DeterministicReviewRules.default(skills, catalog))
@@ -792,7 +721,6 @@ class TestLongSessionChainAcceptance:
             max_tokens=12000,
             max_result_chars=1200,
             active_skills=(),
-            with_memory=False,
         )
         sid = rig.session_id
         thread_id = str(sid)
@@ -1228,8 +1156,7 @@ class TestAdrMetricAcceptance:
                 max_result_chars=1500,
                 active_skills=(),
                 inject_probes=True,
-                with_memory=False,
-                with_db_session=False,
+                    with_db_session=False,
             )
             checks: PromptContractChecks = rig.checks
             await rig.run_turn("耐候涂层配方长期验证任务启动。", tag=f"s{seed}-open")

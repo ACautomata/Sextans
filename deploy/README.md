@@ -26,7 +26,6 @@
 | `knowledge` | 8004 | 内部 | 知识库 MCP |
 | `formulation-rules` | 8005 | 内部 | 配方规则库 MCP |
 | `experiment-templates` | 8006 | 内部 | 实验模板库 MCP |
-| `memory` | 8007 | 内部 | 独立记忆 MCP（显式、版本化热点笔记，无自动召回或 SQL 执行） |
 | `numerics` | 8014 | 内部 | 数值计算 MCP（`mcp:numerics` JWT，仅 `edge` 与 `solver-net`） |
 | `planning` | 8015 | 内部 | 实验规划 MCP（`mcp:planning` JWT，仅 `edge`） |
 | `solver-worker` | 8016 | 仅容器内（`solver-net`） | 数值求解 worker 池副本（复用 `sextans-numerics` 镜像，仅 `/healthz`，无 JWT/DB/宿主端口） |
@@ -60,7 +59,7 @@ CSRF_TRUSTED_ORIGINS=https://sextans.example.com
 解析规则：
 
 - nginx 以 `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;` 追加自己看到的对端地址（`X-Real-IP` 为 `$remote_addr`），不再把客户端自带的 `X-Forwarded-For` 当作可信来源。
-- compose 在固定子网的 `edge` 网络上为 nginx 指定静态地址 `WEB_EDGE_IP`（默认 `172.28.0.2`），并在 `edge.ipam.config` 中声明动态地址范围 `COMPOSE_IP_RANGE`（默认 `172.28.0.128/25`，排除默认 `.2`），因此直接 `docker compose up`（`make up`、`docker compose --profile vllm up` 等开发流程）也不会把静态地址动态分给其他容器；`postgres` initdb 只自动执行 `01-schemas.sql` 与幂等的 `03-existing-database-provisioning.sql`（依赖业务表的 `02-runtime-least-privilege.sql` 由安装/升级脚本在迁移后重放；控制面迁移 `0029` 与 memory 迁移 `0002` 的授权段也由各自 schema owner 授予同样的跨 schema 表权限，因此仅用 compose 启动的新库同样具备所需权限），且 `agent-runtime` 在 `control-plane` 健康后启动，全新数据库也能由普通 `docker compose up` 正常启动；控制面的默认信任值由 `WEB_EDGE_IP` 推导为 `/32`，避免 Docker 动态分配地址变化导致信任失效或被迫放宽整段网段。非 compose（独立进程）部署时控制面的 `TRUSTED_PROXY_CIDRS` 默认为空，即只使用 `REMOTE_ADDR`、不信任任何转发头；请显式填写实际 nginx 地址的 `/32` 或最小 CIDR。
+- compose 在固定子网的 `edge` 网络上为 nginx 指定静态地址 `WEB_EDGE_IP`（默认 `172.28.0.2`），并在 `edge.ipam.config` 中声明动态地址范围 `COMPOSE_IP_RANGE`（默认 `172.28.0.128/25`，排除默认 `.2`），因此直接 `docker compose up`（`make up`、`docker compose --profile vllm up` 等开发流程）也不会把静态地址动态分给其他容器；`postgres` initdb 只自动执行 `01-schemas.sql` 与幂等的 `03-existing-database-provisioning.sql`（依赖业务表的 `02-runtime-least-privilege.sql` 由安装/升级脚本在迁移后重放；控制面基线迁移的授权段也由 schema owner 授予 runtime 所需的 session 表权限，因此仅用 compose 启动的新库同样具备所需权限），且 `agent-runtime` 在 `control-plane` 健康后启动，全新数据库也能由普通 `docker compose up` 正常启动；控制面的默认信任值由 `WEB_EDGE_IP` 推导为 `/32`，避免 Docker 动态分配地址变化导致信任失效或被迫放宽整段网段。非 compose（独立进程）部署时控制面的 `TRUSTED_PROXY_CIDRS` 默认为空，即只使用 `REMOTE_ADDR`、不信任任何转发头；请显式填写实际 nginx 地址的 `/32` 或最小 CIDR。
 - 升级、回滚与全新安装时的网络拓扑重建：本版本把固定子网从 `default` 网络移到 `edge` 并为 `web` 指定静态地址 `WEB_EDGE_IP`，`edge` 网络同时通过 `COMPOSE_IP_RANGE` 声明排除该地址的动态 `ip_range`。`upgrade.sh` 与 `rollback.sh` 会比较已安装与目标 `docker-compose.yml` 的网络拓扑（网络、IPAM `subnet`/`ip_range`、服务网络归属与静态 `ipv4_address`）；检测到变化时按旧定义执行 `docker compose down --remove-orphans`（保留命名数据卷，会有短暂停服），并由 `network_topology.py web-address` 采用显式 `COMPOSE_IP_RANGE` 或计算排除静态 `WEB_EDGE_IP` 的动态范围，预建 Compose 复用的 `edge` 网络后再启动基础设施、继续迁移或重启；`install.sh` 全新安装同样预建该网络并校验已有网络的 `subnet`/`ip_range`（见下文安装流程）。
 - 控制面只信任 `TRUSTED_PROXY_CIDRS` 中的代理：`REMOTE_ADDR` 不在其中时直接返回 `REMOTE_ADDR` 并忽略所有转发头（直接访问 `control-plane` 的 `127.0.0.1:8000` 或业务容器直连都走这条路径）。
 - `REMOTE_ADDR` 是可信代理时，控制面从右向左逐跳验证 `X-Forwarded-For`：只有仍在名单中的代理才继续向左，第一个不可信地址即客户端；左侧客户端伪造的跳不会被采纳；遇到无法解析的跳时失败闭合，停在最后一个可信代理。`X-Forwarded-For` 为空时才回退到 `X-Real-IP`。
@@ -108,7 +107,7 @@ TRUSTED_PROXY_CIDRS=172.28.0.2/32,10.8.0.10/32
 - **LLM 模型协议**：`LLM_PROVIDER` 选择默认协议（`scripted` / `openai_compatible` / `openai_responses` / `anthropic`）；对应协议凭据与端点使用 `API_KEY`（OpenAI-compatible）、`OPENAI_API_KEY` / `OPENAI_BASE_URL` / `OPENAI_MODEL`（Responses）或 `ANTHROPIC_API_KEY` / `ANTHROPIC_BASE_URL` / `ANTHROPIC_MODEL`（Anthropic），并可按用途用 `<PURPOSE>_PROVIDER` / `_BASE_URL` / `_API_KEY` / `_MODEL` 覆盖。默认部署仍为自托管 OpenAI-compatible 端点；选择 Responses / Anthropic 属于显式启用，需要配置密钥并完成出网评估。
 - **PostgreSQL**：
   - `POSTGRES_USER` / `POSTGRES_PASSWORD`：数据库超级用户（也通过 `PGBACKREST_PG1_USER` 传给 pgBackRest，`restore.sh` 使用容器内环境探测就绪）。
-  - 各业务角色：`CONTROL_PLANE_DB_USER` / `CONTROL_PLANE_DB_PASSWORD`、`AGENT_RUNTIME_DB_USER` / `AGENT_RUNTIME_DB_PASSWORD`、`MCP_COMPOUND_DB_USER` / `MCP_COMPOUND_DB_PASSWORD`、`MCP_KNOWLEDGE_DB_USER` / `MCP_KNOWLEDGE_DB_PASSWORD`、`MCP_FORMULATION_DB_USER` / `MCP_FORMULATION_DB_PASSWORD`、`MCP_TEMPLATES_DB_USER` / `MCP_TEMPLATES_DB_PASSWORD`、`MCP_MEMORY_DB_USER` / `MCP_MEMORY_DB_PASSWORD`、`MCP_NUMERICS_DB_USER` / `MCP_NUMERICS_DB_PASSWORD`、`MCP_PLANNING_DB_USER` / `MCP_PLANNING_DB_PASSWORD`，分别注入 `initdb/01-schemas.sql` 的角色创建与各服务的 `DATABASE_URL` / `POSTGRES_*` 环境变量。
+  - 各业务角色：`CONTROL_PLANE_DB_USER` / `CONTROL_PLANE_DB_PASSWORD`、`AGENT_RUNTIME_DB_USER` / `AGENT_RUNTIME_DB_PASSWORD`、`MCP_COMPOUND_DB_USER` / `MCP_COMPOUND_DB_PASSWORD`、`MCP_KNOWLEDGE_DB_USER` / `MCP_KNOWLEDGE_DB_PASSWORD`、`MCP_FORMULATION_DB_USER` / `MCP_FORMULATION_DB_PASSWORD`、`MCP_TEMPLATES_DB_USER` / `MCP_TEMPLATES_DB_PASSWORD`、`MCP_NUMERICS_DB_USER` / `MCP_NUMERICS_DB_PASSWORD`、`MCP_PLANNING_DB_USER` / `MCP_PLANNING_DB_PASSWORD`，分别注入 `initdb/01-schemas.sql` 的角色创建与各服务的 `DATABASE_URL` / `POSTGRES_*` 环境变量。
   - 这些凭据只在 `pgdata` 卷**首次初始化**时由 `initdb` 写入数据库；对已有数据卷修改 `.env` 不会自动更新角色口令，需要重建卷或手动执行 `ALTER ROLE ... PASSWORD`。
   - `.env` 中的 `*_DB_PASSWORD` 是**原始值**，不要预先做 URL 编码：`initdb/01-schemas.sql` 按原始值创建角色，`control-plane` 通过独立的 `POSTGRES_PASSWORD` 按原始值连接（不经过 URL 解析）。
   - 其他服务（`agent-runtime`、各 MCP 服务与 `knowledge-ingest`）的 `DATABASE_URL` 由 `docker-compose.yml` 把同一原始值直接拼入 `postgresql://用户:口令@postgres:5432/sextans`。因此 compose 部署的业务角色口令请仅使用 URL 非保留字符 `A-Z a-z 0-9 - . _ ~`（示例：`Sextans-Db_2026~acme`），不要使用 `@`、`:`、`/`、`?`、`#`、`%`、`[`、`]` 或空白。在 `.env` 里提前写成 `%40` 之类的编码值无效：`initdb` 会把 `%40` 当字面口令，而 URL 解析得到的却是 `@`，两边不一致。
@@ -338,7 +337,7 @@ sudo ./deploy/backup/restore.sh --target-time "2026-12-19 08:30:00+00"
 3. `docker load -i images.tar` 加载新镜像。
 4. 在迁移与重启前，把已校验包中的部署定义同步到安装目录：`docker-compose.yml`、`deploy/`（nginx、initdb、pgBackRest 配置、entrypoint 等 bind mount 文件）、`VERSION`、`CHANGELOG.md`、`README.md`、`.env.example`。同步先写入安装目录内的临时目录并逐个校验 SHA256，再原子替换；旧部署定义保存在 `<install-dir>/.sextans-previous-deploy/`。`.env` 不会被包覆盖，生产值保持不变，只按现有规则更新 `SEXTANS_VERSION`；安装目录缺少 `.env` 时拒绝继续，避免回退到开发默认值。
 5. 若上一步前检测到 compose 网络拓扑变化：升级/回滚脚本已在同步与备份前用 `deploy/upgrade/network_topology.py web-address` 解析目标静态 `WEB_EDGE_IP` 与动态范围（优先采用目标 compose/`.env` 的显式 `COMPOSE_IP_RANGE`，否则计算排除该地址的半段并校验范围位于子网内且不含静态地址；回滚包为动态 `web` 的旧拓扑时退出码 4，跳过网络预建），并导出对应的 `COMPOSE_SUBNET`/`COMPOSE_IP_RANGE`/`WEB_EDGE_IP` 供后续 compose 调用使用。先用同步保存的旧定义 `<install-dir>/.sextans-previous-deploy/docker-compose.yml` 执行 `docker compose -p "$COMPOSE_PROJECT_NAME" -f ... down --remove-orphans`（不带 `-v`，命名数据卷保留；现有容器会停止，带来一次短暂停服），随后以 `docker network create --driver bridge --subnet <目标子网> --ip-range <生效动态范围> --label com.docker.compose.project="$COMPOSE_PROJECT_NAME" --label com.docker.compose.network=edge <project>_edge` 预建 Compose 将复用的 `edge` 网络，再用新 compose 执行 `up -d --no-build --pull never --no-deps postgres redis minio-permissions minio`（所有动态地址落在静态 `WEB_EDGE_IP` 之外；`web` 不放入基础设施批次；`minio-init` 也不放入该批，避免在 `minio` 健康前启动），再运行 `deploy/offline/healthcheck.py --services postgres,redis,minio` 等待基础设施健康，之后单独执行 `up -d --no-build --pull never --no-deps minio-init`。拓扑无变化时跳过本步，原有流程完全不变。
-6. 之后所有步骤（initdb SQL、数据库迁移、健康检查、operations preflight、冒烟）都使用同步后的 compose 与部署文件：控制面 `python manage.py migrate`（default + session），随后各 MCP 服务 `alembic upgrade head`（compound-library、molecule-properties、knowledge、formulation-rules、experiment-templates、memory、numerics、planning；`solver-worker` 复用 numerics 镜像但绝不执行迁移）。
+6. 之后所有步骤（initdb SQL、数据库迁移、健康检查、operations preflight、冒烟）都使用同步后的 compose 与部署文件：控制面 `python manage.py migrate`（default + session），随后各 MCP 服务 `alembic upgrade head`（compound-library、molecule-properties、knowledge、formulation-rules、experiment-templates、numerics、planning；`solver-worker` 复用 numerics 镜像但绝不执行迁移）。
 7. 按依赖顺序滚动重启应用服务（MCP → agent-runtime → control-plane → worker → web；基础设施保持运行）。若拓扑变化，滚动重启跳过 `web`，结束后再执行 `up -d --no-build --pull never --no-deps --force-recreate web`：此时 `control-plane` 已恢复，`web` 才以静态 `WEB_EDGE_IP` 启动并让 nginx 在启动时解析当前 `control-plane` 上游，正常代理 `/healthz`、`/readyz` 与 `/api/`。
 8. 等待全部服务健康（`deploy/offline/healthcheck.py`）。
 9. 冒烟验证（`deploy/upgrade/smoke.sh`：web `/healthz` `/readyz` `/`、控制面 `/metrics`）。
@@ -387,12 +386,11 @@ cd "<install-dir>" && ./deploy/upgrade/upgrade.sh --package /path/to/sextans-off
 - 控制面 `session` 迁移链没有兼容阶段的回退路径：停写后使用升级前备份做 PITR/恢复，只启动与备份时间点匹配的旧版服务，并核对备份时间点之后写入的处置。
 - 回滚不会恢复升级前不存在的原始运行轨迹，也不应把消息表或 Redis 副本当作完整档案。Redis/进程内 checkpoint 的兼容性与备份恢复不在本手册的验证范围，回滚前应按部署环境另行处理。
 
-## 热点笔记与记忆 MCP
+## 记忆
 
-- `memory` 使用独立 `mcp_memory` schema 与数据库角色；角色仅能修改自己的热点投影，读取 `identity.user` 与 `session.session` 以执行真实用户、租户、研发任务权限判断，无身份、主会话、产物或原始档案写权限。
-- agent-runtime 拥有独立的 `runtime_memory` schema（角色 `agent_runtime` 独占，运行时由 runtime 迁移器创建与升级），内建 `memory_search`、`memory_read`、`memory_query`、`memory_write`、`memory_forget` 五个 session-scoped 记忆卡片工具；L2 复用现有原始运行记录，不复制、不引入 embedding。旧 `memory_hot_note_*` / `memory_archive_*` / `memory_index_*` 工具已从 runtime Agent 工具面移除；旧 memory MCP 服务与 `mcp_memory` 表暂时保留，留给后续清理。
-- 更新必须携带 `expected_version`，冲突返回 `VERSION_CONFLICT` 与当前版本。版本与 `memory.hot_note.updated` 事件同一 PostgreSQL 事务追加，历史不可修改；Redis 仅负责 SSE 传输和重放，记忆服务故障不影响原始档案。
-- 控制面 `GET /api/sessions/<id>/hot-note` 与 `/history` 只读展示 Agent 摘要，权限复用研发任务访问策略。
+- agent-runtime 拥有独立的 `runtime_memory` schema（角色 `agent_runtime` 独占，运行时由 runtime 迁移器创建与升级），内建 `memory_search`、`memory_read`、`memory_query`、`memory_write`、`memory_forget` 五个 session-scoped 记忆卡片工具；L2 复用现有原始运行记录，不复制、不引入 embedding。不存在独立的 memory MCP 服务、独立的记忆 schema / scope 或旧的热点笔记 / 记忆索引工具。
+- 记忆卡片写入必须带 refs 且引用当前会话可见的完整原始记录；同 key 再写把旧卡片标 superseded 而不删除；`memory_forget` 写墓碑，之后不再检索、返回或注入。active 且 pinned 的卡片在每次模型调用前只读自动注入（按 kind 再按 key 排序），总量超过 2000 token 预算时 `memory_write` 拒绝写入。
+- 每次卡片变更产生 `memory.card.written` / `memory.card.tombstoned` 事件供审计与面板消费；上下文面板经 runtime internal API 读取记忆卡片（控制面 `GET /api/sessions/<id>/memory-cards`），权限复用研发任务访问策略。
 
 ## 数值计算、实验规划 MCP 与 solver-worker 沙箱（#194 / ADR-0010 / ADR-0017）
 

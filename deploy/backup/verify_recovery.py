@@ -279,7 +279,7 @@ class RecoveryVerificationCommand:
                 ).replay_processed_event(args.task_id)
             if os.environ.get("VERIFY_CONTINUED_WORK") == "true":
                 continued = DeliverySmoke(client).run(
-                    "恢复后继续工作：完整原始档案、热点笔记、语义索引和协作者任务。",
+                    "恢复后继续工作：完整原始档案、记忆卡片和协作者任务。",
                     float(os.environ.get("SMOKE_TIMEOUT", "300")),
                 )
                 report["continued_work"] = continued
@@ -333,7 +333,7 @@ class DeliverySmokeCommand:
             evidence = DeliverySmoke(
                 ApiClient(args.api_url, args.username, args.password), durable
             ).run(
-                "执行离线交付恢复验收，保留完整原始结果、热点记忆和协作者任务。",
+                "执行离线交付恢复验收，保留完整原始结果、记忆卡片和协作者任务。",
                 args.timeout,
                 with_confirmation=args.with_confirmation,
             )
