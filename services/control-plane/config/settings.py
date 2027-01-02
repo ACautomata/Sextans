@@ -5,6 +5,12 @@ import os
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
+from application.compaction.model import (
+    DEFAULT_CONTEXT_WINDOW_TOKENS,
+    DEFAULT_OUTPUT_RESERVE_TOKENS,
+    ContextBudget,
+    InvalidContextBudget,
+)
 from application.session.model import (
     DEFAULT_MAX_MESSAGE_CONTENT_LENGTH,
     DEFAULT_MAX_SESSION_TITLE_LENGTH,
@@ -389,6 +395,56 @@ class RunTimingConfig:
 
 
 SESSION_RUN_LEASE_SECONDS, RUN_TIMEOUT_SECONDS = RunTimingConfig().from_env(os.environ)
+
+
+class ContextBudgetConfig:
+    """Derives the read-only input budget and context window from the shared env vars."""
+
+    def from_env(self, environ: Mapping[str, str]) -> ContextBudget:
+        window = self._positive(
+            "CONTEXT_WINDOW_TOKENS",
+            environ.get("CONTEXT_WINDOW_TOKENS", ""),
+            DEFAULT_CONTEXT_WINDOW_TOKENS,
+        )
+        reserve = self._positive(
+            "LLM_MAX_OUTPUT_TOKENS",
+            environ.get("LLM_MAX_OUTPUT_TOKENS", ""),
+            DEFAULT_OUTPUT_RESERVE_TOKENS,
+        )
+        raw_budget = environ.get("CONTEXT_MAX_TOKENS", "").strip()
+        if raw_budget:
+            budget = self._positive("CONTEXT_MAX_TOKENS", raw_budget, 0)
+        else:
+            budget = window - reserve
+            if budget <= 0:
+                raise InvalidContextBudget(
+                    "CONTEXT_WINDOW_TOKENS must be greater than LLM_MAX_OUTPUT_TOKENS "
+                    f"({window} <= {reserve})"
+                )
+        return ContextBudget(
+            context_window_tokens=window,
+            output_reserve_tokens=reserve,
+            input_budget_tokens=budget,
+        )
+
+    @staticmethod
+    def _positive(name: str, raw: str, default: int) -> int:
+        if not raw:
+            return default
+        try:
+            value = int(raw)
+        except ValueError as error:
+            raise InvalidContextBudget(
+                f"{name}={raw!r} must be a positive integer"
+            ) from error
+        if value <= 0:
+            raise InvalidContextBudget(f"{name}={raw!r} must be a positive integer")
+        return value
+
+
+# Read-only context window and input budget the workbench shows next to the user's
+# compaction setting; agent-runtime reads the same variables for its own budget.
+CONTEXT_BUDGET = ContextBudgetConfig().from_env(os.environ)
 
 # AuditLog retention is 180 days; purging is an operational partition task.
 AUDIT_RETENTION_DAYS = int(os.environ.get("AUDIT_RETENTION_DAYS", "180"))

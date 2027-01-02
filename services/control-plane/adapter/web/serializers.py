@@ -4,6 +4,12 @@ from application.archive.model import RawArchiveAnomaly, RawArchiveRecord, RawAr
 from application.artifact.export import ArtifactExport
 from application.artifact.model import Artifact
 from application.audit.model import AuditEntry
+from application.compaction.model import (
+    DEFAULT_TAIL_FRACTION,
+    DEFAULT_TRIGGER_FRACTION,
+    CompactionSetting,
+    ContextBudget,
+)
 from application.identity.model import User
 from application.session.model import Message, Session
 
@@ -155,6 +161,18 @@ class ApiPayloadSerializer:
             else:
                 roots.append(node)
         return roots
+
+    def compaction_settings(self, setting: CompactionSetting, budget: ContextBudget) -> dict:
+        return {
+            "trigger_fraction": setting.trigger_fraction,
+            "tail_fraction": setting.tail_fraction,
+            "default_trigger_fraction": DEFAULT_TRIGGER_FRACTION,
+            "default_tail_fraction": DEFAULT_TAIL_FRACTION,
+            "output_reserve_tokens": budget.output_reserve_tokens,
+            "input_budget_tokens": budget.input_budget_tokens,
+            "context_window_tokens": budget.context_window_tokens,
+            "updated_at": setting.updated_at.isoformat() if setting.updated_at else None,
+        }
 
     def audit_entry(self, entry: AuditEntry) -> dict:
         return {
