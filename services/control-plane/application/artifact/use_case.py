@@ -61,31 +61,27 @@ class RecordArtifact:
             if card is not None and existing.validation_report != card.get("validation"):
                 raise InvalidArtifactInput("重复产物身份不能绑定另一份核验报告")
             return existing
-        if (
-            artifact_type == ArtifactType.EXPERIMENT_PLANNING_REPORT
-            and card is None
-        ):
-            raise InvalidArtifactInput("实验规划报告缺少权威核验卡片，不能发布")
+        authoritative_types = {
+            ArtifactType.FORMULATION_CANDIDATES,
+            ArtifactType.MOLECULE_CANDIDATES,
+        }
         if card is not None:
             parsed = ArtifactCard.model_validate(card)
-            if (
-                parsed.artifact_type
-                in {
-                    ArtifactType.FORMULATION_CANDIDATES,
-                    ArtifactType.MOLECULE_CANDIDATES,
-                    ArtifactType.EXPERIMENT_PLANNING_REPORT,
-                }
-                and parsed.validation is None
-            ):
-                raise InvalidArtifactInput("候选产物缺少权威核验报告，不能发布")
             if str(parsed.artifact_id) != str(artifact_id):
                 raise InvalidArtifactInput("产物卡片身份与事件不一致")
-            if self._validation is None:
-                raise InvalidArtifactInput("领域产物尚未接入权威核验服务")
-            verified = self._validation.verify(tenant_id, artifact_type, parsed)
-            payload = verified.payload
-            validation_state = verified.report.artifact_state.value
-            validation_report = verified.report.model_dump(mode="json")
+            if parsed.artifact_type is not None and parsed.artifact_type.value != artifact_type:
+                raise InvalidArtifactInput("产物卡片类型与事件不一致")
+            if parsed.artifact_type in authoritative_types:
+                if parsed.validation is None:
+                    raise InvalidArtifactInput("候选产物缺少权威核验报告，不能发布")
+                if self._validation is None:
+                    raise InvalidArtifactInput("领域产物尚未接入权威核验服务")
+                verified = self._validation.verify(tenant_id, artifact_type, parsed)
+                payload = verified.payload
+                validation_state = verified.report.artifact_state.value
+                validation_report = verified.report.model_dump(mode="json")
+            else:
+                payload = parsed.payload
         previous = None
         if supersedes_artifact_id is not None:
             previous = self._artifacts.get(tenant_id, session_id, supersedes_artifact_id)

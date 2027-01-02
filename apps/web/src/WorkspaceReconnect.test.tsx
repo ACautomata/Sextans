@@ -14,7 +14,7 @@ const user: User = {
   id: "u1", tenant_id: "t1", username: "lin", display_name: "林工", role: "member",
 };
 const task: Session = {
-  id: "s1", tenant_id: "t1", user_id: user.id, kind: "research_task", stage: null,
+  id: "s1", tenant_id: "t1", user_id: user.id, kind: "research_task",
   title: "当前任务", status: "active", depth: 0, parent_session_id: null,
   created_at: "2026-01-01T00:00:00Z", updated_at: "2026-01-01T00:00:00Z",
   last_message_at: null, run_state: "running", active_run_id: "run", last_event_id: "10-0",
@@ -260,7 +260,7 @@ describe("Workspace event stream recovery", () => {
         actor_kind: "teammate", actor_id: "teammate:one", run_id: "mate", status: "executing",
       }, "11-0");
       emit("message.completed", { run_id: "mate", content: [{ type: "text", text: "独立检索完成" }] }, "12-0");
-      emit("memory.index.suggested", {
+      emit("memory.card.suggested", {
         suggestion_id: "sugg", event_id: "suggestion", summary: "恢复记忆建议",
       }, "13-0");
       emit("tool_call.completed", {

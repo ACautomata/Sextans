@@ -90,7 +90,6 @@ class TestReviewGraph:
             session_id=uuid4(),
             tenant_id=uuid4(),
             user_id=uuid4(),
-            stage="molecule",
             message=RuntimeMessage(
                 id=uuid4(), seq=1, content=[{"type": "text", "text": "找成膜添加剂"}]
             ),

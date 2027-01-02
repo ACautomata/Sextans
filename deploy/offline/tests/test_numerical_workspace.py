@@ -16,7 +16,6 @@ EXISTING_DOCKERFILES = (
     "services/mcp/knowledge/Dockerfile",
     "services/mcp/formulation-rules/Dockerfile",
     "services/mcp/experiment-templates/Dockerfile",
-    "services/mcp/memory/Dockerfile",
     "services/mcp/collaboration/Dockerfile",
 )
 

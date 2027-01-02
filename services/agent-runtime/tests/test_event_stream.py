@@ -190,10 +190,10 @@ class TestEventStream:
             await client.zrem(registry, durable_key)
 
             for event_type in (
-                SSEEventType.MEMORY_INDEX_CREATED,
-                SSEEventType.MEMORY_INDEX_REVISED,
-                SSEEventType.MEMORY_INDEX_SUGGESTED,
-                SSEEventType.MEMORY_INDEX_DECIDED,
+                SSEEventType.MEMORY_CARD_WRITTEN,
+                SSEEventType.MEMORY_CARD_TOMBSTONED,
+                SSEEventType.MEMORY_CARD_SUGGESTED,
+                SSEEventType.MEMORY_CARD_DECIDED,
                 SSEEventType.MCP_DECLARATION,
             ):
                 await writer.emit(session_id, event_type, {"state": "pending"})
@@ -204,10 +204,10 @@ class TestEventStream:
                 SSEEvent.model_validate_json(fields["event"]).type
                 for _entry_id, fields in entries
             ] == [
-                SSEEventType.MEMORY_INDEX_CREATED,
-                SSEEventType.MEMORY_INDEX_REVISED,
-                SSEEventType.MEMORY_INDEX_SUGGESTED,
-                SSEEventType.MEMORY_INDEX_DECIDED,
+                SSEEventType.MEMORY_CARD_WRITTEN,
+                SSEEventType.MEMORY_CARD_TOMBSTONED,
+                SSEEventType.MEMORY_CARD_SUGGESTED,
+                SSEEventType.MEMORY_CARD_DECIDED,
                 SSEEventType.MCP_DECLARATION,
             ]
             assert all(fields["replay_id"] for _entry_id, fields in entries)

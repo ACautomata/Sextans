@@ -1,6 +1,6 @@
 {
   "$defs": {
-    "MemoryIndexSuggestion": {
+    "MemoryCardSuggestion": {
       "additionalProperties": false,
       "description": "An ignorable hint. Identity and raw record references are bound by runtime.",
       "properties": {
@@ -52,8 +52,8 @@
           "type": "array"
         },
         "type": {
-          "const": "memory.index.suggested",
-          "default": "memory.index.suggested",
+          "const": "memory.card.suggested",
+          "default": "memory.card.suggested",
           "title": "Type",
           "type": "string"
         }
@@ -61,7 +61,7 @@
       "required": [
         "reason"
       ],
-      "title": "MemoryIndexSuggestion",
+      "title": "MemoryCardSuggestion",
       "type": "object"
     },
     "ValidationCompleted": {
@@ -194,7 +194,7 @@
       "items": {
         "anyOf": [
           {
-            "$ref": "#/$defs/MemoryIndexSuggestion"
+            "$ref": "#/$defs/MemoryCardSuggestion"
           },
           {
             "$ref": "#/$defs/ValidationCompleted"

@@ -48,8 +48,4 @@ groups:
         for: 2m
         labels: {severity: critical}
         annotations: {threshold: "collaboration readiness scrape unavailable for 2m", action: "Inspect collaboration and control-plane readiness, scopes and internal network."}
-      - alert: SextansMemoryUnavailable
-        expr: up{job="memory"} == 0
-        for: 2m
-        labels: {severity: critical}
-        annotations: {threshold: "memory readiness scrape unavailable for 2m", action: "Inspect memory database, role grants, restricted views and health checks."}
+

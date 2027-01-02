@@ -177,7 +177,7 @@ class Artifact:
             raise InvalidArtifactInput(f"unknown artifact action: {action}")
         if self.artifact_type == "experiment_planning_report" and action == "edit":
             raise InvalidArtifactInput(
-                "实验规划报告不支持编辑；如需修改请重新核验并发布新版本"
+                "实验规划报告不支持编辑；如需修改请重新提交新的实验规划报告"
             )
         rules = ArtifactPayloadRules()
         if action == "reject":

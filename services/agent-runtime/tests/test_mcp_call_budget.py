@@ -565,9 +565,8 @@ class TestMcpCallBudgetConfiguration:
             "create_team_task",
             "update_team_task",
             "send_team_message",
-            "memory_hot_note_update",
-            "memory_index_create",
-            "memory_index_revise",
+            "memory_write",
+            "memory_forget",
             "publish_ranked_candidates",
             "validate_and_publish_formulation",
         }
@@ -575,7 +574,15 @@ class TestMcpCallBudgetConfiguration:
             definition = catalog.get(name)
             assert definition is not None, name
             assert definition.side_effecting is True, name
-        for name in ("search_compounds", "search_knowledge", "list_team_tasks", "get_teammate"):
+        for name in (
+            "search_compounds",
+            "search_knowledge",
+            "list_team_tasks",
+            "get_teammate",
+            "memory_search",
+            "memory_read",
+            "memory_query",
+        ):
             definition = catalog.get(name)
             assert definition is not None, name
             assert definition.side_effecting is False, name

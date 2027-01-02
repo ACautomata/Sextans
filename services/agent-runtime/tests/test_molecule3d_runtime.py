@@ -279,7 +279,7 @@ class TestMolecule3DPromptAndRules:
         properties_desc = catalog.get("compute_properties").description
         prompt = AgentPromptBuilder(
             SkillRegistry.default(), InterfaceLibrary.default().system_prompt
-        ).build({"stage": None, "active_skills": []})
+        ).build({"active_skills": []})
         skill = SkillRegistry.default().get("molecule_screening")
         assert skill is not None
 

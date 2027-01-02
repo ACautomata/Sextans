@@ -6,7 +6,6 @@ import os
 import socket
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 from dataclasses import dataclass
@@ -23,13 +22,10 @@ import uvicorn
 from adapter.db.artifact_repository import DjangoArtifactRepository
 from adapter.db.session.models import Artifact as ArtifactRow
 from adapter.db.session.models import ToolCall as ToolCallRow
-from adapter.domain.mcp_validation import McpValidationAuthorizer
 from adapter.events.consumer import EventConsumer
 from adapter.web.serializers import ApiPayloadSerializer
 from django.conf import settings
 from django.test import override_settings
-from fastmcp import Client
-from fastmcp.client.transports import StreamableHttpTransport
 from langchain_core.messages import AIMessage
 from langgraph.checkpoint.memory import InMemorySaver
 from planning.config import Settings as PlanningSettings
@@ -41,7 +37,6 @@ from runtime.app.graph import ReActGraph
 from runtime.app.llm import ScriptedToolModel
 from runtime.app.mcp.client import McpServerConfig, McpToolClient, McpToolRegistry
 from runtime.app.review.policy import ReviewPolicy
-from runtime.app.review.ports import FormalSolveEvidence
 from runtime.app.review.rules import DeterministicReviewRules
 from runtime.app.runner import RunOrchestrator
 from runtime.app.skills.catalog import ToolCatalog
@@ -119,19 +114,26 @@ class PlanningPublicationEnvironment:
         assert client.ping() is True
         return client
 
-    def ensure_planning_schema(self) -> str:
-        admin_dsn = self.admin_dsn()
+    def planning_db_name(self) -> str:
         cfg = settings.DATABASES["default"]
-        with psycopg.connect(admin_dsn, autocommit=True) as conn:
+        return f"{cfg['NAME']}_planning"
+
+    def planning_admin_dsn(self) -> str:
+        cfg = settings.DATABASES["default"]
+        return (
+            f"host={cfg['HOST']} port={cfg['PORT']} dbname={self.planning_db_name()} "
+            f"user={cfg['USER']} password={cfg['PASSWORD']}"
+        )
+
+    def ensure_planning_schema(self) -> str:
+        planning_db = self.planning_db_name()
+        with psycopg.connect(self.admin_dsn(), autocommit=True) as conn:
             conn.execute(
                 """
                 DO $$
                 BEGIN
                     IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'mcp_planning') THEN
                         CREATE ROLE mcp_planning NOINHERIT LOGIN;
-                    END IF;
-                    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'mcp_planning_read') THEN
-                        CREATE ROLE mcp_planning_read NOLOGIN;
                     END IF;
                 END $$;
                 """
@@ -141,16 +143,25 @@ class PlanningPublicationEnvironment:
                     pg_sql.Literal(ROLE_PASSWORD)
                 )
             )
-            conn.execute("GRANT mcp_planning_read TO mcp_planning")
-            conn.execute("CREATE SCHEMA IF NOT EXISTS mcp_planning")
-            conn.execute("ALTER SCHEMA mcp_planning OWNER TO mcp_planning")
+            exists = conn.execute(
+                "SELECT 1 FROM pg_database WHERE datname = %s", (planning_db,)
+            ).fetchone()
+            if exists is None:
+                conn.execute(
+                    pg_sql.SQL("CREATE DATABASE {} OWNER {}").format(
+                        pg_sql.Identifier(planning_db), pg_sql.Identifier("mcp_planning")
+                    )
+                )
             conn.execute(
-                pg_sql.SQL("GRANT CREATE ON DATABASE {} TO mcp_planning").format(
-                    pg_sql.Identifier(str(cfg["NAME"]))
+                pg_sql.SQL("REVOKE ALL ON DATABASE {} FROM PUBLIC").format(
+                    pg_sql.Identifier(planning_db)
                 )
             )
-            conn.execute("GRANT USAGE ON SCHEMA session TO mcp_planning_read")
-            conn.execute("GRANT SELECT ON session.tool_call TO mcp_planning_read")
+            conn.execute(
+                pg_sql.SQL("GRANT CONNECT ON DATABASE {} TO {}").format(
+                    pg_sql.Identifier(planning_db), pg_sql.Identifier("mcp_planning")
+                )
+            )
 
         owner_url = self.owner_url()
         env = {
@@ -175,8 +186,20 @@ class PlanningPublicationEnvironment:
     def owner_url(self) -> str:
         cfg = settings.DATABASES["default"]
         return (
-            f"postgresql://mcp_planning:{ROLE_PASSWORD}@{cfg['HOST']}:{cfg['PORT']}/{cfg['NAME']}"
+            f"postgresql://mcp_planning:{ROLE_PASSWORD}@"
+            f"{cfg['HOST']}:{cfg['PORT']}/{self.planning_db_name()}"
         )
+
+    def drop_planning_database(self) -> None:
+        try:
+            with psycopg.connect(self.admin_dsn(), autocommit=True) as conn:
+                conn.execute(
+                    pg_sql.SQL("DROP DATABASE IF EXISTS {} WITH (FORCE)").format(
+                        pg_sql.Identifier(self.planning_db_name())
+                    )
+                )
+        except Exception:
+            pass
 
     def start_live_planning(self) -> LivePlanningHttpServer:
         self.ensure_planning_schema()
@@ -209,9 +232,7 @@ class PlanningPublicationEnvironment:
             mcp_url=f"{base_url}/mcp",
         )
 
-    def report_payload(
-        self, tool_call_id: str, run_id: str, goal: str | None = None
-    ) -> dict[str, Any]:
+    def report_payload(self, goal: str | None = None) -> dict[str, Any]:
         return {
             "goal": goal or "在催化温度 300.5 K 下提高目标产物收率并保持稳定区间",
             "model_rationale": (
@@ -224,15 +245,6 @@ class PlanningPublicationEnvironment:
                     "metric_key": "yield_rate",
                     "value": 1.25,
                     "unit": "1",
-                    "run_id": run_id,
-                    "tool_call_id": tool_call_id,
-                }
-            ],
-            "run_refs": [
-                {
-                    "tool_call_id": tool_call_id,
-                    "run_id": run_id,
-                    "purpose": "提供目标产物收率的正式求解实测值",
                 }
             ],
             "objective_constraints": [
@@ -255,37 +267,8 @@ class PlanningPublicationEnvironment:
                     "content": "在 300.5 K 恒温条件下开展三组平行验证实验并记录收率。",
                 },
             ],
+            "exploratory_notes": "",
         }
-
-    def solve_evidence_source(self, workspace: Workspace) -> Any:
-        rows = list(
-            ToolCallRow.objects.using("session")
-            .filter(
-                session_id=workspace.session_id,
-                tenant_id=workspace.tenant_id,
-                tool_name="solve_model",
-            )
-            .values("tool_call_id", "mcp_server", "status", "review_result", "input", "output")
-        )
-        confirmed: list[dict[str, Any]] = []
-        for row in rows:
-            out = row["output"] if isinstance(row["output"], dict) else {}
-            inp = row["input"] if isinstance(row["input"], dict) else {}
-            if (
-                row["mcp_server"] == "numerics"
-                and row["review_result"] not in (None, "", "deny")
-                and row["status"] == "success"
-                and not out.get("pending")
-                and out.get("run_status") == "succeeded"
-            ):
-                confirmed.append(
-                    {
-                        "tool_call_id": row["tool_call_id"],
-                        "run_id": str(out.get("run_id") or ""),
-                        "params": inp.get("params") or out.get("params") or {},
-                    }
-                )
-        return DbProjectedSolveSource(tuple(confirmed))
 
     def make_graph(
         self,
@@ -317,7 +300,6 @@ class PlanningPublicationEnvironment:
             catalog=catalog,
             events=events,
             archive=InMemoryArchiveRecorder(),
-            formal_solve_source=self.solve_evidence_source(workspace),
         ).compile()
         orchestrator = RunOrchestrator(
             graph, events, idempotency=InMemoryIdempotencyStore(), skills=skills
@@ -329,7 +311,6 @@ class PlanningPublicationEnvironment:
             session_id=workspace.session_id,
             tenant_id=workspace.tenant_id,
             user_id=workspace.user_id,
-            stage="molecule",
             session_kind="research_task",
             message=RuntimeMessage(
                 id=uuid4(),
@@ -370,61 +351,13 @@ class PlanningPublicationEnvironment:
         )
         tools = asyncio.run(McpToolRegistry([client], ToolCatalog.default()).discover())
         assert "get_validation_report" not in tools
+        assert "validate_experiment_planning_report" not in tools
         for name in (
             "submit_experiment_planning_report",
-            "validate_experiment_planning_report",
             "search_experiment_planning_reports",
         ):
             assert name in tools
         return tools
-
-    def seed_solve_evidence(
-        self,
-        workspace: Workspace,
-        tools: dict[str, Any],
-        harness: ConsumerHarness,
-        tool_call_id: str,
-        run_id: str,
-        *,
-        yield_rate: float = 1.25,
-    ) -> None:
-        def solve_stub(args: dict[str, Any]) -> dict[str, Any]:
-            return ToolResultEnvelope.wrap(
-                {
-                    "ok": True,
-                    "mcp_server": "numerics",
-                    "run_id": run_id,
-                    "run_status": "succeeded",
-                    "metrics": {"yield_rate": yield_rate},
-                    "params": args.get("params", {}),
-                }
-            ).model_dump(mode="json")
-
-        _g, events, orch = self.make_graph(
-            workspace,
-            [
-                {
-                    "name": "solve_model",
-                    "args": {
-                        "code": "print('formal solve')",
-                        "params": {"temp_k": 300.5},
-                    },
-                    "id": tool_call_id,
-                }
-            ],
-            tools,
-            extra_tools={"solve_model": solve_stub},
-        )
-        asyncio.run(orch.run(self.run_request(workspace), f"run-solve-{uuid4().hex[:8]}"))
-        harness.push_and_consume(events.sse_events())
-
-        row = ToolCallRow.objects.using("session").get(
-            session_id=workspace.session_id, tool_call_id=tool_call_id
-        )
-        assert row.tool_name == "solve_model"
-        assert row.mcp_server == "numerics"
-        assert row.status == "success"
-        assert row.review_result == "allow"
 
     def seed_bash_evidence(
         self,
@@ -461,23 +394,27 @@ class PlanningPublicationEnvironment:
         assert row.mcp_server == "sandbox-bash"
         assert row.status == "success"
 
-    def submission_counts(self, workspace: Workspace) -> tuple[int, int, int]:
-        with psycopg.connect(self.admin_dsn()) as conn:
-            submits = conn.execute(
-                "SELECT count(*) FROM mcp_planning.report_submission "
-                "WHERE session_id = %s AND submission_kind = 'submit'",
-                (str(workspace.session_id),),
-            ).fetchone()[0]
-            validate_only = conn.execute(
-                "SELECT count(*) FROM mcp_planning.report_submission "
-                "WHERE session_id = %s AND submission_kind = 'validate_only'",
+    def submission_counts(self, workspace: Workspace) -> tuple[int, int]:
+        with psycopg.connect(self.planning_admin_dsn()) as conn:
+            submissions = conn.execute(
+                "SELECT count(*) FROM report_submission WHERE session_id = %s",
                 (str(workspace.session_id),),
             ).fetchone()[0]
             publications = conn.execute(
-                "SELECT count(*) FROM mcp_planning.report_publication WHERE session_id = %s",
+                "SELECT count(*) FROM report_publication WHERE session_id = %s",
                 (str(workspace.session_id),),
             ).fetchone()[0]
-        return int(submits), int(validate_only), int(publications)
+        return int(submissions), int(publications)
+
+    def publication(self, workspace: Workspace) -> tuple[Any, dict[str, Any], dict[str, Any]]:
+        with psycopg.connect(self.planning_admin_dsn()) as conn:
+            row = conn.execute(
+                "SELECT artifact_id, card, payload FROM report_publication "
+                "WHERE session_id = %s",
+                (str(workspace.session_id),),
+            ).fetchone()
+        assert row is not None
+        return row[0], dict(row[1]), dict(row[2])
 
     @staticmethod
     def artifact_row_count(workspace: Workspace) -> int:
@@ -489,16 +426,6 @@ class PlanningPublicationEnvironment:
             MCP_PLANNING_URL=workspace.mcp_url,
             MCP_PLANNING_SCOPE="mcp:planning",
         )
-
-
-class DbProjectedSolveSource:
-    """FormalSolveRecordSource double fed by projected session.tool_call rows."""
-
-    def __init__(self, runs: tuple[dict[str, Any], ...]) -> None:
-        self._runs = runs
-
-    async def fetch_solve_records(self, tenant_id: str, session_id: str) -> FormalSolveEvidence:
-        return FormalSolveEvidence(confirmed_runs=self._runs)
 
 
 @dataclass(frozen=True)
@@ -573,7 +500,6 @@ class ConsumerHarness:
             self.pushed_ids.add(e.id)
         self.client.zadd(self.registry, {self.stream: time.time() + 3600})
         self.consumer.poll_once(block_ms=100)
-        # Drain until group pending and new entries are empty.
         for _ in range(20):
             processed = self.consumer.poll_once(block_ms=50)
             pending = self.client.xpending(self.stream, self.group)
@@ -594,46 +520,38 @@ class TestPlanningPublicationEndToEnd:
         env.admin_dsn()
         client = env.redis_client()
         client.close()
-        yield
+        try:
+            yield
+        finally:
+            env.drop_planning_database()
 
     @pytest.mark.django_db(databases=["default", "session"], transaction=True)
-    def test_validate_precheck_then_reject_keeps_zero_submit_calls_and_zero_artifacts(self) -> None:
+    def test_submit_reject_after_human_gate_keeps_zero_submissions_and_artifacts(self) -> None:
         live = self.env.start_live_planning()
         harness = ConsumerHarness("reject")
         try:
             workspace = self.env.make_workspace(live.base_url)
             tools = self.env.planning_registry_tools(workspace)
-            self.env.seed_solve_evidence(workspace, tools, harness, "tc-solve-rej", "run-rej-1")
-
-            report = self.env.report_payload("tc-solve-rej", "run-rej-1")
+            report = self.env.report_payload()
             _g, events, orch = self.env.make_graph(
                 workspace,
                 [
                     {
-                        "name": "validate_experiment_planning_report",
-                        "args": {"report": report},
-                        "id": "tc-validate-rej",
-                    },
-                    {
                         "name": "submit_experiment_planning_report",
                         "args": {"report": report},
                         "id": "tc-submit-rej",
-                    },
+                    }
                 ],
                 tools,
-                sequential=True,
             )
             asyncio.run(orch.run(self.env.run_request(workspace), "run-rej"))
-            assert len(events.of_type(SSEEventType.INTERRUPT_REQUESTED)) == 1
-            assert (
-                events.of_type(SSEEventType.INTERRUPT_REQUESTED)[0]["reviews"][0]["tool_name"]
-                == "submit_experiment_planning_report"
-            )
-            # Only validate_only audit exists; submit never reached planning before confirm.
-            assert self.env.submission_counts(workspace) == (0, 1, 0)
+            interrupts = events.of_type(SSEEventType.INTERRUPT_REQUESTED)
+            assert len(interrupts) == 1
+            assert interrupts[0]["reviews"][0]["tool_name"] == "submit_experiment_planning_report"
+            # Submit never reached planning before confirm.
+            assert self.env.submission_counts(workspace) == (0, 0)
             assert self.env.artifact_row_count(workspace) == 0
 
-            interrupts = events.of_type(SSEEventType.INTERRUPT_REQUESTED)
             asyncio.run(
                 orch.resume(
                     self.env.resume_request(
@@ -644,38 +562,31 @@ class TestPlanningPublicationEndToEnd:
                     "run-rej-resume",
                 )
             )
-            assert self.env.submission_counts(workspace) == (0, 1, 0)
+            assert self.env.submission_counts(workspace) == (0, 0)
             assert events.of_type(SSEEventType.ARTIFACT_CREATED) == []
 
             with self.env.settings_overrides(workspace):
                 harness.push_and_consume(events.sse_events())
             assert self.env.artifact_row_count(workspace) == 0
-            assert (
-                ToolCallRow.objects.using("session")
-                .filter(
-                    session_id=workspace.session_id, tool_name="validate_experiment_planning_report"
-                )
-                .count()
-                == 1
-            )
+            assert self.env.submission_counts(workspace) == (0, 0)
         finally:
             harness.close()
             live.stop()
 
     @pytest.mark.django_db(databases=["default", "session"], transaction=True)
     @pytest.mark.parametrize("case", ["bash_evidence", "tampered_metric"])
-    def test_confirmed_submit_sql_failure_publishes_no_artifact(self, case: str) -> None:
+    def test_confirmed_submit_without_solve_evidence_publishes_plain_artifact(
+        self, case: str
+    ) -> None:
         live = self.env.start_live_planning()
-        harness = ConsumerHarness(f"fail-{case}")
+        harness = ConsumerHarness(f"plain-{case}")
         try:
             workspace = self.env.make_workspace(live.base_url)
             tools = self.env.planning_registry_tools(workspace)
-            self.env.seed_solve_evidence(workspace, tools, harness, "tc-solve-f", "run-f-1")
             if case == "bash_evidence":
                 self.env.seed_bash_evidence(workspace, tools, harness, "tc-bash-f")
-                report = self.env.report_payload("tc-bash-f", "run-f-1")
-            else:
-                report = self.env.report_payload("tc-solve-f", "run-f-1")
+            report = self.env.report_payload()
+            if case == "tampered_metric":
                 report["quoted_metrics"][0]["value"] = 9.99
 
             _g, events, orch = self.env.make_graph(
@@ -691,24 +602,8 @@ class TestPlanningPublicationEndToEnd:
             )
             asyncio.run(orch.run(self.env.run_request(workspace), f"run-f-{case}"))
             interrupts = events.of_type(SSEEventType.INTERRUPT_REQUESTED)
-            if case == "bash_evidence":
-                # #201 gate DENYs Bash draft citations before human gate or planning MCP;
-                # SQL-level Bash rejection is covered by planning policy/MCP tests.
-                assert interrupts == []
-                denied = [
-                    item
-                    for item in events.of_type(SSEEventType.REVIEW_DECIDED)
-                    if item["tool_name"] == "submit_experiment_planning_report"
-                ]
-                assert len(denied) == 1
-                assert denied[0]["decision"] == "deny"
-                assert denied[0]["rule"] == "numerical_plan_reference"
-                assert self.env.submission_counts(workspace) == (0, 0, 0)
-                assert self.env.artifact_row_count(workspace) == 0
-                assert events.of_type(SSEEventType.ARTIFACT_CREATED) == []
-                return
             assert len(interrupts) == 1
-            assert self.env.submission_counts(workspace) == (0, 0, 0)
+            assert self.env.submission_counts(workspace) == (0, 0)
             assert self.env.artifact_row_count(workspace) == 0
             assert events.of_type(SSEEventType.ARTIFACT_CREATED) == []
 
@@ -723,9 +618,14 @@ class TestPlanningPublicationEndToEnd:
                 )
             )
 
-            submits, validate_only, publications = self.env.submission_counts(workspace)
-            assert (submits, validate_only, publications) == (1, 0, 0)
-            assert events.of_type(SSEEventType.ARTIFACT_CREATED) == []
+            assert self.env.submission_counts(workspace) == (1, 1)
+            created = events.of_type(SSEEventType.ARTIFACT_CREATED)
+            assert len(created) == 1
+            assert created[0]["validation"] is None
+            assert created[0]["validation_state"] == "unverified"
+            assert created[0]["payload"]["quoted_metrics"][0]["value"] == (
+                9.99 if case == "tampered_metric" else 1.25
+            )
 
             completed = [
                 item
@@ -735,46 +635,32 @@ class TestPlanningPublicationEndToEnd:
             assert len(completed) == 1
             out = completed[0]["output"]
             assert completed[0]["status"] == "success"
-            assert out["published"] is False
-            assert out["artifact_card"] is None
-            assert out["validation"]["passed"] is False
-            assert out["validation"]["status"] == "failed"
-            if case == "bash_evidence":
-                assert any(
-                    "非正式求解记录" in issue["message"]
-                    for issue in out["validation"]["violations"]
-                )
+            assert out["published"] is True
+            assert out["artifact_card"]["validation"] is None
+            assert out["artifact_card"]["validation_state"] == "unverified"
 
             with self.env.settings_overrides(workspace):
                 harness.push_and_consume(events.sse_events())
-            # Consumer really processed the submit tool_call rows, but no artifact row exists.
-            assert (
-                ToolCallRow.objects.using("session")
-                .filter(
-                    session_id=workspace.session_id,
-                    tool_name="submit_experiment_planning_report",
-                    status="success",
-                )
-                .count()
-                == 1
+            assert self.env.artifact_row_count(workspace) == 1
+            row = ArtifactRow.objects.using("session").get(
+                id=UUID(created[0]["artifact_id"])
             )
-            assert self.env.artifact_row_count(workspace) == 0
+            assert row.artifact_type == "experiment_planning_report"
+            assert row.status == "pending_review"
+            assert row.validation_state == "unverified"
+            assert row.validation_report is None
         finally:
             harness.close()
             live.stop()
 
     @pytest.mark.django_db(databases=["default", "session"], transaction=True)
-    def test_confirmed_valid_card_passthrough_readback_session_artifact_and_frontend(
-        self,
-    ) -> None:
+    def test_confirmed_valid_submit_readback_session_artifact_and_frontend(self) -> None:
         live = self.env.start_live_planning()
         harness = ConsumerHarness("pass")
         try:
             workspace = self.env.make_workspace(live.base_url)
             tools = self.env.planning_registry_tools(workspace)
-            self.env.seed_solve_evidence(workspace, tools, harness, "tc-solve-pass", "run-pass-1")
-
-            report = self.env.report_payload("tc-solve-pass", "run-pass-1")
+            report = self.env.report_payload()
             _g, events, orch = self.env.make_graph(
                 workspace,
                 [
@@ -789,7 +675,7 @@ class TestPlanningPublicationEndToEnd:
             asyncio.run(orch.run(self.env.run_request(workspace), "run-pass"))
             interrupts = events.of_type(SSEEventType.INTERRUPT_REQUESTED)
             assert len(interrupts) == 1
-            assert self.env.submission_counts(workspace) == (0, 0, 0)
+            assert self.env.submission_counts(workspace) == (0, 0)
             assert self.env.artifact_row_count(workspace) == 0
 
             asyncio.run(
@@ -802,36 +688,13 @@ class TestPlanningPublicationEndToEnd:
                     "run-pass-resume",
                 )
             )
-            assert self.env.submission_counts(workspace) == (1, 0, 1)
+            assert self.env.submission_counts(workspace) == (1, 1)
 
-            # Fetch authoritative card via planning get_validation_report over HTTP.
-            with psycopg.connect(self.env.owner_url()) as conn:
-                validation_id = conn.execute(
-                    "SELECT validation_id FROM mcp_planning.report_publication "
-                    "WHERE session_id = %s",
-                    (str(workspace.session_id),),
-                ).fetchone()[0]
-
-            async def read_card() -> dict[str, Any]:
-                service_token = InternalToken.issue(
-                    secret=SHARED_SECRET,
-                    tenant_id=str(workspace.tenant_id),
-                    user_id="control-plane-validation",
-                    request_id=uuid4().hex,
-                    scope="mcp:planning",
-                )
-                transport = StreamableHttpTransport(
-                    workspace.mcp_url,
-                    headers={"Authorization": f"Bearer {service_token}"},
-                )
-                async with Client(transport) as client:
-                    res = await client.call_tool(
-                        "get_validation_report", {"validation_id": validation_id}
-                    )
-                assert res.is_error is False
-                return res.structured_content["artifact_card"]
-
-            auth_card = asyncio.run(read_card())
+            artifact_id, card, payload = self.env.publication(workspace)
+            assert str(card["artifact_id"]) == str(artifact_id)
+            assert card["validation"] is None
+            assert card["validation_state"] == "unverified"
+            assert payload == report
 
             completed = [
                 item
@@ -839,75 +702,61 @@ class TestPlanningPublicationEndToEnd:
                 if item["tool_name"] == "submit_experiment_planning_report"
             ][0]["output"]
             assert completed["published"] is True
-            assert completed["artifact_card"] == auth_card
+            assert completed["artifact_card"]["artifact_id"] == str(artifact_id)
+            assert completed["artifact_card"]["payload"] == payload
+            assert completed["artifact_card"]["validation"] is None
 
             created = events.of_type(SSEEventType.ARTIFACT_CREATED)
             assert len(created) == 1
             event_data = created[0]
-            for field in (
-                "artifact_id",
-                "artifact_type",
-                "title",
-                "summary",
-                "payload",
-                "refs",
-                "supersedes_artifact_id",
-                "revision",
-                "validation",
-                "validation_state",
-            ):
-                assert event_data[field] == auth_card[field], f"field {field} differs"
+            assert event_data["artifact_id"] == str(artifact_id)
+            assert event_data["artifact_type"] == "experiment_planning_report"
+            assert event_data["title"] == card["title"]
+            assert event_data["summary"] == card["summary"]
+            assert event_data["payload"] == payload
+            assert event_data["refs"] == [str(artifact_id)]
+            assert event_data["revision"] == card["revision"]
+            assert event_data["supersedes_artifact_id"] is None
+            assert event_data["validation"] is None
+            assert event_data["validation_state"] == "unverified"
 
             with self.env.settings_overrides(workspace):
                 harness.push_and_consume(events.sse_events())
-                assert (
-                    McpValidationAuthorizer().fetch(
-                        workspace.tenant_id,
-                        UUID(auth_card["validation"]["validation_id"]),
-                        "experiment_planning_report",
-                    )
-                    is not None
-                )
                 domain_artifact = DjangoArtifactRepository().get(
-                    workspace.tenant_id, workspace.session_id, UUID(auth_card["artifact_id"])
+                    workspace.tenant_id, workspace.session_id, UUID(str(artifact_id))
                 )
                 assert domain_artifact is not None
 
-            row = ArtifactRow.objects.using("session").get(id=UUID(auth_card["artifact_id"]))
+            row = ArtifactRow.objects.using("session").get(id=UUID(str(artifact_id)))
             assert row.artifact_type == "experiment_planning_report"
             assert row.status == "pending_review"
-            assert row.validation_state == "verified"
-            assert row.payload == auth_card["payload"]
-            assert row.refs == auth_card["refs"]
-            assert row.revision == auth_card["revision"]
-            assert row.title == auth_card["title"]
-            assert row.summary == auth_card["summary"]
-            assert row.validation_report == auth_card["validation"]
+            assert row.validation_state == "unverified"
+            assert row.payload == payload
+            assert row.refs == [str(artifact_id)]
+            assert row.revision == card["revision"]
+            assert row.title == card["title"]
+            assert row.summary == card["summary"]
+            assert row.validation_report is None
 
             serialized = ApiPayloadSerializer().artifact(domain_artifact)
-            assert serialized["id"] == auth_card["artifact_id"]
-            assert serialized["payload"] == auth_card["payload"]
-            assert serialized["refs"] == auth_card["refs"]
-            assert serialized["revision"] == auth_card["revision"]
-            assert serialized["validation_report"] == auth_card["validation"]
-            assert serialized["title"] == auth_card["title"]
-            assert serialized["summary"] == auth_card["summary"]
+            assert serialized["id"] == str(artifact_id)
+            assert serialized["payload"] == payload
+            assert serialized["refs"] == [str(artifact_id)]
+            assert serialized["revision"] == card["revision"]
+            assert serialized.get("validation_report") is None
+            assert serialized["title"] == card["title"]
+            assert serialized["summary"] == card["summary"]
 
             out_path = os.environ.get("ISSUE200_E2E_ARTIFACT_OUT")
-            target = (
-                Path(out_path)
-                if out_path
-                else Path(tempfile.mkdtemp(prefix="sextans-200-e2e-")) / "artifact.json"
-            )
-            target.write_text(
-                json.dumps(
-                    {"artifact": serialized, "authoritative_card": auth_card},
-                    ensure_ascii=False,
-                    indent=2,
-                ),
-                encoding="utf-8",
-            )
-            print(f"\nISSUE200_E2E_ARTIFACT_JSON={target}")
+            if out_path:
+                Path(out_path).write_text(
+                    json.dumps(
+                        {"artifact": serialized, "publication_card": completed["artifact_card"]},
+                        ensure_ascii=False,
+                        indent=2,
+                    ),
+                    encoding="utf-8",
+                )
         finally:
             harness.close()
             live.stop()
@@ -919,18 +768,12 @@ class TestPlanningPublicationEndToEnd:
         try:
             workspace = self.env.make_workspace(live.base_url)
             tools = self.env.planning_registry_tools(workspace)
-            self.env.seed_solve_evidence(workspace, tools, harness, "tc-solve-edit", "run-edit-1")
-
             _g, events, orch = self.env.make_graph(
                 workspace,
                 [
                     {
                         "name": "submit_experiment_planning_report",
-                        "args": {
-                            "report": self.env.report_payload(
-                                "tc-solve-edit", "run-edit-1", goal="原始草稿目标"
-                            )
-                        },
+                        "args": {"report": self.env.report_payload(goal="原始草稿目标")},
                         "id": "tc-submit-edit",
                     }
                 ],
@@ -938,11 +781,9 @@ class TestPlanningPublicationEndToEnd:
             )
             asyncio.run(orch.run(self.env.run_request(workspace), "run-edit"))
             interrupt_id = events.of_type(SSEEventType.INTERRUPT_REQUESTED)[0]["interrupt_id"]
-            assert self.env.submission_counts(workspace) == (0, 0, 0)
+            assert self.env.submission_counts(workspace) == (0, 0)
 
-            edited_report = self.env.report_payload(
-                "tc-solve-edit", "run-edit-1", goal="用户确认时编辑后的实验目标"
-            )
+            edited_report = self.env.report_payload(goal="用户确认时编辑后的实验目标")
             asyncio.run(
                 orch.resume(
                     self.env.resume_request(
@@ -954,7 +795,7 @@ class TestPlanningPublicationEndToEnd:
                     "run-edit-resume",
                 )
             )
-            assert self.env.submission_counts(workspace) == (1, 0, 1)
+            assert self.env.submission_counts(workspace) == (1, 1)
             created = events.of_type(SSEEventType.ARTIFACT_CREATED)
             assert len(created) == 1
             assert created[0]["payload"]["goal"] == "用户确认时编辑后的实验目标"

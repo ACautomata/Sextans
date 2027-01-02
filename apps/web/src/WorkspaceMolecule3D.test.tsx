@@ -25,7 +25,6 @@ const task: Session = {
   tenant_id: "t1",
   user_id: user.id,
   kind: "research_task",
-  stage: null,
   title: "当前任务",
   status: "active",
   depth: 0,
@@ -139,9 +138,7 @@ async function openWorkspace(overrides: Partial<ApiClient> = {}) {
     listMessages: vi.fn().mockResolvedValue([]),
     listPendingConfirmations: vi.fn().mockResolvedValue([]),
     listArtifacts: vi.fn().mockResolvedValue([]),
-    getHotNote: vi
-      .fn()
-      .mockResolvedValue({ ok: true, schema_version: "1", session_id: "s1", version: 0, note: null }),
+    listMemoryCards: vi.fn().mockResolvedValue([]),
     getTeamBoard: vi.fn().mockResolvedValue({ tasks: [], messages: [] }),
     ...overrides,
   } as unknown as ApiClient;

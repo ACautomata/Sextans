@@ -25,7 +25,7 @@
 
 ## 权限约束
 
-仓库自维护的 workflow 显式声明最小权限，并在 `packages/evals/tests/test_ci_workflows.py` 中以精确映射断言，任何新增的写权限都会让测试失败（Sagittarius 插件部署的 3 个 workflow 不在该断言范围内）：
+仓库自维护的 workflow 显式声明最小权限，任何新增的写权限都会改变下列映射（Sagittarius 插件部署的 3 个 workflow 不在其范围内）：
 
 - `ci.yml`：顶层 `contents: read`、`pull-requests: read`，所有 job 继承，不声明 job 级权限。
 - `claude.yml`：顶层 `permissions: {}`；仅 `claude` job 声明 `contents: write`、`pull-requests: write`、`issues: write`、`actions: read`。
@@ -35,6 +35,6 @@
 
 1. 选定已验证的基线 tag（不跨 major 追赶新版本；升级 major 需单独验证）。
 2. 用 `gh api repos/<owner>/<repo>/commits/<tag> --jq .sha` 或 `git ls-remote --tags https://github.com/<owner>/<repo>.git` 取得 tag 指向的完整 commit SHA；annotated tag 取 `^{}` 解引用后的 commit，并确认 SHA 属于该 tag。
-3. 同时更新 `.github/workflows/*.yml` 的 `@<sha> # vX.Y.Z` 与本文件清单；`packages/evals/tests/test_ci_workflows.py` 会校验固定、版本注释、权限映射与清单同步。
+3. 同时更新 `.github/workflows/*.yml` 的 `@<sha> # vX.Y.Z` 与本文件清单，保持固定、版本注释与权限映射同步。
 
 Sagittarius 插件部署的 3 个 workflow 与其 runner 脚本由插件管理，不适用上述步骤；升级时运行 `/sagittarius:init`。

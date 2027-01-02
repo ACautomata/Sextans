@@ -148,15 +148,6 @@ class DocxPlanRenderer:
             for line in section.content.splitlines() or [""]:
                 doc.add_paragraph(line)
 
-        doc.add_heading("核验结论与警告", level=1)
-        doc.add_paragraph(f"确定性核验结论：{document.validation.status_label}")
-        for warning in document.validation.warnings:
-            doc.add_paragraph(f"警告：{warning}", style="List Bullet")
-        for issue in document.validation.issues:
-            doc.add_paragraph(f"核验提示：{issue}", style="List Bullet")
-        for limitation in document.validation.limitations:
-            doc.add_paragraph(f"适用范围说明：{limitation}", style="List Bullet")
-
         buffer = BytesIO()
         doc.save(buffer)
         return buffer.getvalue()

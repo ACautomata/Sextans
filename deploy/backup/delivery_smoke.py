@@ -90,8 +90,7 @@ class DeliverySmoke:
                     missing = [
                         label
                         for label, ready in (
-                            ("hot note", bool(evidence["hot_note"].get("note"))),
-                            ("memory index", bool(evidence["memory_indexes"].get("indexes"))),
+                            ("memory card", bool(evidence["memory_cards"].get("cards"))),
                             (
                                 "two completed teammates",
                                 len(teammates) >= 2

@@ -32,7 +32,7 @@ COLUMNS = (
 )
 
 INSERT_SQL = f"""
-INSERT INTO mcp_numerics.numerical_run (
+INSERT INTO numerical_run (
     id, result_kind, operation_id, tenant_id, session_id, user_id, actor_kind, actor_id,
     tool_call_id, code, code_sha256, params, params_sha256, request_hash, requested_resources,
     resources, walltime_seconds, run_status, detached, solver_backend, worker_id, lease_id,
@@ -59,7 +59,7 @@ RETURNING {COLUMNS}
 """
 
 UPDATE_SQL = f"""
-UPDATE mcp_numerics.numerical_run SET
+UPDATE numerical_run SET
     run_status = %(run_status)s,
     detached = %(detached)s,
     worker_id = %(worker_id)s,
@@ -275,7 +275,7 @@ class PostgresRunRepository:
         except ValueError:
             return None
         cur = await conn.execute(
-            f"SELECT {COLUMNS} FROM mcp_numerics.numerical_run "
+            f"SELECT {COLUMNS} FROM numerical_run "
             "WHERE id = %(run_id)s FOR UPDATE",
             {"run_id": parsed_id},
         )
@@ -300,7 +300,7 @@ class PostgresRunRepository:
                 created = True
             else:
                 cur = await conn.execute(
-                    f"SELECT {COLUMNS} FROM mcp_numerics.numerical_run "
+                    f"SELECT {COLUMNS} FROM numerical_run "
                     "WHERE tenant_id = %(tenant_id)s AND operation_id = %(operation_id)s",
                     {
                         "tenant_id": candidate.tenant_id,
@@ -318,7 +318,7 @@ class PostgresRunRepository:
         pool = self._require_pool()
         async with pool.connection() as conn:
             cur = await conn.execute(
-                f"SELECT {COLUMNS} FROM mcp_numerics.numerical_run "
+                f"SELECT {COLUMNS} FROM numerical_run "
                 "WHERE tenant_id = %(tenant_id)s AND operation_id = %(operation_id)s",
                 {"tenant_id": tenant_id, "operation_id": operation_id},
             )
@@ -333,7 +333,7 @@ class PostgresRunRepository:
         pool = self._require_pool()
         async with pool.connection() as conn:
             cur = await conn.execute(
-                f"SELECT {COLUMNS} FROM mcp_numerics.numerical_run WHERE id = %(id)s",
+                f"SELECT {COLUMNS} FROM numerical_run WHERE id = %(id)s",
                 {"id": parsed},
             )
             row = await cur.fetchone()
@@ -349,7 +349,7 @@ class PostgresRunRepository:
         pool = self._require_pool()
         async with pool.connection() as conn:
             cur = await conn.execute(
-                f"SELECT {COLUMNS} FROM mcp_numerics.numerical_run "
+                f"SELECT {COLUMNS} FROM numerical_run "
                 "WHERE id = %(id)s AND tenant_id = %(tenant_id)s "
                 "AND session_id = %(session_id)s",
                 {
@@ -397,10 +397,10 @@ class PostgresRunRepository:
         async with pool.connection() as conn, conn.transaction():
             cur = await conn.execute(
                 f"""
-                    SELECT {COLUMNS} FROM mcp_numerics.numerical_run AS target
+                    SELECT {COLUMNS} FROM numerical_run AS target
                     WHERE target.run_status = 'queued'
                       AND NOT EXISTS (
-                          SELECT 1 FROM mcp_numerics.numerical_run AS active
+                          SELECT 1 FROM numerical_run AS active
                           WHERE active.worker_id = %(worker_id)s
                             AND active.run_status = 'running'
                       )
@@ -434,7 +434,7 @@ class PostgresRunRepository:
         async with pool.connection() as conn:
             cur = await conn.execute(
                 """
-                UPDATE mcp_numerics.numerical_run
+                UPDATE numerical_run
                 SET lease_expires_at = %(expires)s, heartbeat_at = %(now)s,
                     updated_at = %(now)s
                 WHERE id = %(run_id)s AND run_status = 'running'
@@ -516,7 +516,7 @@ class PostgresRunRepository:
         async with pool.connection() as conn, conn.transaction():
             cur = await conn.execute(
                 """
-                    SELECT id FROM mcp_numerics.numerical_run
+                    SELECT id FROM numerical_run
                     WHERE run_status = 'running'
                       AND (lease_expires_at IS NULL OR lease_expires_at <= %(now)s)
                     ORDER BY created_at ASC
@@ -562,7 +562,7 @@ class PostgresRunRepository:
         async with pool.connection() as conn:
             cur = await conn.execute(
                 f"""
-                SELECT {COLUMNS} FROM mcp_numerics.numerical_run
+                SELECT {COLUMNS} FROM numerical_run
                 WHERE completion_event_id IS NOT NULL
                   AND completion_delivered_at IS NULL
                   AND (next_delivery_at IS NULL OR next_delivery_at <= %(now)s)
@@ -581,7 +581,7 @@ class PostgresRunRepository:
         async with pool.connection() as conn:
             cur = await conn.execute(
                 """
-                UPDATE mcp_numerics.numerical_run
+                UPDATE numerical_run
                 SET completion_delivered_at = %(now)s, last_delivery_error = NULL,
                     updated_at = %(now)s
                 WHERE id = %(run_id)s AND completion_event_id = %(event_id)s
@@ -609,7 +609,7 @@ class PostgresRunRepository:
         async with pool.connection() as conn:
             await conn.execute(
                 """
-                UPDATE mcp_numerics.numerical_run
+                UPDATE numerical_run
                 SET delivery_attempts = %(attempts)s, next_delivery_at = %(next_at)s,
                     last_delivery_error = %(error)s, updated_at = %(updated)s
                 WHERE id = %(run_id)s AND completion_event_id = %(event_id)s

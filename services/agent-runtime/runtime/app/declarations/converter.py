@@ -7,6 +7,7 @@ from runtime.app.archive.capture import ArchiveCapture
 from runtime.app.archive.model import ArchiveUnavailable
 from runtime.app.declarations.publisher import McpDeclarationPublisher
 from runtime.app.declarations.reader import ToolResultReader
+from runtime.app.memory import names
 
 
 class AsyncDeclarationConverter:
@@ -97,7 +98,7 @@ class SuggestionDecisionTool:
             "actor_id": context.actor_id,
         }
         decision = {
-            "tool_name": "memory_index_ignore",
+            "tool_name": names.MEMORY_INDEX_IGNORE,
             "tool_call_id": context.tool_call_id,
             "args": {"idempotency_key": f"ignore-suggestion:{suggestion_id}"},
         }

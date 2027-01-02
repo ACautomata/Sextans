@@ -17,20 +17,20 @@ FORMULATION_COLUMNS = "id, tenant_id, name, components, spec, source, created_at
 
 LIST_ACTIVE_RULES_SQL = f"""
 SELECT {RULE_COLUMNS}
-FROM mcp_formulation.rule
+FROM rule
 WHERE tenant_id = %s AND active
 ORDER BY rule_key
 """
 
 LIST_FORMULATIONS_SQL = f"""
 SELECT {FORMULATION_COLUMNS}
-FROM mcp_formulation.formulation
+FROM formulation
 WHERE tenant_id = %s
 ORDER BY name, id
 """
 
 UPSERT_RULE_SQL = """
-INSERT INTO mcp_formulation.rule (
+INSERT INTO rule (
     id, tenant_id, rule_key, description, expression, severity, active, created_at
 ) VALUES (%s, %s, %s, %s, %s::jsonb, %s, %s, %s)
 ON CONFLICT (tenant_id, rule_key) DO UPDATE
@@ -41,7 +41,7 @@ SET description = EXCLUDED.description,
 """
 
 UPSERT_FORMULATION_SQL = """
-INSERT INTO mcp_formulation.formulation (
+INSERT INTO formulation (
     id, tenant_id, name, components, spec, source, created_at
 ) VALUES (%s, %s, %s, %s::jsonb, %s::jsonb, %s, %s)
 ON CONFLICT (id) DO UPDATE
@@ -53,7 +53,7 @@ SET name = EXCLUDED.name,
 
 
 class PostgresFormulationRepository:
-    """PostgreSQL adapter owning the mcp_formulation schema."""
+    """PostgreSQL adapter owning the formulation rules database."""
 
     def __init__(self, pool: AsyncConnectionPool) -> None:
         self._pool = pool
@@ -135,7 +135,7 @@ class PostgresFormulationRepository:
         report = publication.report
         async with self._pool.connection() as conn, conn.transaction():
             cursor = await conn.execute(
-                "SELECT input_hash FROM mcp_formulation.publication "
+                "SELECT input_hash FROM publication "
                 "WHERE tenant_id = %s AND operation_id = %s FOR UPDATE",
                 (tenant_id, publication.operation_id),
             )
@@ -144,7 +144,7 @@ class PostgresFormulationRepository:
                 await self._claim_operation(conn, tenant_id, publication, report)
             cursor = await conn.execute(
                 "SELECT input_hash, report, artifact_card "
-                "FROM mcp_formulation.publication "
+                "FROM publication "
                 "WHERE tenant_id = %s AND operation_id = %s FOR UPDATE",
                 (tenant_id, publication.operation_id),
             )
@@ -153,7 +153,7 @@ class PostgresFormulationRepository:
                 raise PublicationConflict("operation_id 已用于另一份配方输入")
             if existing["report"] is None:
                 await conn.execute(
-                    """UPDATE mcp_formulation.publication SET
+                    """UPDATE publication SET
                         id = %s, status = %s, report = %s::jsonb,
                         artifact_card = %s::jsonb, created_at = NOW()
                     WHERE tenant_id = %s AND operation_id = %s""",
@@ -175,7 +175,7 @@ class PostgresFormulationRepository:
         # The claim serializes concurrent requests before the complete outcome
         # is stored. A replay reads the winner rather than inserting a second card.
         await conn.execute(
-            """INSERT INTO mcp_formulation.publication (
+            """INSERT INTO publication (
                 id, tenant_id, operation_id, input, input_hash, status,
                 rule_set_version, implementation_version, report, artifact_card, created_at
             ) VALUES (%s, %s, %s, %s::jsonb, %s, %s, %s, %s, NULL, NULL, NOW())
@@ -200,7 +200,7 @@ class PostgresFormulationRepository:
         async with self._pool.connection() as conn:
             cursor = await conn.execute(
                 "SELECT operation_id, report, artifact_card "
-                "FROM mcp_formulation.publication WHERE tenant_id = %s AND id = %s",
+                "FROM publication WHERE tenant_id = %s AND id = %s",
                 (tenant_id, validation_id),
             )
             row = await cursor.fetchone()
@@ -210,7 +210,7 @@ class PostgresFormulationRepository:
     async def _publication(conn, tenant_id: UUID, operation_id: str) -> Publication:
         cursor = await conn.execute(
             "SELECT operation_id, report, artifact_card "
-            "FROM mcp_formulation.publication WHERE tenant_id = %s AND operation_id = %s",
+            "FROM publication WHERE tenant_id = %s AND operation_id = %s",
             (tenant_id, operation_id),
         )
         row = await cursor.fetchone()
@@ -231,7 +231,7 @@ class PostgresFormulationRepository:
     async def count_publications(self, tenant_id: UUID) -> int:
         async with self._pool.connection() as conn:
             cursor = await conn.execute(
-                "SELECT COUNT(*) AS count FROM mcp_formulation.publication "
+                "SELECT COUNT(*) AS count FROM publication "
                 "WHERE tenant_id = %s AND status IN ('passed', 'passed_with_warnings')",
                 (tenant_id,),
             )

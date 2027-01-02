@@ -24,8 +24,6 @@ from langchain_core.messages import (
     ToolMessage,
 )
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
-from memory.config import Settings as MemorySettings
-from memory.main import MemoryApplication
 from psycopg.rows import dict_row
 from psycopg_pool import AsyncConnectionPool
 from runtime.app.archive.postgres import PostgresArchiveRecorder
@@ -37,10 +35,8 @@ from runtime.app.events import NullEventWriter
 from runtime.app.execution.stack import ExecutionStack
 from runtime.app.gate.idempotency import InMemoryIdempotencyStore
 from runtime.app.graph import ReActGraph
-from runtime.app.hotnote.postgres import PostgresHotNoteReader
 from runtime.app.llm import ScriptedToolModel
 from runtime.app.main import RuntimeApplication
-from runtime.app.mcp.client import McpServerConfig, McpToolClient, McpToolRegistry
 from runtime.app.metrics import RuntimeMetrics
 from runtime.app.operations import InMemoryOperationStore
 from runtime.app.projection_store import (
@@ -54,7 +50,7 @@ from runtime.app.review.rules import DeterministicReviewRules
 from runtime.app.runner import RunOrchestrator
 from runtime.app.skills.catalog import ToolCatalog
 from runtime.app.skills.registry import SkillRegistry
-from runtime.app.tools import ToolContext, ToolInvoker
+from runtime.app.tools import ToolContext
 from sextans.common import InternalToken
 from sextans.contracts import (
     InterruptAction,
@@ -65,10 +61,7 @@ from sextans.contracts import (
     RuntimeResumeRequest,
     RuntimeRunRequest,
 )
-from test_collaboration_mcp import LiveHttpService
 from testsupport.rbac_fixtures import tenants, users
-
-from services.control_plane_test_database import ControlPlaneTestDatabase
 
 LEDGER_UPDATE_OLD = "固化温度不得超过 60 度。"
 LEDGER_UPDATE_NEW = "固化温度上限调整为 85 度。"
@@ -219,20 +212,6 @@ class PendingPropertiesTool:
             "operation_id": f"op-{context.tool_call_id}",
             "correlation_id": context.tool_call_id,
         }
-
-
-class RecordingMcpInvoker:
-    def __init__(
-        self, name: str, inner: ToolInvoker, log: list[tuple[str, dict[str, Any]]]
-    ) -> None:
-        self.name = name
-        self.inner = inner
-        self.log = log
-
-    async def invoke(self, args: dict[str, Any], context: ToolContext) -> dict[str, Any]:
-        result = await self.inner.invoke(args, context)
-        self.log.append((self.name, result))
-        return result
 
 
 class ModelScript:
@@ -399,7 +378,7 @@ class PrometheusText:
 
 
 class PgRig:
-    """One full ReActGraph/RunOrchestrator + Postgres + live Memory MCP stack."""
+    """One full ReActGraph/RunOrchestrator + Postgres stack."""
 
     def __init__(self, pools: dict[str, Any], meta: dict[str, Any]) -> None:
         self.pools = pools
@@ -411,7 +390,6 @@ class PgRig:
         self.script = ModelScript()
         self.budget: ContextBudget
         self.runtime_app: RuntimeApplication
-        self.mcp_outputs: list[tuple[str, dict[str, Any]]] = []
 
     @property
     def session_id(self) -> UUID:
@@ -428,11 +406,6 @@ class PgRig:
     @property
     def checks(self) -> PromptContractChecks:
         return self.meta["checks"]
-
-    def last_mcp(self, name: str) -> dict[str, Any]:
-        matches = [payload for tool, payload in self.mcp_outputs if tool == name]
-        assert matches, f"no MCP invocation recorded for {name}"
-        return matches[-1]
 
     def run_request(
         self,
@@ -533,14 +506,6 @@ class PgRig:
         assert response.status_code == 200
         return response.text
 
-    async def memory_metrics_text(self) -> str:
-        live: LiveHttpService | None = self.meta.get("memory_live")
-        assert live is not None
-        async with httpx.AsyncClient() as client:
-            response = await client.get(f"{live.base_url}/metrics")
-        assert response.status_code == 200
-        return response.text
-
     async def archive_records(
         self, kind: str | None = None, session_id: UUID | None = None
     ) -> list[Any]:
@@ -550,9 +515,6 @@ class PgRig:
         return [record for record in records if record.kind == kind]
 
     async def close(self) -> None:
-        live: LiveHttpService | None = self.meta.get("memory_live")
-        if live is not None:
-            await live.stop()
         for key in ("cp_pool", "archive_pool"):
             pool = self.pools.get(key)
             if pool is not None:
@@ -580,7 +542,6 @@ class RigFactory:
         max_result_chars: int = 1200,
         active_skills: tuple[str, ...] = (),
         inject_probes: bool = True,
-        with_memory: bool = True,
         with_db_session: bool = True,
         retention_max_chars: int | None = None,
     ) -> PgRig:
@@ -634,7 +595,6 @@ class RigFactory:
         session_id = uuid4()
         tenant_id = uuid4()
         user_id = uuid4()
-        memory_live: LiveHttpService | None = None
         if with_db_session:
             seeder = SessionOrmSeeder()
             member = await sync_to_async(
@@ -646,33 +606,6 @@ class RigFactory:
                 session_id, tenant_id, user_id
             )
 
-        if with_memory:
-            memory_url = (
-                f"postgresql://{ControlPlaneTestDatabase.memory_role}:"
-                f"{ControlPlaneTestDatabase.memory_role_password}@"
-                f"{self.host}:{self.port}/{self.dbname}"
-            )
-            memory_app = MemoryApplication(
-                MemorySettings(
-                    database_url=memory_url,
-                    internal_jwt_secret=secret,
-                    archive_search_mode="bigram",
-                )
-            )
-            memory_live = LiveHttpService(memory_app.app, lifespan="on")
-            await memory_live.start()
-            mcp_client = McpToolClient(
-                McpServerConfig(
-                    name="memory",
-                    url=f"{memory_live.base_url}/mcp",
-                    scope="mcp:memory",
-                    timeout_seconds=20.0,
-                    max_retries=0,
-                ),
-                secret,
-            )
-            discovered = await McpToolRegistry([mcp_client], catalog).discover()
-
         rig = PgRig(
             pools={"cp_pool": cp_pool, "archive_pool": archive_pool},
             meta={
@@ -682,7 +615,6 @@ class RigFactory:
                 "active_skills": active_skills,
                 "catalog_names": catalog_names,
                 "runtime_settings": runtime_settings,
-                "memory_live": memory_live,
                 "checks": PromptContractChecks(budget, max_tokens),
             },
         )
@@ -691,10 +623,6 @@ class RigFactory:
         rig.budget = budget
         rig.meta["filler"] = filler
         rig.meta["pending"] = pending_tool
-
-        if with_memory:
-            for name, mcp_tool in discovered.items():
-                tools[name] = RecordingMcpInvoker(name, mcp_tool, rig.mcp_outputs)
 
         model = rig.script.build_model()
         policy = ReviewPolicy(DeterministicReviewRules.default(skills, catalog))
@@ -722,7 +650,6 @@ class RigFactory:
             projection_repository=repo,
             archive_sequence_lookup=PostgresArchiveSequenceLookup(archive_pool),
             archive_content_reader=PostgresArchiveContentReader(archive_pool, objects),
-            hot_note_reader=PostgresHotNoteReader(archive_pool) if with_memory else None,
         )
         compiled = ReActGraph(
             model,
@@ -782,7 +709,7 @@ rig_factory = _fixtures.rig_factory
 
 class TestLongSessionChainAcceptance:
     @pytest.mark.django_db(databases=["default", "session"], transaction=True)
-    async def test_end_to_end_chain_on_real_postgres_and_live_memory_mcp(
+    async def test_end_to_end_chain_on_real_postgres(
         self, rig_factory: RigFactory
     ) -> None:
         RuntimeMetrics.reset()
@@ -790,14 +717,8 @@ class TestLongSessionChainAcceptance:
             catalog_names=(
                 "search_compounds",
                 "compute_properties",
-                "memory_hot_note_update",
-                "memory_hot_note_read",
-                "memory_archive_search",
-                "memory_archive_read",
-                "memory_archive_window",
-                "memory_archive_query",
             ),
-            max_tokens=15000,
+            max_tokens=12000,
             max_result_chars=1200,
             active_skills=(),
         )
@@ -812,27 +733,6 @@ class TestLongSessionChainAcceptance:
         await rig.run_turn("涂层耐候配方长期验证任务启动。", tag="open")
         assert len(rig.script.seen) - opening_calls == 1
         watch.observe((await rig.orchestrator.checkpoint_for(sid)).values["messages"])
-
-        # 1. Agent writes hot note v1 through MCP; L0 block injected read-only next turn.
-        hot_v1 = {
-            "goal": HOT_NOTE_GOAL_V1,
-            "hotspots": ["低温固化路线对比", "盐雾老化样本组"],
-            "retrieval_manual": "按 evidence 条目中的 raw_record_id 回查原始工具结果",
-        }
-        rig.script.enqueue(
-            rig.script.tool_turn(
-                "memory_hot_note_update",
-                {"session_id": str(sid), "expected_version": 0, "content": hot_v1},
-                "call-hot-v1",
-            ),
-            AIMessage(content="热点笔记已记录第一版。"),
-        )
-        before_hot = len(rig.script.seen)
-        await rig.run_turn("请把当前研发方向记入热点笔记。", tag="hot-v1")
-        assert len(rig.script.seen) - before_hot == 2
-        v1_prompt = rig.script.seen[-1]
-        assert HOT_NOTE_GOAL_V1 in str(v1_prompt[0].content)
-        assert '<hot_note_l0 version="1"' in str(v1_prompt[0].content)
 
         # 2. Buried evidence tool calls and constraints in a single tool-loop run (auto compaction).
         rig.script.enqueue(
@@ -940,144 +840,7 @@ class TestLongSessionChainAcceptance:
         assert active is not None
         assert active.algorithm_version == "context-projection-v2"
 
-        citation_line = next(
-            line for line in derived_text.splitlines() if "LOT-992" in line
-        )
-        citation_match = re.search(
-            r"raw_record_id=([0-9a-fA-F-]{36}), sequence=(\d+)", citation_line
-        )
-        assert citation_match is not None
-        cited_record_id = citation_match.group(1)
-        cited_sequence = int(citation_match.group(2))
-
-        # 3. Model-driven archive search/read/window/query through live MCP, using citation.
-        def read_from_citation(messages: list[BaseMessage], thread: str) -> AIMessage:
-            text = "\n".join(str(m.content) for m in messages)
-            match = re.search(
-                r"LOT-992[^\n]*raw_record_id=([0-9a-fA-F-]{36}), sequence=(\d+)",
-                text,
-            )
-            assert match is not None, "model prompt must expose evidence raw_record_id citation"
-            return rig.script.tool_turn(
-                "memory_archive_read",
-                {
-                    "session_id": thread,
-                    "record_id": match.group(1),
-                    "byte_limit": 262144,
-                },
-                "call-archive-read-cited",
-            )
-
-        rig.script.enqueue(
-            rig.script.tool_turn(
-                "memory_archive_search",
-                {
-                    "session_id": str(sid),
-                    "query": "含水率",
-                    "row_limit": 5,
-                    "byte_limit": 32768,
-                    "snippet_chars": 300,
-                },
-                "call-archive-search",
-            ),
-            read_from_citation,
-            rig.script.tool_turn(
-                "memory_archive_window",
-                {
-                    "session_id": str(sid),
-                    "start_sequence": max(1, cited_sequence - 3),
-                    "end_sequence": cited_sequence + 3,
-                    "row_limit": 20,
-                    "byte_limit": 131072,
-                    "snippet_chars": 400,
-                },
-                "call-archive-window",
-            ),
-            rig.script.tool_turn(
-                "memory_archive_query",
-                {
-                    "session_id": str(sid),
-                    "sql": (
-                        "SELECT record_id, sequence, kind FROM canonical_archive "
-                        f"WHERE sequence >= {max(1, cited_sequence - 50)} "
-                        "ORDER BY sequence ASC"
-                    ),
-                    "row_limit": 100,
-                    "byte_limit": 65536,
-                },
-                "call-archive-sql",
-            ),
-            AIMessage(content="已按引用回查原始档案并核对证据。"),
-        )
-        before_retrieval = len(rig.script.seen)
-        await rig.run_turn("请按证据引用回查原始检测记录。", tag="retrieve")
-        assert len(rig.script.seen) - before_retrieval == 5
-
-        search_out = rig.last_mcp("memory_archive_search")
-        assert search_out["ok"] is True
-        assert search_out["row_count"] >= 1
-        assert search_out["bytes_returned"] > 0
-        assert search_out["untrusted"] is True
-        assert search_out["provenance"] == "raw_fact"
-        assert all(item["kind"] != "model.request" for item in search_out["results"])
-        assert any("13.7%" in item["snippet"] for item in search_out["results"])
-
-        read_out = rig.last_mcp("memory_archive_read")
-        assert read_out["ok"] is True and read_out["row_count"] == 1
-        assert read_out["untrusted"] is True and read_out["provenance"] == "raw_fact"
-        assert read_out["record"]["record_id"] == cited_record_id
-        assert read_out["record"]["sequence"] == cited_sequence
-        assert read_out["record"]["kind"] == "tool.result"
-        assert "LOT-992" in read_out["record"]["snippet"]
-        assert "13.7%" in read_out["record"]["snippet"]
-        assert isinstance(json.loads(read_out["record"]["snippet"]), dict)
-
-        window_out = rig.last_mcp("memory_archive_window")
-        assert window_out["ok"] is True and window_out["row_count"] >= 1
-        assert window_out["bytes_returned"] > 0 and window_out["untrusted"] is True
-        assert all(item["kind"] != "model.request" for item in window_out["results"])
-        assert cited_sequence in [item["sequence"] for item in window_out["results"]]
-
-        sql_out = rig.last_mcp("memory_archive_query")
-        assert sql_out["ok"] is True and sql_out["row_count"] >= 1
-        assert sql_out["bytes_returned"] > 0 and sql_out["untrusted"] is True
-        assert sql_out["provenance"] == "raw_fact"
-        assert all(row["kind"] != "model.request" for row in sql_out["rows"])
-        assert cited_record_id in [str(row["record_id"]) for row in sql_out["rows"]]
-
-        # 4. Hot note v2 and system read-only invariants.
-        hot_v2 = {
-            "goal": HOT_NOTE_GOAL_V2,
-            "hotspots": ["中试放大参数窗口", "批次追溯回查"],
-            "retrieval_manual": "先检索再按 record_id 精读原文",
-        }
-        rig.script.enqueue(
-            rig.script.tool_turn(
-                "memory_hot_note_update",
-                {"session_id": str(sid), "expected_version": 1, "content": hot_v2},
-                "call-hot-v2",
-            ),
-            AIMessage(content="热点笔记已更新到第二版。"),
-        )
-        before_hot_v2 = len(rig.script.seen)
-        await rig.run_turn("研发进入中试阶段，请更新热点笔记。", tag="hot-v2")
-        assert len(rig.script.seen) - before_hot_v2 == 2
-        v2_system = str(rig.script.seen[-1][0].content)
-        assert '<hot_note_l0 version="2"' in v2_system
-        assert HOT_NOTE_GOAL_V2 in v2_system
-
         archive_pool = rig.pools["archive_pool"]
-        async with archive_pool.connection() as conn:
-            cursor = await conn.execute(
-                "SELECT version, content, content_sha256 FROM mcp_memory.hot_note_current "
-                "WHERE tenant_id = %s AND session_id = %s",
-                (rig.tenant_id, sid),
-            )
-            note_row = await cursor.fetchone()
-        assert note_row is not None and int(note_row[0]) == 2
-        note_content = json.loads(note_row[1]) if isinstance(note_row[1], str) else note_row[1]
-        assert note_content["goal"] == HOT_NOTE_GOAL_V2
-        note_sha_before = str(note_row[2])
 
         # 5. Manual compaction via internal HTTP control plane on a session with
         # uncovered history below the auto threshold (shared algorithm, zero LLM).
@@ -1289,19 +1052,8 @@ class TestLongSessionChainAcceptance:
         watch.observe(woken.values["messages"])
         watch.observe((await rig.orchestrator.checkpoint_for(sid)).values["messages"])
 
-        # Note never rewritten by system/compaction, and no implicit memory index.
+        # No model.request snapshots in search entries.
         async with archive_pool.connection() as conn:
-            cursor = await conn.execute(
-                "SELECT version, content_sha256 FROM mcp_memory.hot_note_current "
-                "WHERE tenant_id = %s AND session_id = %s",
-                (rig.tenant_id, sid),
-            )
-            final_note = await cursor.fetchone()
-            cursor = await conn.execute(
-                "SELECT count(*) FROM mcp_memory.memory_index_revision WHERE session_id = %s",
-                (sid,),
-            )
-            index_count_row = await cursor.fetchone()
             cursor = await conn.execute(
                 "SELECT count(*) FROM session.raw_archive_search_entry "
                 "WHERE session_id = ANY(%s) AND kind = 'model.request'",
@@ -1316,9 +1068,6 @@ class TestLongSessionChainAcceptance:
             )
             model_counts = {row[0]: int(row[1]) for row in await cursor.fetchall()}
 
-        assert final_note is not None and int(final_note[0]) == 2
-        assert str(final_note[1]) == note_sha_before
-        assert index_count_row is not None and int(index_count_row[0]) == 0
         assert search_model_req == 0
 
         # 9. Zero extra LLM calls / provider tokens: scripted call count matches archived model I/O.
@@ -1381,35 +1130,6 @@ class TestLongSessionChainAcceptance:
             assert values and sum(values) > 0, f"missing positive {metric}"
         prom.assert_low_cardinality(metrics_text, "sextans_compaction_")
 
-        memory_metrics = await rig.memory_metrics_text()
-        assert prom.total_matching(
-            memory_metrics,
-            "sextans_archive_retrieval_total",
-            {"operation": "search", "mode": "bigram", "outcome": "success"},
-        ) >= 1
-        assert prom.total_matching(
-            memory_metrics,
-            "sextans_archive_retrieval_total",
-            {"operation": "read", "mode": "btree", "outcome": "success"},
-        ) >= 1
-        assert prom.total_matching(
-            memory_metrics,
-            "sextans_archive_retrieval_total",
-            {"operation": "window", "outcome": "success"},
-        ) >= 1
-        assert prom.total_matching(
-            memory_metrics,
-            "sextans_archive_retrieval_total",
-            {"operation": "query", "mode": "sql", "outcome": "success"},
-        ) >= 1
-        for metric in (
-            "sextans_archive_retrieval_duration_seconds_count",
-            "sextans_archive_retrieval_rows_count",
-            "sextans_archive_retrieval_bytes_sum",
-        ):
-            values = [value for _labels, value in prom.samples(memory_metrics, metric)]
-            assert values and sum(values) > 0, f"missing retrieval metric {metric}"
-        prom.assert_low_cardinality(memory_metrics, "sextans_archive_retrieval_")
 
 
 class TestAdrMetricAcceptance:
@@ -1436,8 +1156,7 @@ class TestAdrMetricAcceptance:
                 max_result_chars=1500,
                 active_skills=(),
                 inject_probes=True,
-                with_memory=False,
-                with_db_session=False,
+                    with_db_session=False,
             )
             checks: PromptContractChecks = rig.checks
             await rig.run_turn("耐候涂层配方长期验证任务启动。", tag=f"s{seed}-open")

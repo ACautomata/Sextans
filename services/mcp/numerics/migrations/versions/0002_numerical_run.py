@@ -1,17 +1,17 @@
-"""Create mcp_numerics.numerical_run persistent queue and audit table."""
+"""Create numerical_run persistent queue and audit table."""
 
 from __future__ import annotations
 
 from alembic import op
 
 revision = "0002_numerical_run"
-down_revision = "0001_numerics_schema"
+down_revision = None
 branch_labels = None
 depends_on = None
 
 
 UPGRADE_SQL = """
-CREATE TABLE IF NOT EXISTS mcp_numerics.numerical_run (
+CREATE TABLE IF NOT EXISTS numerical_run (
     id uuid PRIMARY KEY,
     result_kind text NOT NULL DEFAULT 'solver',
     operation_id text NOT NULL,
@@ -72,35 +72,27 @@ CREATE TABLE IF NOT EXISTS mcp_numerics.numerical_run (
 );
 
 CREATE INDEX IF NOT EXISTS numerical_run_tenant_session_created_idx
-    ON mcp_numerics.numerical_run (tenant_id, session_id, created_at);
+    ON numerical_run (tenant_id, session_id, created_at);
 CREATE INDEX IF NOT EXISTS numerical_run_tenant_session_tool_call_idx
-    ON mcp_numerics.numerical_run (tenant_id, session_id, tool_call_id);
+    ON numerical_run (tenant_id, session_id, tool_call_id);
 CREATE INDEX IF NOT EXISTS numerical_run_pending_delivery_idx
-    ON mcp_numerics.numerical_run (next_delivery_at, created_at)
+    ON numerical_run (next_delivery_at, created_at)
     WHERE completion_delivered_at IS NULL AND completion_event_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS numerical_run_queue_idx
-    ON mcp_numerics.numerical_run (created_at)
+    ON numerical_run (created_at)
     WHERE run_status = 'queued';
 CREATE INDEX IF NOT EXISTS numerical_run_lease_idx
-    ON mcp_numerics.numerical_run (lease_expires_at)
+    ON numerical_run (lease_expires_at)
     WHERE run_status = 'running';
-
-DO $$
-BEGIN
-    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'mcp_numerics') THEN
-        GRANT USAGE ON SCHEMA mcp_numerics TO mcp_numerics;
-        GRANT SELECT, INSERT, UPDATE, DELETE ON mcp_numerics.numerical_run TO mcp_numerics;
-    END IF;
-END $$;
 """
 
 DOWNGRADE_SQL = """
-DROP INDEX IF EXISTS mcp_numerics.numerical_run_lease_idx;
-DROP INDEX IF EXISTS mcp_numerics.numerical_run_queue_idx;
-DROP INDEX IF EXISTS mcp_numerics.numerical_run_pending_delivery_idx;
-DROP INDEX IF EXISTS mcp_numerics.numerical_run_tenant_session_tool_call_idx;
-DROP INDEX IF EXISTS mcp_numerics.numerical_run_tenant_session_created_idx;
-DROP TABLE IF EXISTS mcp_numerics.numerical_run;
+DROP INDEX IF EXISTS numerical_run_lease_idx;
+DROP INDEX IF EXISTS numerical_run_queue_idx;
+DROP INDEX IF EXISTS numerical_run_pending_delivery_idx;
+DROP INDEX IF EXISTS numerical_run_tenant_session_tool_call_idx;
+DROP INDEX IF EXISTS numerical_run_tenant_session_created_idx;
+DROP TABLE IF EXISTS numerical_run;
 """
 
 

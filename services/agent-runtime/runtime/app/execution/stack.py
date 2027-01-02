@@ -39,11 +39,11 @@ from runtime.app.execution.tool_calls import (
     ToolExecutionCoordinator,
     ToolMessageBuilder,
 )
-from runtime.app.hotnote.repository import HotNoteReader
+from runtime.app.memory import names
+from runtime.app.memory.l0 import MemoryL0Source
 from runtime.app.operations import InMemoryOperationStore, OperationStore
 from runtime.app.presentation import PresentationReviewer
 from runtime.app.review.policy import ReviewPolicy
-from runtime.app.review.ports import FormalSolveRecordSource, TeamTaskReviewSource
 from runtime.app.skills.activation import SkillActivationCommands
 from runtime.app.skills.catalog import ToolCatalog
 from runtime.app.skills.prompt import AgentPromptBuilder
@@ -70,13 +70,11 @@ class ExecutionStack:
         presentation: PresentationReviewer | None = None,
         interface_prompt: str = "",
         tool_result_retention: ToolResultRetention | None = None,
-        formal_solve_source: FormalSolveRecordSource | None = None,
-        team_task_source: TeamTaskReviewSource | None = None,
         compaction_config: CompactionConfig | None = None,
         projection_repository: ProjectionRepository | None = None,
         archive_sequence_lookup: ArchiveSequenceLookup | None = None,
         archive_content_reader: CanonicalContentReader | None = None,
-        hot_note_reader: HotNoteReader | None = None,
+        l0_source: MemoryL0Source | None = None,
         algorithm_registry: ProjectionAlgorithmRegistry | None = None,
         overflow_policy: OverflowDetector | None = None,
     ) -> None:
@@ -107,10 +105,10 @@ class ExecutionStack:
             budget,
             capture,
             compaction=compactor,
-            hot_note_reader=hot_note_reader,
+            l0_source=l0_source,
         )
         registry = dict(tools or {})
-        registry["memory_index_ignore"] = SuggestionDecisionTool(publisher)
+        registry[names.MEMORY_INDEX_IGNORE] = SuggestionDecisionTool(publisher)
         messages = ToolMessageBuilder(tool_result_retention or ToolResultRetention())
         journal = ToolCallJournal(capture, messages)
         ledger = OperationLedger(operations or InMemoryOperationStore())
@@ -129,8 +127,6 @@ class ExecutionStack:
             skill_tools,
             review_journal,
             InterfacePresentationReview(presentation),
-            formal_solve_source=formal_solve_source,
-            team_task_source=team_task_source,
         )
         self.tools = ToolExecutionCoordinator(
             skill_tools, runner, journal, ledger, reporter, messages

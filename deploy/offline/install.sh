@@ -162,7 +162,7 @@ else
     --install-dir "${DEPLOY_DIR}"
 fi
 export SEXTANS_VERSION="${VERSION}"
-MCP_MIGRATION_SERVICES=(compound-library molecule-properties knowledge formulation-rules experiment-templates memory numerics planning)
+MCP_MIGRATION_SERVICES=(compound-library molecule-properties knowledge formulation-rules experiment-templates numerics planning)
 # Docker assigns dynamic container addresses from the lowest free address in the
 # edge subnet. Pre-create the Compose-owned edge network with an ip-range that
 # excludes the static WEB_EDGE_IP so every infrastructure and application
@@ -234,7 +234,7 @@ reserve_edge_network() {
     "${network_name}"
 }
 reserve_edge_network
-# Raw archive tables must exist before memory indexes. Owner grants are applied
+# Raw archive tables must exist before derived search indexes. Owner grants are applied
 # only after every schema exists, on both empty and already-provisioned hosts.
 # minio-init needs a healthy minio, so it starts after the infrastructure health
 # check below.
@@ -247,11 +247,12 @@ run env COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME}" SEXTANS_VERSION="${SEXTAN
   "cd '${DEPLOY_DIR}' && docker compose -p \"${COMPOSE_PROJECT_NAME}\" up -d --no-build --pull never --no-deps minio-init"
 # A running PostgreSQL is not proof that its role/schema initialization ran.
 # Empty bind mounts must stop installation before migrations conceal that failure.
-for mounted_file in   /docker-entrypoint-initdb.d/01-schemas.sql   /docker-entrypoint-initdb.d/03-existing-database-provisioning.sql   /etc/pgbackrest/pgbackrest.conf; do
+for mounted_file in   /docker-entrypoint-initdb.d/01-schemas.sql   /docker-entrypoint-initdb.d/03-existing-database-provisioning.sql   /docker-entrypoint-initdb.d/04-mcp-databases.sql   /etc/pgbackrest/pgbackrest.conf; do
   run env COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME}" SEXTANS_VERSION="${SEXTANS_VERSION}" bash -c \
     "cd '${DEPLOY_DIR}' && docker compose -p \"${COMPOSE_PROJECT_NAME}\" exec -T postgres test -f '${mounted_file}'"
 done
 run env COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME}" SEXTANS_VERSION="${SEXTANS_VERSION}" bash -c "cd '${DEPLOY_DIR}' && docker compose -p \"${COMPOSE_PROJECT_NAME}\" exec -T postgres sh -c 'psql -U \"\$POSTGRES_USER\" -d \"\$POSTGRES_DB\" -v ON_ERROR_STOP=1' < '${DEPLOY_DIR}/deploy/compose/initdb/03-existing-database-provisioning.sql'"
+run env COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME}" SEXTANS_VERSION="${SEXTANS_VERSION}" bash -c "cd '${DEPLOY_DIR}' && docker compose -p \"${COMPOSE_PROJECT_NAME}\" exec -T postgres sh -c 'psql -U \"\$POSTGRES_USER\" -d \"\$POSTGRES_DB\" -v ON_ERROR_STOP=1' < '${DEPLOY_DIR}/deploy/compose/initdb/04-mcp-databases.sql'"
 # PostgreSQL enables WAL archiving from first start. Create the pgBackRest
 # stanza during installation so WAL does not accumulate on a fresh host while
 # waiting for the first backup. stanza-create is idempotent.

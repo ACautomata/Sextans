@@ -49,8 +49,6 @@ services:
       MCP_FORMULATION_DB_PASSWORD: ${MCP_FORMULATION_DB_PASSWORD:-mcp_formulation}
       MCP_TEMPLATES_DB_USER: ${MCP_TEMPLATES_DB_USER:-mcp_templates}
       MCP_TEMPLATES_DB_PASSWORD: ${MCP_TEMPLATES_DB_PASSWORD:-mcp_templates}
-      MCP_MEMORY_DB_USER: ${MCP_MEMORY_DB_USER:-mcp_memory}
-      MCP_MEMORY_DB_PASSWORD: ${MCP_MEMORY_DB_PASSWORD:-mcp_memory}
       MCP_NUMERICS_DB_USER: ${MCP_NUMERICS_DB_USER:-mcp_numerics}
       MCP_NUMERICS_DB_PASSWORD: ${MCP_NUMERICS_DB_PASSWORD:-mcp_numerics}
       MCP_PLANNING_DB_USER: ${MCP_PLANNING_DB_USER:-mcp_planning}
@@ -60,6 +58,7 @@ services:
       - pgbackrest-repo:/var/lib/pgbackrest
       - ./deploy/compose/initdb/01-schemas.sql:/docker-entrypoint-initdb.d/01-schemas.sql:ro
       - ./deploy/compose/initdb/03-existing-database-provisioning.sql:/docker-entrypoint-initdb.d/03-existing-database-provisioning.sql:ro
+      - ./deploy/compose/initdb/04-mcp-databases.sql:/docker-entrypoint-initdb.d/04-mcp-databases.sql:ro
       - ./deploy/backup/pgbackrest.conf:/etc/pgbackrest/pgbackrest.conf:ro
     ports:
       - "127.0.0.1:${POSTGRES_HOST_PORT:-5432}:5432"
@@ -327,7 +326,6 @@ services:
       CONTEXT_WINDOW_TOKENS: ${CONTEXT_WINDOW_TOKENS:-32000}
       LLM_MAX_OUTPUT_TOKENS: ${LLM_MAX_OUTPUT_TOKENS:-8000}
       CONTEXT_MAX_TOKENS: ${CONTEXT_MAX_TOKENS:-24000}
-      HANDOFF_DRAFT_MAX_TOKENS: ${HANDOFF_DRAFT_MAX_TOKENS:-}
       TOOL_OUTPUT_MAX_CHARS: ${TOOL_OUTPUT_MAX_CHARS:-12000}
       TOOL_RESULT_CHECKPOINT_MAX_CHARS: ${TOOL_RESULT_CHECKPOINT_MAX_CHARS:-64000}
       TOOL_RESULT_SESSION_MAX_CHARS: ${TOOL_RESULT_SESSION_MAX_CHARS:-256000}
@@ -335,6 +333,7 @@ services:
       COMPACT_TAIL_FRACTION: ${COMPACT_TAIL_FRACTION:-0.20}
       COMPACT_SYNC_P95_TARGET_MS: ${COMPACT_SYNC_P95_TARGET_MS:-500}
       COMPACT_FAILURE_THRESHOLD: ${COMPACT_FAILURE_THRESHOLD:-3}
+      MEMORY_L0_MAX_TOKENS: ${MEMORY_L0_MAX_TOKENS:-2000}
       MINIO_ENDPOINT: ${MINIO_ENDPOINT:-minio:9000}
       MINIO_ACCESS_KEY: ${MINIO_ACCESS_KEY:-minioadmin}
       MINIO_SECRET_KEY: ${MINIO_SECRET_KEY:-minioadmin}
@@ -394,8 +393,6 @@ services:
       MCP_PROPERTIES_SCOPE: ${MCP_PROPERTIES_SCOPE:-mcp:properties}
       MCP_PROPERTIES_TIMEOUT_SECONDS: ${MCP_PROPERTIES_TIMEOUT_SECONDS:-30}
       SKILLS_DIR: ${SKILLS_DIR:-}
-      MCP_MEMORY_URL: ${MCP_MEMORY_URL:-http://memory:8007/mcp}
-      MCP_MEMORY_SCOPE: ${MCP_MEMORY_SCOPE:-mcp:memory}
       MCP_NUMERICS_URL: ${MCP_NUMERICS_URL:-http://numerics:8014/mcp}
       MCP_NUMERICS_SCOPE: ${MCP_NUMERICS_SCOPE:-mcp:numerics}
       MCP_NUMERICS_TIMEOUT_SECONDS: ${MCP_NUMERICS_TIMEOUT_SECONDS:-125}
@@ -414,9 +411,6 @@ services:
       MCP_TIMEOUT_SECONDS: ${MCP_TIMEOUT_SECONDS:-10}
       MCP_MAX_RETRIES: ${MCP_MAX_RETRIES:-2}
       MCP_CALL_BUDGET_SECONDS: ${MCP_CALL_BUDGET_SECONDS:-40}
-      HANDOFF_CONSUMER_ENABLED: ${HANDOFF_CONSUMER_ENABLED:-true}
-      HANDOFF_CONSUMER_GROUP: ${HANDOFF_CONSUMER_GROUP:-agent-runtime}
-      HANDOFF_CLAIM_IDLE_MS: ${HANDOFF_CLAIM_IDLE_MS:-60000}
       MAX_CONCURRENT_RUNS: ${MAX_CONCURRENT_RUNS:-8}
       INFLIGHT_RECONCILE_INTERVAL_SECONDS: ${INFLIGHT_RECONCILE_INTERVAL_SECONDS:-30}
     depends_on:
@@ -435,8 +429,6 @@ services:
       formulation-rules:
         condition: service_healthy
       experiment-templates:
-        condition: service_healthy
-      memory:
         condition: service_healthy
       numerics:
         condition: service_healthy
@@ -472,7 +464,7 @@ services:
     environment:
       SERVICE_NAME: compound-library
       SEXTANS_VERSION: ${SEXTANS_VERSION:-0.1.0}
-      DATABASE_URL: postgresql://${MCP_COMPOUND_DB_USER:-mcp_compound}:${MCP_COMPOUND_DB_PASSWORD:-mcp_compound}@postgres:5432/sextans
+      DATABASE_URL: postgresql://${MCP_COMPOUND_DB_USER:-mcp_compound}:${MCP_COMPOUND_DB_PASSWORD:-mcp_compound}@postgres:5432/sextans_mcp_compound
       INTERNAL_JWT_SECRET: ${INTERNAL_JWT_SECRET:-dev-internal-jwt-secret}
       ALLOW_DEV_DEFAULTS: ${ALLOW_DEV_DEFAULTS:-true}
       SEED_COMPOUNDS: ${SEED_COMPOUNDS:-true}
@@ -499,7 +491,7 @@ services:
       SERVICE_NAME: molecule-properties
       SEXTANS_VERSION: ${SEXTANS_VERSION:-0.1.0}
       INTERNAL_JWT_SECRET: ${INTERNAL_JWT_SECRET:-dev-internal-jwt-secret}
-      DATABASE_URL: postgresql://${MCP_PROPERTIES_DB_USER:-mcp_properties}:${MCP_PROPERTIES_DB_PASSWORD:-mcp_properties}@postgres:5432/sextans
+      DATABASE_URL: postgresql://${MCP_PROPERTIES_DB_USER:-mcp_properties}:${MCP_PROPERTIES_DB_PASSWORD:-mcp_properties}@postgres:5432/sextans_mcp_properties
       ALLOW_DEV_DEFAULTS: ${ALLOW_DEV_DEFAULTS:-true}
       MCP_PROPERTIES_SCOPE: ${MCP_PROPERTIES_SCOPE:-mcp:properties}
       PORT: "8003"
@@ -523,7 +515,7 @@ services:
     environment:
       SERVICE_NAME: formulation-rules
       SEXTANS_VERSION: ${SEXTANS_VERSION:-0.1.0}
-      DATABASE_URL: postgresql://${MCP_FORMULATION_DB_USER:-mcp_formulation}:${MCP_FORMULATION_DB_PASSWORD:-mcp_formulation}@postgres:5432/sextans
+      DATABASE_URL: postgresql://${MCP_FORMULATION_DB_USER:-mcp_formulation}:${MCP_FORMULATION_DB_PASSWORD:-mcp_formulation}@postgres:5432/sextans_mcp_formulation
       INTERNAL_JWT_SECRET: ${INTERNAL_JWT_SECRET:-dev-internal-jwt-secret}
       ALLOW_DEV_DEFAULTS: ${ALLOW_DEV_DEFAULTS:-true}
       SEED_FORMULATION: ${SEED_FORMULATION:-true}
@@ -550,7 +542,7 @@ services:
     environment:
       SERVICE_NAME: experiment-templates
       SEXTANS_VERSION: ${SEXTANS_VERSION:-0.1.0}
-      DATABASE_URL: postgresql://${MCP_TEMPLATES_DB_USER:-mcp_templates}:${MCP_TEMPLATES_DB_PASSWORD:-mcp_templates}@postgres:5432/sextans
+      DATABASE_URL: postgresql://${MCP_TEMPLATES_DB_USER:-mcp_templates}:${MCP_TEMPLATES_DB_PASSWORD:-mcp_templates}@postgres:5432/sextans_mcp_templates
       INTERNAL_JWT_SECRET: ${INTERNAL_JWT_SECRET:-dev-internal-jwt-secret}
       ALLOW_DEV_DEFAULTS: ${ALLOW_DEV_DEFAULTS:-true}
       SEED_TEMPLATES: ${SEED_TEMPLATES:-true}
@@ -564,32 +556,6 @@ services:
     networks: [edge]
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8006/healthz')"]
-      interval: 5s
-      timeout: 3s
-      retries: 20
-
-  memory:
-    build:
-      context: .
-      dockerfile: services/mcp/memory/Dockerfile
-    image: sextans-memory:${SEXTANS_VERSION:-0.1.0}
-    restart: unless-stopped
-    environment:
-      SERVICE_NAME: memory
-      SEXTANS_VERSION: ${SEXTANS_VERSION:-0.1.0}
-      DATABASE_URL: postgresql://${MCP_MEMORY_DB_USER:-mcp_memory}:${MCP_MEMORY_DB_PASSWORD:-mcp_memory}@postgres:5432/sextans
-      INTERNAL_JWT_SECRET: ${INTERNAL_JWT_SECRET:-dev-internal-jwt-secret}
-      ALLOW_DEV_DEFAULTS: ${ALLOW_DEV_DEFAULTS:-true}
-      MCP_MEMORY_SCOPE: ${MCP_MEMORY_SCOPE:-mcp:memory}
-      MEMORY_ARCHIVE_SEARCH_MODE: ${MEMORY_ARCHIVE_SEARCH_MODE:-bigram}
-      PORT: "8007"
-    depends_on:
-      postgres:
-        condition: service_healthy
-    logging: *default-logging
-    networks: [edge, internal]
-    healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8007/readyz')"]
       interval: 5s
       timeout: 3s
       retries: 20
@@ -628,7 +594,7 @@ services:
     environment:
       SERVICE_NAME: numerics
       SEXTANS_VERSION: ${SEXTANS_VERSION:-0.1.0}
-      DATABASE_URL: postgresql://${MCP_NUMERICS_DB_USER:-mcp_numerics}:${MCP_NUMERICS_DB_PASSWORD:-mcp_numerics}@postgres:5432/sextans
+      DATABASE_URL: postgresql://${MCP_NUMERICS_DB_USER:-mcp_numerics}:${MCP_NUMERICS_DB_PASSWORD:-mcp_numerics}@postgres:5432/sextans_mcp_numerics
       INTERNAL_JWT_SECRET: ${INTERNAL_JWT_SECRET:-dev-internal-jwt-secret}
       ALLOW_DEV_DEFAULTS: ${ALLOW_DEV_DEFAULTS:-true}
       MCP_NUMERICS_SCOPE: ${MCP_NUMERICS_SCOPE:-mcp:numerics}
@@ -660,7 +626,7 @@ services:
     environment:
       SERVICE_NAME: planning
       SEXTANS_VERSION: ${SEXTANS_VERSION:-0.1.0}
-      DATABASE_URL: postgresql://${MCP_PLANNING_DB_USER:-mcp_planning}:${MCP_PLANNING_DB_PASSWORD:-mcp_planning}@postgres:5432/sextans
+      DATABASE_URL: postgresql://${MCP_PLANNING_DB_USER:-mcp_planning}:${MCP_PLANNING_DB_PASSWORD:-mcp_planning}@postgres:5432/sextans_mcp_planning
       INTERNAL_JWT_SECRET: ${INTERNAL_JWT_SECRET:-dev-internal-jwt-secret}
       ALLOW_DEV_DEFAULTS: ${ALLOW_DEV_DEFAULTS:-true}
       MCP_PLANNING_SCOPE: ${MCP_PLANNING_SCOPE:-mcp:planning}
@@ -729,7 +695,7 @@ services:
     environment:
       SERVICE_NAME: knowledge
       SEXTANS_VERSION: ${SEXTANS_VERSION:-0.1.0}
-      DATABASE_URL: postgresql://${MCP_KNOWLEDGE_DB_USER:-mcp_knowledge}:${MCP_KNOWLEDGE_DB_PASSWORD:-mcp_knowledge}@postgres:5432/sextans
+      DATABASE_URL: postgresql://${MCP_KNOWLEDGE_DB_USER:-mcp_knowledge}:${MCP_KNOWLEDGE_DB_PASSWORD:-mcp_knowledge}@postgres:5432/sextans_mcp_knowledge
       INTERNAL_JWT_SECRET: ${INTERNAL_JWT_SECRET:-dev-internal-jwt-secret}
       ALLOW_DEV_DEFAULTS: ${ALLOW_DEV_DEFAULTS:-true}
       LLM_PROVIDER: ${LLM_PROVIDER:-scripted}
@@ -793,7 +759,7 @@ services:
       SERVICE_NAME: knowledge-ingest
       SEXTANS_VERSION: ${SEXTANS_VERSION:-0.1.0}
       WORKER_PORT: "8010"
-      DATABASE_URL: postgresql://${MCP_KNOWLEDGE_DB_USER:-mcp_knowledge}:${MCP_KNOWLEDGE_DB_PASSWORD:-mcp_knowledge}@postgres:5432/sextans
+      DATABASE_URL: postgresql://${MCP_KNOWLEDGE_DB_USER:-mcp_knowledge}:${MCP_KNOWLEDGE_DB_PASSWORD:-mcp_knowledge}@postgres:5432/sextans_mcp_knowledge
       INTERNAL_JWT_SECRET: ${INTERNAL_JWT_SECRET:-dev-internal-jwt-secret}
       ALLOW_DEV_DEFAULTS: ${ALLOW_DEV_DEFAULTS:-true}
       LLM_PROVIDER: ${LLM_PROVIDER:-scripted}
@@ -884,7 +850,6 @@ services:
       REDIS_URL: redis://redis:6379/0
       AGENT_RUNTIME_URL: http://agent-runtime:8001
       INTERNAL_JWT_SECRET: ${INTERNAL_JWT_SECRET:-dev-internal-jwt-secret}
-      HANDOFF_STREAM: ${HANDOFF_STREAM:-handoff:events}
       MCP_PROPERTIES_URL: ${MCP_PROPERTIES_URL:-http://molecule-properties:8003/mcp}
       MCP_PROPERTIES_SCOPE: ${MCP_PROPERTIES_SCOPE:-mcp:properties}
       MCP_FORMULATION_URL: ${MCP_FORMULATION_URL:-http://formulation-rules:8005/mcp}
@@ -942,7 +907,6 @@ services:
       AGENT_RUNTIME_URL: http://agent-runtime:8001
       DB_CONN_MAX_AGE: "0"
       INTERNAL_JWT_SECRET: ${INTERNAL_JWT_SECRET:-dev-internal-jwt-secret}
-      HANDOFF_STREAM: ${HANDOFF_STREAM:-handoff:events}
       AUDIT_RETENTION_DAYS: ${AUDIT_RETENTION_DAYS:-180}
     depends_on:
       postgres:
@@ -1040,42 +1004,6 @@ services:
       timeout: 3s
       retries: 20
 
-  control-plane-outbox-relay:
-    build:
-      context: .
-      dockerfile: services/control-plane/Dockerfile
-    image: sextans-control-plane:${SEXTANS_VERSION:-0.1.0}
-    restart: unless-stopped
-    entrypoint: ["python", "manage.py", "relay_outbox"]
-    environment:
-      <<: *control-plane-run-timing
-      SERVICE_NAME: control-plane-outbox-relay
-      SEXTANS_VERSION: ${SEXTANS_VERSION:-0.1.0}
-      RELAY_PORT: "8011"
-      DJANGO_DEBUG: ${DJANGO_DEBUG:-true}
-      DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY:-dev-insecure-secret-key}
-      POSTGRES_DB: sextans
-      POSTGRES_USER: ${CONTROL_PLANE_DB_USER:-control_plane}
-      POSTGRES_PASSWORD: ${CONTROL_PLANE_DB_PASSWORD:-control_plane}
-      POSTGRES_HOST: postgres
-      POSTGRES_PORT: "5432"
-      REDIS_URL: redis://redis:6379/0
-      INTERNAL_JWT_SECRET: ${INTERNAL_JWT_SECRET:-dev-internal-jwt-secret}
-      HANDOFF_STREAM: ${HANDOFF_STREAM:-handoff:events}
-      DB_CONN_MAX_AGE: "0"
-    depends_on:
-      control-plane:
-        condition: service_healthy
-      redis:
-        condition: service_healthy
-    logging: *default-logging
-    networks: [edge, internal]
-    healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8011/healthz')"]
-      interval: 5s
-      timeout: 3s
-      retries: 20
-
   web:
     build:
       context: .
@@ -1138,8 +1066,6 @@ services:
       control-plane-consumer:
         condition: service_healthy
       control-plane-celery-beat:
-        condition: service_healthy
-      control-plane-outbox-relay:
         condition: service_healthy
     logging: *default-logging
     networks: [edge]

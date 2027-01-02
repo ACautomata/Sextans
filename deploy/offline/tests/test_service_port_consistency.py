@@ -14,7 +14,6 @@ MCP_SERVICES = {
     "knowledge": "MCP_KNOWLEDGE_URL",
     "formulation-rules": "MCP_FORMULATION_URL",
     "experiment-templates": "MCP_TEMPLATES_URL",
-    "memory": "MCP_MEMORY_URL",
     "collaboration": "MCP_COLLABORATION_URL",
     "numerics": "MCP_NUMERICS_URL",
     "planning": "MCP_PLANNING_URL",
@@ -72,7 +71,7 @@ class TestServicePortConsistency:
             healthcheck = " ".join(
                 str(part) for part in services[service]["healthcheck"]["test"]
             )
-            expected_endpoint = "readyz" if service in {"memory", "collaboration"} else "healthz"
+            expected_endpoint = "readyz" if service == "collaboration" else "healthz"
             assert f"http://localhost:{port}/{expected_endpoint}" in healthcheck, (
                 f"{service} compose healthcheck"
             )

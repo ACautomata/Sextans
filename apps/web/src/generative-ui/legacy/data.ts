@@ -1,7 +1,7 @@
 // Data-reference bridge for free views: parses `kind:record-id` references,
 // resolves them against the current research task's authoritative state
-// (query records, artifacts, the task hot note and team board) and never
-// leaves the current tenant/task scope. The injected payload is:
+// (query records, artifacts, team board, timeline, reviews and validation)
+// and never leaves the current tenant/task scope. The injected payload is:
 //   { refs: string[], records: [{ ref, kind, id, data }] }
 // matching the backend extractor in
 // services/agent-runtime/runtime/app/presentation/data_refs.py.
@@ -111,29 +111,6 @@ export interface FreeViewQueryRecordSource {
   durationMs?: number;
 }
 
-export interface FreeViewMemoryIndexSource {
-  index_id: string;
-  tenant_id?: string;
-  session_id?: string;
-  version?: number;
-  reason?: string;
-  summary?: string;
-  tags?: readonly string[];
-  record_refs?: readonly {
-    record_id?: string;
-    kind?: string;
-    sequence?: number;
-    sha256?: string;
-    role?: string;
-  }[];
-  content_sha256?: string;
-  user_id?: string;
-  idempotency_key?: string;
-  actor_kind?: string;
-  actor_id?: string;
-  created_at?: string;
-}
-
 export interface FreeViewActivitySource {
   id: string;
   kind: string;
@@ -164,22 +141,6 @@ export interface FreeViewArtifactSource {
   validation_report?: Record<string, unknown> | null;
 }
 
-export interface FreeViewHotNoteSource {
-  session_id: string;
-  version?: number;
-  ok?: boolean;
-  schema_version?: string;
-  note?: {
-    revision_id?: string;
-    tenant_id?: string;
-    session_id?: string;
-    version?: number;
-    content?: unknown;
-    content_sha256?: string;
-    created_at?: string;
-  } | null;
-}
-
 export interface FreeViewTeamBoardSource {
   tasks: readonly unknown[];
   messages: readonly unknown[];
@@ -198,11 +159,8 @@ export interface FreeViewTaskDataSources {
   tenantId: string | null;
   reviews: readonly FreeViewQueryRecordSource[];
   artifacts: readonly FreeViewArtifactSource[];
-  hotNote: FreeViewHotNoteSource | null;
   teamBoard: FreeViewTeamBoardSource | null;
   rawArchiveRecords: readonly FreeViewArchiveRecordSource[] | null;
-  /** Current task's semantic memory indexes (REST projection plus live events). */
-  memoryIndexes?: readonly FreeViewMemoryIndexSource[];
   /** Current task's timeline entries derived from the session event stream. */
   activities?: readonly FreeViewActivitySource[];
 }
@@ -340,56 +298,11 @@ export function createFreeViewDataResolver(
     };
   }
 
-  function hotNote(recordId: string): unknown | null {
-    if (recordId !== sessionId) return null;
-    const envelope = sources.hotNote;
-    const note = envelope?.note;
-    if (!envelope || envelope.session_id !== sessionId || !note) return null;
-    if (note.tenant_id !== undefined && note.tenant_id !== tenantId) return null;
-    if (note.session_id !== undefined && note.session_id !== sessionId) return null;
-    return {
-      session_id: sessionId,
-      version: note.version ?? envelope.version ?? null,
-      revision_id: note.revision_id ?? null,
-      content: sanitizeFreeViewData(note.content ?? null),
-      content_sha256: note.content_sha256 ?? null,
-      created_at: note.created_at ?? null,
-    };
-  }
-
   function teamBoard(recordId: string): unknown | null {
     if (recordId !== sessionId || !sources.teamBoard) return null;
     return {
       tasks: sanitizeFreeViewData(sources.teamBoard.tasks),
       messages: sanitizeFreeViewData(sources.teamBoard.messages),
-    };
-  }
-
-  function memoryIndex(recordId: string): unknown | null {
-    if (recordId !== sessionId) return null;
-    const items = (sources.memoryIndexes ?? []).filter(
-      (item) => item.session_id === sessionId && item.tenant_id === tenantId,
-    );
-    if (items.length === 0) return null;
-    return {
-      session_id: sessionId,
-      indexes: items.map((item) => ({
-        index_id: item.index_id,
-        version: item.version ?? null,
-        reason: item.reason ?? "",
-        summary: item.summary ?? "",
-        tags: [...(item.tags ?? [])],
-        record_refs: (item.record_refs ?? []).map((ref) => ({
-          record_id: ref.record_id ?? "",
-          kind: ref.kind ?? "",
-          sequence: ref.sequence ?? 0,
-          role: ref.role ?? "",
-        })),
-        content_sha256: item.content_sha256 ?? null,
-        actor_kind: item.actor_kind ?? null,
-        actor_id: item.actor_id ?? null,
-        created_at: item.created_at ?? null,
-      })),
     };
   }
 
@@ -539,12 +452,13 @@ export function createFreeViewDataResolver(
         return queryRecord(recordId);
       case "artifact":
         return artifact(recordId);
-      case "hot_note":
-        return hotNote(recordId);
       case "team_board":
         return teamBoard(recordId);
+      // 旧热点笔记 / 记忆索引：memory MCP 已删除，没有数据源；引用仍可解析，
+      // 但解析失败，旧归档回放显示「数据引用暂不可用」占位。
+      case "hot_note":
       case "memory_index":
-        return memoryIndex(recordId);
+        return null;
       case "activity_timeline":
         return activityTimeline(recordId);
       case "review_record":

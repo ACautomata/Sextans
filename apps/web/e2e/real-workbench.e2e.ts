@@ -1,7 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 
 const FINAL_REPLY = "issue-124 离线部署、多协作者 board、协作记忆与原始档案验收数据已写入。";
-const LEGACY_TITLE = "历史阶段会话：分子筛查（只读示例）";
 const TRIGGER = "执行真实多服务团队研发流程";
 
 function uniqueTitle(prefix: string): string {
@@ -251,10 +250,16 @@ test.describe("统一研发工作台 #125 真实多服务 API", () => {
     await expect(teammateReply.locator(".activity-actor")).toContainText("协作者 teammate:");
     await expect(page.locator(".msg-assistant", { hasText: "协作者 board 任务已完成" })).toHaveCount(0);
     await expect(page.locator(".msg-user", { hasText: "协作者 board 任务已完成" })).toHaveCount(0);
-    await expect(timeline.locator(".activity-card", { hasText: "热点笔记已更新" }).first())
-      .toContainText("版本 1，主助手摘要");
-    await expect(timeline.locator(".activity-card", { hasText: "语义记忆索引已创建" }).first())
-      .toBeVisible();
+    await expect(
+      timeline.locator(".activity-card", { hasText: "记忆卡片已写入" }).filter({
+        hasText: "goal/delivery-recovery",
+      }).first(),
+    ).toContainText("版本 1，已置顶");
+    await expect(
+      timeline.locator(".activity-card", { hasText: "记忆卡片已写入" }).filter({
+        hasText: "note/issue-124-input",
+      }).first(),
+    ).toContainText("版本 1，未置顶");
     await expect(timeline.locator(".activity-card", { hasText: "等待后台操作" }).first()).toBeVisible();
     await expect(timeline.locator(".activity-card", { hasText: "后台操作完成" }).first()).toBeVisible();
     const rawDetails = timeline.locator(".activity-evidence").first();
@@ -273,18 +278,18 @@ test.describe("统一研发工作台 #125 真实多服务 API", () => {
     await expect(team.getByText(/请在恢复后继续处理 board 任务 1/).first()).toBeVisible();
     await expect(team.getByRole("button", { name: /领取|推进|认领/ })).toHaveCount(0);
 
-    const hotNote = page.getByRole("region", { name: "热点笔记" });
-    await expect(hotNote.getByText("版本 1")).toBeVisible();
-    await expect(hotNote.getByText(/当前目标：验证离线部署、协作记忆与完整原始档案恢复/)).toBeVisible();
-    await expect(hotNote.getByText(/热点：raw SHA256；协作任务；语义索引/)).toBeVisible();
-    await expect(hotNote.getByText("尚未引用原始事实")).toBeVisible();
+    const pinnedCards = page.getByRole("region", { name: "置顶记忆卡片", exact: true });
+    await expect(pinnedCards.getByText("goal/delivery-recovery")).toBeVisible();
+    await expect(pinnedCards.getByText("版本 1")).toBeVisible();
+    await expect(pinnedCards.getByText("验证离线部署、协作记忆与完整原始档案恢复")).toBeVisible();
+    await expect(pinnedCards.getByText(/标签：issue-124、offline-recovery/)).toBeVisible();
 
-    const memory = page.getByRole("region", { name: "语义记忆索引" });
-    await expect(memory.getByText("版本 1")).toBeVisible();
-    await expect(memory.getByText("恢复后必须能从语义索引逐字读回完整用户原始事实")).toBeVisible();
-    await expect(memory.getByText("离线部署、备份恢复和继续消费的公开验收请求")).toBeVisible();
-    await expect(memory.getByText(/标签：issue-124、offline-recovery/)).toBeVisible();
-    const rawLink = memory.getByRole("link", { name: /原始事实 #\d+/ }).first();
+    const unpinnedCards = page.getByRole("region", { name: "未置顶记忆卡片", exact: true });
+    await expect(unpinnedCards.getByText("note/issue-124-input")).toBeVisible();
+    await expect(unpinnedCards.getByText("版本 1")).toBeVisible();
+    await expect(unpinnedCards.getByText("离线部署、备份恢复和继续消费的公开验收请求")).toBeVisible();
+    await expect(unpinnedCards.getByText(/标签：issue-124、offline-recovery/)).toBeVisible();
+    const rawLink = unpinnedCards.getByRole("link", { name: /原始事实 #\d+/ }).first();
     const rawHref = await rawLink.getAttribute("href");
     expect(rawHref).toMatch(new RegExp(`^/api/sessions/${sessionId}/raw-records/[0-9a-f-]+$`));
     const rawDetail = await page.evaluate(async (href) => {
@@ -336,8 +341,9 @@ test.describe("统一研发工作台 #125 真实多服务 API", () => {
         : null;
     }, { trigger: TRIGGER, finalText: FINAL_REPLY });
     expect(order).toBe(true);
-    await expect(page.getByRole("region", { name: "热点笔记" }).getByText("版本 1")).toBeVisible();
-    await expect(page.getByRole("region", { name: "语义记忆索引" }).getByText("版本 1"))
+    await expect(page.getByRole("region", { name: "置顶记忆卡片", exact: true }).getByText("goal/delivery-recovery"))
+      .toBeVisible();
+    await expect(page.getByRole("region", { name: "未置顶记忆卡片", exact: true }).getByText("note/issue-124-input"))
       .toBeVisible();
     const restoredTeam = page.getByRole("region", { name: "协作者团队" });
     await expect(restoredTeam.getByText("离线恢复 board 任务 1").first()).toBeVisible();
@@ -473,8 +479,9 @@ test.describe("统一研发工作台 #125 真实多服务 API", () => {
     ).toHaveCount(0);
     await expect(page.locator(".msg-user", { hasText: TRIGGER })).toHaveCount(1);
     await expect(page.locator(".msg-assistant", { hasText: FINAL_REPLY })).toHaveCount(1);
-    await expect(page.getByRole("region", { name: "热点笔记" }).getByText("版本 1")).toBeVisible();
-    await expect(page.getByRole("region", { name: "语义记忆索引" }).getByText("版本 1"))
+    await expect(page.getByRole("region", { name: "置顶记忆卡片", exact: true }).getByText("goal/delivery-recovery"))
+      .toBeVisible();
+    await expect(page.getByRole("region", { name: "未置顶记忆卡片", exact: true }).getByText("note/issue-124-input"))
       .toBeVisible();
     await expect(page.getByRole("region", { name: "协作者团队" }).getByText("离线恢复 board 任务 1")
       .first()).toBeVisible();
@@ -497,13 +504,14 @@ test.describe("统一研发工作台 #125 真实多服务 API", () => {
     await expect(second.getByRole("heading", { name: title })).toBeVisible();
     await expect(second.locator(".msg-assistant", { hasText: FINAL_REPLY })).toHaveCount(1);
     await expect(second.locator(".msg-user", { hasText: TRIGGER })).toHaveCount(1);
-    await expect(second.getByRole("region", { name: "热点笔记" }).getByText("版本 1")).toBeVisible();
+    await expect(second.getByRole("region", { name: "置顶记忆卡片", exact: true }).getByText("goal/delivery-recovery"))
+      .toBeVisible();
     await expect(second.getByRole("region", { name: "统一事件流" })
       .locator(".activity-card", { hasText: "团队任务更新" }).first()).toBeVisible();
     await second.close();
   });
 
-  test("角色权限在 UI 与 API 同时生效，历史阶段会话只读且工作台可访问", async ({ page }) => {
+  test("角色权限在 UI 与 API 同时生效且工作台可访问", async ({ page }) => {
     await login(page, "demo", "demo1234");
     const createdResponse = page.waitForResponse(
       (response) =>
@@ -515,19 +523,10 @@ test.describe("统一研发工作台 #125 真实多服务 API", () => {
     await expect(page.getByRole("heading", { name: "新会话" })).toBeVisible();
     const lineage = page.getByRole("complementary", { name: "会话脉络" });
     const research = lineage.getByRole("region", { name: "研发任务与会话" });
-    const historical = lineage.getByRole("region", { name: "历史阶段会话（只读）" });
-    await expect(historical).toBeVisible();
-    await expect(historical.getByText(LEGACY_TITLE)).toBeVisible();
     await expect(research.getByText("新会话").first()).toBeVisible();
-    await historical.getByRole("button").filter({ hasText: LEGACY_TITLE }).click();
-    await expect(page.getByRole("heading", { name: LEGACY_TITLE })).toBeVisible();
-    await expect(page.getByText("筛查高镍三元电解液成膜添加剂候选分子。")).toBeVisible();
-    await expect(page.getByText("历史阶段会话仅保留只读消息与证据，不能继续写入。")).toBeVisible();
-    await expect(
-      page.getByPlaceholder("历史阶段会话只读，可浏览消息、脉络、交接与产物"),
-    ).toBeDisabled();
+    await expect(lineage.getByRole("region", { name: /历史阶段/ })).toHaveCount(0);
     await expect(page.getByRole("button", { name: /交接/ })).toHaveCount(0);
-    await expect(page.getByRole("banner").getByText("只读", { exact: true })).toBeVisible();
+    await expect(page.getByText("交接记录")).toHaveCount(0);
 
     await research.getByRole("button").first().click();
     await expect(page.getByRole("heading", { name: "新会话" }).or(page.getByRole("heading", { name: /真实 E2E/ })).first())
@@ -566,7 +565,7 @@ test.describe("统一研发工作台 #125 真实多服务 API", () => {
 
     await logout(page);
     await login(page, "viewer", "viewer1234");
-    // The default selection can be a legacy session with its own read-only reason.
+    // The default selection may differ from the task created above.
     await selectTask(page, "新会话");
     await expect(page.getByRole("button", { name: "新建研发任务" })).toHaveCount(0);
     await expect(page.getByText("查看者", { exact: true })).toBeVisible();

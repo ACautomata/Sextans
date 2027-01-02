@@ -65,18 +65,6 @@ class SessionEventStreamKeys:
 SessionEventStream = SessionEventStreamKeys()
 
 
-class HandoffEventStreamKeys:
-    """Redis Stream key convention for confirmed handoff events (outbox relay -> runtime)."""
-
-    KEY = "handoff:events"
-
-    def key(self) -> str:
-        return self.KEY
-
-
-HandoffEventStream = HandoffEventStreamKeys()
-
-
 __all__ = [
     "RawArchiveSerializer",
     "SerializedArchivePayload",
@@ -85,7 +73,6 @@ __all__ = [
     "RequestIdMiddleware",
     "Counter",
     "Gauge",
-    "HandoffEventStream",
     "HealthEndpoint",
     "HealthHttpServer",
     "HealthProbe",

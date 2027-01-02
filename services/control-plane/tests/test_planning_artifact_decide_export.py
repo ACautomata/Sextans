@@ -7,7 +7,7 @@ import re
 import zlib
 from datetime import UTC, datetime
 from unittest.mock import patch
-from uuid import UUID, uuid4
+from uuid import uuid4
 
 import pytest
 from adapter.db.artifact_repository import DjangoArtifactRepository
@@ -22,7 +22,6 @@ from application.session.model import Session
 from django.contrib.auth.hashers import make_password
 from django.test import Client
 from docx import Document
-from sextans.contracts import ValidationReport
 
 PLANNING_TYPE = "experiment_planning_report"
 FORBIDDEN_COPY_TOKENS = ("MCP", "planning", "numerics", "Bash", "solve_model", "Agent", "Skill")
@@ -42,15 +41,6 @@ class PlanningArtifactSeeder:
                     "metric_key": "ads_gibbs",
                     "value": 4.21,
                     "unit": "eV",
-                    "run_id": "run-1001",
-                    "tool_call_id": "tc-solve-1001",
-                }
-            ],
-            "run_refs": [
-                {
-                    "tool_call_id": "tc-solve-1001",
-                    "run_id": "run-1001",
-                    "purpose": "提供目标吸附自由能的正式求解结果",
                 }
             ],
             "objective_constraints": [
@@ -75,49 +65,21 @@ class PlanningArtifactSeeder:
             ],
         }
 
-    def bound_report(self, artifact_id: UUID, payload: dict) -> ValidationReport:
-        report = ValidationReport(
-            validation_id=str(uuid4()),
-            domain=PLANNING_TYPE,
-            status="passed_with_warnings",
-            scope={
-                "domain": "实验规划报告",
-                "covered": ["引用记录来自当前会话正式求解", "引用指标与求解实测值一致"],
-                "limitations": ["核验不证明模型物理假设本身完全正确"],
-            },
-            input=payload,
-            input_hash=ValidationReport.canonical_hash(payload),
-            rule_set_version="planning-rules-v1",
-            implementation_version="planning-policy-v1",
-            warnings=[
-                {
-                    "code": "extra_check",
-                    "kind": "warning",
-                    "message": "建议额外核对表面覆盖度敏感性后再安排大规模实验。",
-                    "input_ref": "sections.plan",
-                }
-            ],
-        )
-        return report.bind_artifact(str(artifact_id), payload)
-
     def create_artifact(
         self, session: Session, payload: dict | None = None
     ) -> Artifact:
         artifact_id = uuid4()
         data = payload if payload is not None else self.valid_payload()
-        report = self.bound_report(artifact_id, data)
         return DjangoArtifactRepository().add(
             Artifact.create(
                 tenant_id=session.tenant_id,
                 session_id=session.id,
                 artifact_type=PLANNING_TYPE,
                 title="实验规划报告",
-                summary="已核对正式求解证据的实验规划摘要",
+                summary="包含引用指标与规划章节的实验规划摘要",
                 payload=data,
                 artifact_id=artifact_id,
                 now=datetime.now(UTC),
-                validation_state="verified",
-                validation_report=report.model_dump(mode="json"),
             )
         )
 
@@ -213,7 +175,6 @@ class TestPlanningArtifactDecision:
             id=uuid4(),
             tenant_id=tenant.id,
             user_id=user.id,
-            stage=None,
             kind="research_task",
             title="规划报告确认测试",
             status="active",
@@ -409,7 +370,6 @@ class TestPlanningArtifactExport:
             id=uuid4(),
             tenant_id=tenant.id,
             user_id=user.id,
-            stage=None,
             kind="research_task",
             title="规划报告导出测试",
             status="active",
@@ -443,9 +403,8 @@ class TestPlanningArtifactExport:
             "目标",
             "模型依据",
             "参数",
-            "带警告通过",
-            "表面覆盖度敏感性",
-            "不证明模型物理假设本身完全正确",
+            "指标与目标约束对照",
+            "规划章节",
         ):
             assert marker in compact
 

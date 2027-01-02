@@ -60,7 +60,6 @@ PAYLOAD_KEYS = frozenset(
         "input",
         "output",
         "artifact_payload",
-        "handoff_payload",
     }
 )
 PII_KEYS = frozenset(
@@ -80,7 +79,9 @@ PII_KEYS = frozenset(
 )
 
 _EMAIL_PATTERN = re.compile(r"([A-Za-z0-9._%+-])[A-Za-z0-9._%+-]*@([A-Za-z0-9.-]+\.[A-Za-z]{2,})")
-_PHONE_PATTERN = re.compile(r"(?<!\d)(1[3-9]\d)\d{4}(\d{4})(?!\d)")
+# Phone numbers must stand alone: a digit run inside a longer alphanumeric
+# token (for example a SHA-256 digest or a UUID) is an identifier, not a phone.
+_PHONE_PATTERN = re.compile(r"(?<![0-9A-Za-z])(1[3-9]\d)\d{4}(\d{4})(?![0-9A-Za-z])")
 _BEARER_PATTERN = re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]+")
 _KEY_VALUE_PATTERN = re.compile(
     r"(?i)\b(password|passwd|secret|token|api_key|apikey|authorization|cookie|"

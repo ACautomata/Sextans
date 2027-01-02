@@ -7,7 +7,7 @@ from sqlalchemy import create_engine, pool
 
 
 class MigrationEnvironment:
-    """Alembic environment: runs migrations against the mcp_properties schema."""
+    """Alembic environment: runs migrations against the service-owned database."""
 
     def database_url(self) -> str:
         url = os.environ.get("PROPERTIES_DATABASE_URL") or os.environ.get("DATABASE_URL")
@@ -23,12 +23,9 @@ class MigrationEnvironment:
         engine = create_engine(self.database_url(), poolclass=pool.NullPool)
         try:
             with engine.connect() as connection:
-                connection.exec_driver_sql("CREATE SCHEMA IF NOT EXISTS mcp_properties")
-                connection.commit()
                 context.configure(
                     connection=connection,
                     target_metadata=None,
-                    version_table_schema="mcp_properties",
                 )
                 with context.begin_transaction():
                     context.run_migrations()

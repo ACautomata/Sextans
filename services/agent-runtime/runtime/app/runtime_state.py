@@ -13,8 +13,6 @@ from runtime.app.collaboration import TeammateRunCoordinator
 from runtime.app.compaction.manual import ManualCompactionService
 from runtime.app.config import Settings
 from runtime.app.events import RedisEventWriter
-from runtime.app.handoff.consumer import HandoffConsumer
-from runtime.app.handoff.draft import HandoffDraftRunner
 from runtime.app.operations.delivery import (
     DeterministicOperation,
     DurableOperationDelivery,
@@ -72,11 +70,6 @@ class RuntimeInfrastructure:
     async def check_archive_objects(self) -> bool:
         return self.archive_readiness is not None and await self.archive_readiness.ready()
 
-    async def stream_depth(self, stream_key: str) -> int | None:
-        if self.events is None:
-            return None
-        return await self.events.stream_length(stream_key)
-
     async def close(self) -> None:
         if self.events is not None:
             await self.events.close()
@@ -116,13 +109,11 @@ class ModelAccess:
 
 
 class ExecutionRuntime:
-    """Owns the orchestration collaborators serving runs and handoff drafts."""
+    """Owns the orchestration collaborators serving runs."""
 
     def __init__(self) -> None:
         self.orchestrator: RunOrchestrator | None = None
         self.teammates: TeammateRunCoordinator | None = None
-        self.handoff_runner: HandoffDraftRunner | None = None
-        self.handoff_consumer: HandoffConsumer | None = None
         self.manual_compaction: ManualCompactionService | None = None
 
     def install(
@@ -130,21 +121,11 @@ class ExecutionRuntime:
         *,
         orchestrator: RunOrchestrator,
         teammates: TeammateRunCoordinator,
-        handoff_runner: HandoffDraftRunner,
-        handoff_consumer: HandoffConsumer,
         manual_compaction: ManualCompactionService | None = None,
     ) -> None:
         self.orchestrator = orchestrator
         self.teammates = teammates
-        self.handoff_runner = handoff_runner
-        self.handoff_consumer = handoff_consumer
         self.manual_compaction = manual_compaction
-
-    async def close_handoff(self) -> None:
-        if self.handoff_consumer is not None:
-            await self.handoff_consumer.aclose()
-            self.handoff_consumer = None
-        self.handoff_runner = None
 
     def clear_orchestrator(self) -> None:
         self.orchestrator = None

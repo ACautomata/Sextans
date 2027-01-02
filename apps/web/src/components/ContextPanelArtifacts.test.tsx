@@ -7,8 +7,7 @@ const session: Session = {
   id: "s1",
   tenant_id: "t1",
   user_id: "u1",
-  kind: "legacy_stage",
-  stage: "molecule",
+  kind: "research_task",
   title: "高镍三元电解液添加剂筛查",
   status: "active",
   depth: 0,
@@ -46,7 +45,6 @@ describe("ContextPanel with artifacts and active skills", () => {
     render(
       <ContextPanel
         session={session}
-        sessions={[session]}
         messages={[message]}
         artifacts={[artifact]}
         activeSkills={["molecule_screening", "formulation_screening"]}
@@ -70,7 +68,6 @@ describe("ContextPanel with artifacts and active skills", () => {
     render(
       <ContextPanel
         session={session}
-        sessions={[session]}
         messages={[
           {
             ...message,

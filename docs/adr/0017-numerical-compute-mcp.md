@@ -1,7 +1,7 @@
 # Numerical compute MCP and experiment planning report tool
 
 ---
-status: accepted
+status: accepted; the `mcp_planning_read` role and `session.tool_call` grant are superseded by ADR-0020, and the numerical run-log / evidence verification gate is superseded by ADR-0023
 ---
 
 From a user's prompt (one example task targets `*OOH` adsorption Gibbs free energy and d-band center, but tasks vary), the main assistant builds a physical model and converts it into a mathematical model written as **free Python code**. It runs that code for real through a new **numerical compute** MCP service (`数值计算`), and when it judges an experiment plan reasonable, submits it through a report tool on a new **experiment planning** MCP service (`实验规划`). That report tool does two main things (per user direction): (1) query the underlying SQL database for past MCP run logs, and (2) run deterministic, platform-fixed code to verify the plan's soundness. Submitted plans are persisted in SQL both as **company assets** and for **post-hoc audit**. **2026-12-28 revision (srun/sbatch model, ADR-0010 complementary rather than superseded):** the architecture separates **draft/smoke exploration** from **formal numerical solving**. Drafts run in `代码沙箱` through a runtime `Bash` tool governed by ADR-0010; `数值计算` MCP is the **formal solver entry point** (`srun`/`sbatch` model) that submits finalized scripts to a formal **`SolverBackend`** execution backend. Only jobs run by `数值计算` MCP on `SolverBackend` and reaching `succeeded` count as real solving for reports or completion gates — Bash sandbox smoke runs never count.

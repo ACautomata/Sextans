@@ -22,11 +22,10 @@ class TestPlanningHarnessRoleAndSafety:
             handle = DbHandle(cluster=cluster, name=raw_name)
             cluster.alembic_upgrade_head(raw_name)
 
-            with psycopg.connect(handle.owner_url()) as conn, conn.transaction():
-                conn.execute('SET LOCAL ROLE "mcp_planning_read"')
-                assert conn.execute("SELECT current_user").fetchone()[0] == "mcp_planning_read"
-            with psycopg.connect(handle.role_dsn("mcp_numerics")) as conn:
-                assert conn.execute("SELECT current_user").fetchone()[0] == "mcp_numerics"
+            with psycopg.connect(handle.owner_url()) as conn:
+                assert conn.execute("SELECT current_user").fetchone()[0] == "mcp_planning"
+            with pytest.raises(psycopg.OperationalError):
+                psycopg.connect(handle.role_dsn("mcp_numerics"), connect_timeout=3)
 
             db_from_template = cluster.create_database()
             names.append(db_from_template)

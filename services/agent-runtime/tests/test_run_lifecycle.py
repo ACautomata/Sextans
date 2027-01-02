@@ -80,7 +80,6 @@ class TestRunLifecycle:
             session_id=uuid4(),
             tenant_id=uuid4(),
             user_id=uuid4(),
-            stage="molecule",
             message=RuntimeMessage(id=uuid4(), seq=1, content=[{"type": "text", "text": text}]),
             request_id="req-1",
             active_skills=["molecule_screening"],

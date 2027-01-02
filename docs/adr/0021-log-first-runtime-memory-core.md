@@ -1,0 +1,37 @@
+# Log-first memory core: memory cards owned by agent-runtime
+
+---
+status: accepted
+extends: ADR-0003, ADR-0009, ADR-0018
+supersedes: ADR-0009 only for memory being an independent MCP capability service (agent-decided writes, no automatic memory writes, and memory/collaboration not being additional graph nodes remain)
+---
+
+> **Update (2027-01-02, #233/#236):** The legacy memory MCP service, its `mcp:memory` scope, the `mcp_memory` schema and the old memory tools have since been removed; memory now lives only in agent-runtime, and the per-MCP database topology is recorded in ADR-0020.
+
+The log-first model keeps the immutable raw run archive as the source of truth for everything that happened and separates it from deliberate, agent-authored summaries. ADR-0009 placed memory in a separate memory MCP capability service alongside collaboration, with versioned hot notes and a SQL memory index. That split duplicates the runtime's authoritative session, actor and archive boundaries and forces a second service to re-check scope for every read and write. This decision moves the memory core into agent-runtime itself: runtime already owns the session context, trusted actor identity, raw archive access and tool invocation, so it can own the card store, deterministic retrieval and scoped reads without a database-GUC or role-per-view authorization layer. ADR-0009 continues to govern durable event history, the event/transaction protocol, read-only SQL limits and the rule that agents decide memory writes; only the placement of memory as an independent MCP service is superseded.
+
+## Decision
+
+- **Runtime-owned schema and migrator.** agent-runtime owns the `runtime_memory` schema, created and versioned by the runtime's own migrator from an empty database. Its owner is `agent_runtime`; the schema is not granted to other roles. The card tables, constraints, triggers and read-only views live there, alongside an append-only migration ledger.
+- **Three layers without copying L2.** L2 is the existing immutable raw run record archive in `session.raw_archive_record` (with its existing search entries): memory never copies, re-embeds or rewrites it. L1 is a deterministic derived index (existing CJK bigram tsvector over complete raw records, excluding `model.request`) plus unpinned active cards. L0 is the set of active pinned cards, injected read-only before each model call within the configured token budget.
+- **Memory card domain model.** A card has a session-unique `key`, one of a fixed `kind` set (`goal`, `hotspot`, `hypothesis`, `question`, `retrieval_manual`, `sql_template`, `note`, `bookmark`), a `value`, required `refs` (UUIDs of existing, complete, visible, non-`model.request` raw records in the same task; missing or dangling refs are rejected), `tags`, `pinned`, state (`active`, `superseded`, `tombstoned`), `superseded_by` / `valid_to`, `idempotency_key`, author, timestamps and `content_sha256`.
+- **Append-only versioning, supersession and tombstones.** Writing a card with an existing key inserts a new version and marks the previous active version `superseded` with `superseded_by` and `valid_to`; rows are never deleted. Reusing an `idempotency_key` with identical content replays the previous result; different content conflicts. `memory_forget` writes a tombstone card, marks the previous active version superseded and keeps references in history; a tombstoned card is excluded from active/search views and its value is never returned or injected (history masks the value for every version of a tombstoned key). Rewriting a tombstoned key creates a new active version while the masked history remains.
+- **Pinned token budget.** Active pinned cards share a 2000-token L0 budget. A pinned `memory_write` that would exceed the budget is rejected with an explanatory error instead of silently truncating or evicting cards.
+- **Five built-in runtime tools.** `memory_search`, `memory_read`, `memory_query`, `memory_write` and `memory_forget` are registered as runtime tools on the agent tool surface for every research task. The old memory MCP tools are removed from the runtime agent surface; the legacy memory service and its tables were subsequently removed. `memory_index_ignore` remains as the explicit ignore decision for suggestion events, and suggestion hints point acceptance to `memory_write`.
+- **Scoped reads and SQL allowlist.** Visibility and write/forget permissions reuse the existing actor rules using runtime-trusted tool context, not database GUCs or per-role views: the main assistant can read the whole session including teammates' records/cards, while a teammate can read and reference only its own records/cards and only tools in its assigned subset; writes and forgets require an active research task and owner permission. `memory_query` accepts one validated read-only `SELECT` over the whitelisted views `canonical_archive`, `memory_card` and `memory_card_history`; the compiler injects literal tenant, session and actor scope around the requested view and enforces the existing row, byte and statement-timeout limits. DDL, DML, multi-statement queries, cross-schema access and external capabilities are rejected.
+- **Declarative memory events and agent authorship.** Writes and tombstones persist append-only card events (`memory.card.written`, `memory.card.tombstoned`) and return them with the tool payload for runtime event publishing. The agent decides when to write, supersede or forget; the runtime never automatically creates, rewrites or deletes cards.
+
+## Considered Options
+
+- Keeping memory in a separate memory MCP service: rejected because runtime is already the authoritative owner of session, actor and raw archive scope; a separate service duplicates authorization, consistency and deployment wiring.
+- Scoping reads through database GUCs or dedicated per-role views: rejected because runtime trusted context already carries the actor and task scope and can inject validated literal filters into whitelisted views without session-state-dependent database authorization.
+- Copying or embedding raw records into cards or an index: rejected because it duplicates the immutable L2 archive, creates stale copies and weakens the raw-record source of truth.
+- Automatically writing summaries or indexing every record: rejected; raw recording is automatic while memory card authorship remains deliberate and agent-controlled.
+- Deleting superseded or forgotten rows: rejected to preserve audit history; supersession and tombstones retain history while removing forgotten content from active answers.
+
+## Consequences
+
+- Memory cards, deterministic retrieval, scoped SQL and the five memory tools live in agent-runtime with domain rules decoupled from Postgres adapters; real-Postgres integration tests cover schema creation, card invariants, refs validation, idempotency, pinned budget, tombstones and history masking, actor scoping and SQL limits.
+- L0 injection uses pinned memory cards instead of the legacy hot-note path; the legacy hot-note and old memory MCP read paths are retired in follow-up changes, and the old memory service and tables have since been removed.
+- ADR-0009's memory and collaboration non-graph-node principle and agent-decided write rule remain; collaboration remains an MCP capability service.
+- Read-only SQL over memory views keeps the ADR-0009 safety properties while moving scope enforcement from database roles/GUCs into the runtime's validated SQL compiler.

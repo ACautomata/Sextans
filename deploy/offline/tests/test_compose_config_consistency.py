@@ -34,9 +34,18 @@ ROLE_DEFAULTS = {
     "MCP_KNOWLEDGE": "mcp_knowledge",
     "MCP_FORMULATION": "mcp_formulation",
     "MCP_TEMPLATES": "mcp_templates",
-    "MCP_MEMORY": "mcp_memory",
     "MCP_NUMERICS": "mcp_numerics",
     "MCP_PLANNING": "mcp_planning",
+}
+
+MCP_DATABASES = {
+    "MCP_COMPOUND": "sextans_mcp_compound",
+    "MCP_PROPERTIES": "sextans_mcp_properties",
+    "MCP_KNOWLEDGE": "sextans_mcp_knowledge",
+    "MCP_FORMULATION": "sextans_mcp_formulation",
+    "MCP_TEMPLATES": "sextans_mcp_templates",
+    "MCP_NUMERICS": "sextans_mcp_numerics",
+    "MCP_PLANNING": "sextans_mcp_planning",
 }
 
 DATABASE_URL_SERVICES = {
@@ -45,7 +54,6 @@ DATABASE_URL_SERVICES = {
     "molecule-properties": "MCP_PROPERTIES",
     "formulation-rules": "MCP_FORMULATION",
     "experiment-templates": "MCP_TEMPLATES",
-    "memory": "MCP_MEMORY",
     "numerics": "MCP_NUMERICS",
     "planning": "MCP_PLANNING",
     "knowledge": "MCP_KNOWLEDGE",
@@ -57,7 +65,6 @@ CONTROL_PLANE_SERVICES = (
     "control-plane-celery-worker",
     "control-plane-celery-beat",
     "control-plane-consumer",
-    "control-plane-outbox-relay",
 )
 
 
@@ -262,9 +269,10 @@ class TestComposeConfigConsistency:
 
         for name, prefix in DATABASE_URL_SERVICES.items():
             default = ROLE_DEFAULTS[prefix]
+            database = MCP_DATABASES.get(prefix, "sextans")
             expected_url = (
                 f"postgresql://${{{prefix}_DB_USER:-{default}}}"
-                f":${{{prefix}_DB_PASSWORD:-{default}}}@postgres:5432/sextans"
+                f":${{{prefix}_DB_PASSWORD:-{default}}}@postgres:5432/{database}"
             )
             assert services[name]["environment"]["DATABASE_URL"] == expected_url, name
 
@@ -293,6 +301,13 @@ class TestComposeConfigConsistency:
             )
             for volume in volumes
         )
+        assert any(
+            volume.startswith(
+                "./deploy/compose/initdb/04-mcp-databases.sql:"
+                "/docker-entrypoint-initdb.d/"
+            )
+            for volume in volumes
+        )
         assert not any("02-runtime-least-privilege.sql" in volume for volume in volumes)
         initialization = (ROOT / "deploy/compose/initdb/01-schemas.sql").read_text(
             encoding="utf-8"
@@ -301,7 +316,10 @@ class TestComposeConfigConsistency:
         delivery = (
             ROOT / "deploy/compose/initdb/02-runtime-least-privilege.sql"
         ).read_text(encoding="utf-8")
-        assert "GRANT SELECT ON identity.user, session.session TO mcp_memory" in delivery
+        assert (
+            "GRANT SELECT, INSERT ON session.raw_archive_search_entry TO agent_runtime"
+            in delivery
+        )
 
     def test_env_example_documents_compose_credentials(self) -> None:
         env_example = (ROOT / ".env.example").read_text(encoding="utf-8")
@@ -345,6 +363,7 @@ class TestComposeConfigConsistency:
         assert env["TOOL_RESULT_SESSION_MAX_CHARS"] == (
             "${TOOL_RESULT_SESSION_MAX_CHARS:-256000}"
         )
+        assert env["MEMORY_L0_MAX_TOKENS"] == "${MEMORY_L0_MAX_TOKENS:-2000}"
         for name in ("knowledge", "knowledge-ingest"):
             assert (
                 services[name]["environment"]["LLM_MAX_OUTPUT_TOKENS"]
@@ -359,6 +378,7 @@ class TestComposeConfigConsistency:
             "TOOL_OUTPUT_MAX_CHARS=12000",
             "TOOL_RESULT_CHECKPOINT_MAX_CHARS=64000",
             "TOOL_RESULT_SESSION_MAX_CHARS=256000",
+            "MEMORY_L0_MAX_TOKENS=2000",
             "checkpoint_result_limit",
             "checkpoint_session_limit",
             "o200k_base",
@@ -395,6 +415,9 @@ class TestComposeConfigConsistency:
             "TOOL_CALL_COMPLETED",
         ):
             assert expected in adr_text, expected
+
+        deploy_readme = (ROOT / "deploy/README.md").read_text(encoding="utf-8")
+        assert "MEMORY_L0_MAX_TOKENS" in deploy_readme
 
         provider_readme = (ROOT / "packages/llm-provider/README.md").read_text(encoding="utf-8")
         assert "LLM_MAX_OUTPUT_TOKENS" in provider_readme

@@ -18,14 +18,6 @@ from application.audit.model import AUDIT_OUTCOMES, AuditAction, AuditQuery
 from application.audit.use_case import ListAuditLogs
 from application.events.model import EventInput
 from application.events.use_case import ReceiveEvent
-from application.handoff.use_case import (
-    ConfirmHandoff,
-    CreateHandoffDraft,
-    GetHandoffContext,
-    ListHandoffs,
-    RetryHandoffInitialization,
-)
-from application.hotnote.use_case import ReadHotNote
 from application.identity.oidc import (
     CompleteOidcLogin,
     OidcAccountNotLinked,
@@ -35,7 +27,7 @@ from application.identity.oidc import (
     StartOidcLogin,
 )
 from application.identity.use_case import AuthenticateUser
-from application.index.use_case import ListMemoryIndexes
+from application.memory.use_case import ListMemoryCards
 from application.session.access import SessionAccessGuard
 from application.session.use_case import (
     ArchiveSession,
@@ -70,12 +62,6 @@ from adapter.db.archive.repository import DjangoRawArchiveRepository
 from adapter.db.artifact_repository import DjangoArtifactRepository
 from adapter.db.confirmation_repository import DjangoConfirmationRepository
 from adapter.db.event_repository import DjangoEventRepository
-from adapter.db.handoff_repository import (
-    DjangoHandoffRepository,
-    DjangoOutboxRepository,
-)
-from adapter.db.hotnote.repository import DjangoHotNoteReadRepository
-from adapter.db.index.repository import DjangoMemoryIndexReadRepository
 from adapter.db.repositories import (
     DjangoAuditRepository,
     DjangoPasswordHasher,
@@ -107,22 +93,14 @@ from adapter.web.schemas import (
     CancelledEnvelopeSerializer,
     CreateSessionRequestSerializer,
     ErrorResponseSerializer,
-    HandoffConfirmEnvelopeSerializer,
-    HandoffConfirmRequestSerializer,
-    HandoffContextEnvelopeSerializer,
-    HandoffDraftRequestSerializer,
-    HandoffEnvelopeSerializer,
-    HandoffsEnvelopeSerializer,
     HealthSerializer,
-    HotNoteEnvelopeSerializer,
-    HotNoteHistoryEnvelopeSerializer,
     InterruptResumeRequestSerializer,
     LineageEnvelopeSerializer,
     LoginEnvelopeSerializer,
     LoginRequestSerializer,
     ManualCompactRequestSerializer,
     ManualCompactResponseSerializer,
-    MemoryIndexListEnvelopeSerializer,
+    MemoryCardListEnvelopeSerializer,
     MessageEnvelopeSerializer,
     MessagesEnvelopeSerializer,
     PendingConfirmationsEnvelopeSerializer,
@@ -437,21 +415,16 @@ class SessionListCreateView(APIView):
         },
     )
     def post(self, request):
-        stage = request.data.get("stage")
         title = request.data.get("title")
-        if (
-            stage is not None
-            and not isinstance(stage, str)
-            or (title is not None and not isinstance(title, str))
-        ):
+        if title is not None and not isinstance(title, str):
             return ApiErrorResponse.build(
-                ErrorCode.INVALID_INPUT, "invalid stage or title", 400, request
+                ErrorCode.INVALID_INPUT, "invalid title", 400, request
             )
         session = CreateSession(
             DjangoSessionRepository(),
             audit=RequestAudit.recorder_of(request),
             max_title_length=settings.MAX_SESSION_TITLE_LENGTH,
-        ).execute(request.user, stage=stage, title=title)
+        ).execute(request.user, title=title)
         return Response({"session": ApiSerializer.session(session)}, status=status.HTTP_201_CREATED)
 
 
@@ -515,38 +488,14 @@ class SessionArchiveView(APIView):
         return Response({"session": ApiSerializer.session(session)})
 
 
-class SessionHotNoteView(APIView):
+class SessionMemoryCardsView(APIView):
     permission_classes = [IsAuthenticated]
 
-    @extend_schema(responses=HotNoteEnvelopeSerializer)
+    @extend_schema(responses=MemoryCardListEnvelopeSerializer)
     def get(self, request, session_id: UUID):
-        result = ReadHotNote(
+        result = ListMemoryCards(
             SessionAccessGuard(DjangoSessionRepository(), audit=RequestAudit.recorder_of(request)),
-            DjangoHotNoteReadRepository(),
-        ).current(request.user, session_id)
-        return Response(result.model_dump(mode="json"))
-
-
-class SessionHotNoteHistoryView(APIView):
-    permission_classes = [IsAuthenticated]
-
-    @extend_schema(responses=HotNoteHistoryEnvelopeSerializer)
-    def get(self, request, session_id: UUID):
-        result = ReadHotNote(
-            SessionAccessGuard(DjangoSessionRepository(), audit=RequestAudit.recorder_of(request)),
-            DjangoHotNoteReadRepository(),
-        ).history(request.user, session_id)
-        return Response(result.model_dump(mode="json"))
-
-
-class SessionMemoryIndexListView(APIView):
-    permission_classes = [IsAuthenticated]
-
-    @extend_schema(responses=MemoryIndexListEnvelopeSerializer)
-    def get(self, request, session_id: UUID):
-        result = ListMemoryIndexes(
-            SessionAccessGuard(DjangoSessionRepository(), audit=RequestAudit.recorder_of(request)),
-            DjangoMemoryIndexReadRepository(),
+            HttpAgentRuntimeGateway(),
         ).execute(request.user, session_id)
         return Response(result.model_dump(mode="json"))
 
@@ -926,153 +875,6 @@ class SessionArtifactExportDownloadView(APIView):
         response["Content-Disposition"] = f'attachment; filename="{export.filename}"'
         response["Content-Length"] = str(len(data))
         return response
-
-
-class SessionHandoffDraftView(APIView):
-    permission_classes = [IsAuthenticated]
-
-    @extend_schema(
-        request=HandoffDraftRequestSerializer,
-        responses={201: HandoffEnvelopeSerializer},
-    )
-    def post(self, request, session_id: UUID):
-        instruction = request.data.get("instruction", "")
-        if not isinstance(instruction, str):
-            return ApiErrorResponse.build(
-                ErrorCode.INVALID_INPUT, "instruction must be a string", 400, request
-            )
-        use_case = CreateHandoffDraft(
-            DjangoSessionRepository(),
-            DjangoHandoffRepository(),
-            HttpAgentRuntimeGateway(),
-            audit=RequestAudit.recorder_of(request),
-        )
-        document = use_case.execute(request.user, session_id, instruction, request.request_id)
-        return Response(
-            {"handoff": ApiSerializer.handoff(document)}, status=status.HTTP_201_CREATED
-        )
-
-
-class SessionHandoffListView(APIView):
-    permission_classes = [IsAuthenticated]
-
-    @extend_schema(responses=HandoffsEnvelopeSerializer)
-    def get(self, request, session_id: UUID):
-        outgoing, incoming = ListHandoffs(
-            DjangoSessionRepository(),
-            DjangoHandoffRepository(),
-            audit=RequestAudit.recorder_of(request),
-        ).execute(request.user, session_id)
-        return Response(
-            {
-                "handoffs": [ApiSerializer.handoff(doc) for doc in outgoing],
-                "incoming": ApiSerializer.handoff(incoming) if incoming else None,
-            }
-        )
-
-
-class HandoffConfirmView(APIView):
-    permission_classes = [IsAuthenticated]
-
-    @extend_schema(
-        request=HandoffConfirmRequestSerializer,
-        responses=HandoffConfirmEnvelopeSerializer,
-    )
-    def post(self, request, session_id: UUID, handoff_id: UUID):
-        idempotency_key = request.headers.get("Idempotency-Key")
-        if not idempotency_key:
-            return ApiErrorResponse.build(
-                ErrorCode.INVALID_INPUT, "Idempotency-Key header is required", 400, request
-            )
-        edits: dict = {}
-        for field in ("prompt", "payload", "artifact_refs", "suggested_skills"):
-            if field in request.data:
-                edits[field] = request.data.get(field)
-        if "prompt" in edits and not isinstance(edits["prompt"], str):
-            return ApiErrorResponse.build(
-                ErrorCode.INVALID_INPUT, "prompt must be a string", 400, request
-            )
-        if "payload" in edits and not isinstance(edits["payload"], dict):
-            return ApiErrorResponse.build(
-                ErrorCode.INVALID_INPUT, "payload must be an object", 400, request
-            )
-        for field in ("artifact_refs", "suggested_skills"):
-            if field in edits and not (
-                isinstance(edits[field], list)
-                and all(isinstance(item, str) for item in edits[field])
-            ):
-                return ApiErrorResponse.build(
-                    ErrorCode.INVALID_INPUT, f"{field} must be a list of strings", 400, request
-                )
-        use_case = ConfirmHandoff(
-            DjangoSessionRepository(),
-            DjangoHandoffRepository(),
-            DjangoOutboxRepository(),
-            audit=RequestAudit.recorder_of(request),
-        )
-        document, downstream = use_case.execute(
-            request.user,
-            session_id,
-            handoff_id,
-            idempotency_key,
-            edits,
-            request.request_id,
-        )
-        return Response(
-            {
-                "handoff": ApiSerializer.handoff(document),
-                "session": ApiSerializer.session(downstream),
-            }
-        )
-
-
-class SessionHandoffRetryView(APIView):
-    permission_classes = [IsAuthenticated]
-
-    @extend_schema(request=None, responses={202: SessionEnvelopeSerializer})
-    def post(self, request, session_id: UUID):
-        session = RetryHandoffInitialization(
-            DjangoSessionRepository(),
-            DjangoHandoffRepository(),
-            DjangoOutboxRepository(),
-            audit=RequestAudit.recorder_of(request),
-        ).execute(request.user, session_id, request.request_id)
-        return Response(
-            {"session": ApiSerializer.session(session)}, status=status.HTTP_202_ACCEPTED
-        )
-
-
-class SessionHandoffContextView(APIView):
-    permission_classes = [IsAuthenticated]
-
-    @extend_schema(responses=HandoffContextEnvelopeSerializer)
-    def get(self, request, session_id: UUID):
-        handoff, artifacts = GetHandoffContext(
-            DjangoSessionRepository(),
-            DjangoHandoffRepository(),
-            DjangoArtifactRepository(),
-            audit=RequestAudit.recorder_of(request),
-        ).execute(request.user, session_id)
-        return Response(
-            {
-                "handoff": ApiSerializer.handoff(handoff) if handoff else None,
-                "artifacts": [ApiSerializer.artifact(a) for a in artifacts],
-            }
-        )
-
-
-class SessionReferencedArtifactView(APIView):
-    permission_classes = [IsAuthenticated]
-
-    @extend_schema(responses=ArtifactEnvelopeSerializer)
-    def get(self, request, session_id: UUID, artifact_id: UUID):
-        artifact = GetHandoffContext(
-            DjangoSessionRepository(),
-            DjangoHandoffRepository(),
-            DjangoArtifactRepository(),
-            audit=RequestAudit.recorder_of(request),
-        ).referenced_artifact(request.user, session_id, artifact_id)
-        return Response({"artifact": ApiSerializer.artifact(artifact)})
 
 
 class AdminAuditLogListView(APIView):

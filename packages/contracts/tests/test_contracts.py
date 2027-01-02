@@ -2,6 +2,8 @@ import json
 from datetime import UTC, datetime
 from pathlib import Path
 
+import pytest
+from pydantic import ValidationError
 from sextans.contracts import (
     SCHEMA_VERSION,
     ErrorCode,
@@ -69,7 +71,6 @@ class TestContracts:
             session_id="0190f000-0000-7000-8000-000000000002",
             tenant_id="0190f000-0000-7000-8000-000000000001",
             user_id="0190f000-0000-7000-8000-000000000003",
-            stage="molecule",
             message=RuntimeMessage(
                 id="0190f000-0000-7000-8000-000000000004",
                 seq=1,
@@ -79,6 +80,24 @@ class TestContracts:
         )
         assert request.review_mode == ReviewMode.AUTO
         assert request.active_skills == []
+        assert request.session_kind == "research_task"
+        assert not hasattr(request, "stage")
+        dumped = request.model_dump(mode="json")
+        assert "stage" not in dumped
+        assert dumped["session_kind"] == "research_task"
+        with pytest.raises(ValidationError):
+            RuntimeRunRequest(
+                session_id="0190f000-0000-7000-8000-000000000002",
+                tenant_id="0190f000-0000-7000-8000-000000000001",
+                user_id="0190f000-0000-7000-8000-000000000003",
+                session_kind="legacy_stage",
+                message=RuntimeMessage(
+                    id="0190f000-0000-7000-8000-000000000004",
+                    seq=1,
+                    content=[{"type": "text", "text": "hi"}],
+                ),
+                request_id="req-1",
+            )
 
     def test_run_and_resume_requests_carry_an_optional_preallocated_run_id(self) -> None:
         message = RuntimeMessage(
@@ -90,7 +109,6 @@ class TestContracts:
             session_id="0190f000-0000-7000-8000-000000000002",
             tenant_id="0190f000-0000-7000-8000-000000000001",
             user_id="0190f000-0000-7000-8000-000000000003",
-            stage="molecule",
             message=message,
             request_id="req-1",
         )

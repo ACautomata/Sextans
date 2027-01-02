@@ -16,8 +16,7 @@ from runtime.app.compaction.ports import PromptCompactor
 from runtime.app.context import ContextBudget, ContextWindow
 from runtime.app.execution.ports import TrajectoryRecorder
 from runtime.app.goal import GoalInstructions
-from runtime.app.hotnote.renderer import HotNotePromptRenderer
-from runtime.app.hotnote.repository import HotNoteReader
+from runtime.app.memory.l0 import MemoryL0Source
 from runtime.app.skills.activation import SkillActivationCommands
 from runtime.app.skills.catalog import ToolCatalog
 from runtime.app.skills.prompt import AgentPromptBuilder
@@ -113,8 +112,7 @@ class PromptAssembler:
         context_budget: ContextBudget,
         trajectory: TrajectoryRecorder,
         *,
-        hot_note_reader: HotNoteReader | None = None,
-        hot_note_renderer: HotNotePromptRenderer | None = None,
+        l0_source: MemoryL0Source | None = None,
         compaction: PromptCompactor | None = None,
     ) -> None:
         self._catalog = catalog
@@ -122,10 +120,7 @@ class PromptAssembler:
         self._prompt = prompt
         self._context = context_budget
         self._trajectory = trajectory
-        self._hot_note_reader = hot_note_reader
-        self._hot_note_renderer = hot_note_renderer or HotNotePromptRenderer(
-            context_budget
-        )
+        self._l0_source = l0_source
         self._compaction = compaction
 
     @property
@@ -153,17 +148,17 @@ class PromptAssembler:
         return [schema for schema in schemas if schema["name"] in permitted]
 
     def system_block(
-        self, state: dict[str, Any], hot_note_section: str | None = None
+        self, state: dict[str, Any], l0_section: str | None = None
     ) -> str:
-        """Compose system prompt, placing the L0 hot note first to avoid tail cuts."""
+        """Compose system prompt, placing the memory L0 block first to avoid tail cuts."""
         base = self._prompt.build(state)
-        if not hot_note_section:
+        if not l0_section:
             return base
-        return f"{hot_note_section}\n\n{base}"
+        return f"{l0_section}\n\n{base}"
 
-    async def hot_note_section(self, state: dict[str, Any]) -> str | None:
-        """Read the current committed hot note for the task L0 block, if present."""
-        if self._hot_note_reader is None:
+    async def memory_l0_section(self, state: dict[str, Any]) -> str | None:
+        """Read the active pinned memory-card L0 block for the task, if present."""
+        if self._l0_source is None:
             return None
         try:
             tenant_id = UUID(str(state.get("tenant_id", "")))
@@ -171,17 +166,25 @@ class PromptAssembler:
         except (TypeError, ValueError):
             return None
         try:
-            snapshot = await self._hot_note_reader.current(tenant_id, session_id)
-            if snapshot is None:
-                return None
-            return self._hot_note_renderer.render(snapshot)
+            block = await self._l0_source.render(
+                tenant_id=tenant_id, session_id=session_id
+            )
         except Exception as exc:
             logger.warning(
-                "optional hot note L0 omitted for session %s after read/render failure: %s",
+                "optional memory L0 omitted for session %s after read/render failure: %s",
                 session_id,
                 type(exc).__name__,
             )
             return None
+        if block is None:
+            return None
+        if not isinstance(block, str) or not block.strip():
+            logger.warning(
+                "optional memory L0 omitted for session %s after invalid block payload",
+                session_id,
+            )
+            return None
+        return block
 
     def history_view(
         self,
@@ -274,8 +277,8 @@ class PromptAssembler:
         *,
         force_compaction: bool = False,
     ) -> PromptAssembly:
-        hot_note_section = await self.hot_note_section(state)
-        system_prompt = self.system_block(state, hot_note_section)
+        l0_section = await self.memory_l0_section(state)
+        system_prompt = self.system_block(state, l0_section)
         goal = state.get("goal")
         user_data = []
         prefix = []

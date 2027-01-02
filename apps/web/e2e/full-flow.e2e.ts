@@ -79,20 +79,6 @@ test.describe("完整 E2E 流程", () => {
     await expect(page.getByRole("button", { name: "切换为自动审核" })).toBeVisible();
   });
 
-  test("历史初始化失败保留交接文档且没有重试写入入口", async ({ page }) => {
-    await login(page);
-    await page
-      .getByRole("complementary", { name: "会话脉络" })
-      .getByRole("button", { name: /历史初始化失败的配方筛查/ })
-      .click();
-    await expect(page.getByText("下游会话初始化失败，交接文档已保留。")).toBeVisible();
-    await expect(page.getByText("基于历史候选分子筛选配方。").first()).toBeVisible();
-    await expect(page.getByRole("button", { name: "重试初始化" })).toHaveCount(0);
-    await expect(
-      page.getByPlaceholder("历史阶段会话只读，可浏览消息、脉络、交接与产物"),
-    ).toBeDisabled();
-  });
-
   test("退出登录返回登录页", async ({ page }) => {
     await login(page);
     await page.getByRole("button", { name: "退出登录" }).click();

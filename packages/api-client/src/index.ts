@@ -4,9 +4,8 @@ export * from "./generated";
 
 export type ApiSchemas = components["schemas"];
 export type ApiErrorResponse = ApiSchemas["ErrorResponse"];
-export type HotNote = ApiSchemas["HotNoteEnvelope"];
-export type HotNoteRevision = ApiSchemas["HotNoteRevision"];
-export type MemoryIndexRevision = ApiSchemas["MemoryIndexRevision"];
+export type MemoryCard = ApiSchemas["MemoryCard"];
+export type MemoryCardListEnvelope = ApiSchemas["MemoryCardListEnvelope"];
 export type Goal = ApiSchemas["Goal"];
 export type User = ApiSchemas["User"];
 export type Teammate = ApiSchemas["Teammate"];
@@ -20,8 +19,7 @@ export interface Session {
   id: string;
   tenant_id: string;
   user_id: string;
-  kind: "research_task" | "legacy_stage";
-  stage: "molecule" | "formulation" | "material" | null;
+  kind: "research_task";
   history_completeness?: "complete" | "not_declared";
   title: string | null;
   status: "initializing" | "initializing_failed" | "active" | "archived";
@@ -32,7 +30,6 @@ export interface Session {
   last_event_id?: string | null;
   depth: number;
   parent_session_id: string | null;
-  handoff_id?: string | null;
   read_only?: boolean;
   created_at: string;
   updated_at: string;
@@ -108,55 +105,6 @@ export interface Artifact {
   tool_call_id?: string | null;
 }
 
-export interface HandoffDraftContextReport {
-  total_messages: number;
-  included_messages: number;
-  summarized_messages: number;
-  dropped_messages: number;
-  truncated_messages: number;
-  max_tokens: number;
-}
-
-export interface HandoffDocument {
-  id: string;
-  handoff_id: string;
-  tenant_id: string;
-  from_session_id: string;
-  to_session_id: string | null;
-  from_stage: "molecule" | "formulation" | "material";
-  to_stage: "molecule" | "formulation" | "material";
-  instruction: string;
-  prompt: string;
-  payload: Record<string, unknown>;
-  artifact_refs: string[];
-  suggested_skills: string[];
-  redaction_notes: string[];
-  context_report?: Partial<HandoffDraftContextReport> | null;
-  status: "draft" | "confirmed" | "failed";
-  created_by: string | null;
-  created_at: string;
-  confirmed_at: string | null;
-  idempotency_key: string | null;
-  schema_version?: string;
-}
-
-export interface HandoffEdits {
-  prompt?: string;
-  payload?: Record<string, unknown>;
-  artifact_refs?: string[];
-  suggested_skills?: string[];
-}
-
-export interface HandoffList {
-  handoffs: HandoffDocument[];
-  incoming: HandoffDocument | null;
-}
-
-export interface HandoffContext {
-  handoff: HandoffDocument | null;
-  artifacts: Artifact[];
-}
-
 export interface LineageTreeNode extends Session {
   children: LineageTreeNode[];
 }
@@ -175,11 +123,10 @@ export type SSEEventType =
   | "session.status"
   | "error"
   | "run.completed"
-  | "memory.hot_note.updated"
-  | "memory.index.created"
-  | "memory.index.revised"
-  | "memory.index.suggested"
-  | "memory.index.decided"
+  | "memory.card.written"
+  | "memory.card.tombstoned"
+  | "memory.card.suggested"
+  | "memory.card.decided"
   | "mcp.declaration"
   | "operation.started"
   | "operation.waiting"
@@ -394,7 +341,7 @@ export class ApiClient {
     return data.sessions;
   }
 
-  async createSession(input: { stage?: string; title?: string } = {}): Promise<Session> {
+  async createSession(input: { title?: string } = {}): Promise<Session> {
     const data = await this.request<{ session: Session }>("/api/sessions", {
       method: "POST",
       body: JSON.stringify(input),
@@ -405,43 +352,6 @@ export class ApiClient {
   async lineage(): Promise<LineageTreeNode[]> {
     const data = await this.request<{ roots: LineageTreeNode[] }>("/api/sessions/lineage");
     return data.roots;
-  }
-
-  async createHandoffDraft(sessionId: string, instruction: string): Promise<HandoffDocument> {
-    const data = await this.request<{ handoff: HandoffDocument }>(
-      `/api/sessions/${sessionId}/handoff/drafts`,
-      { method: "POST", body: JSON.stringify({ instruction }) },
-    );
-    return data.handoff;
-  }
-
-  async confirmHandoff(
-    sessionId: string,
-    handoffId: string,
-    edits: HandoffEdits,
-    idempotencyKey: string,
-  ): Promise<{ handoff: HandoffDocument; session: Session }> {
-    return this.request(`/api/sessions/${sessionId}/handoffs/${handoffId}/confirm`, {
-      method: "POST",
-      headers: { "Idempotency-Key": idempotencyKey },
-      body: JSON.stringify(edits),
-    });
-  }
-
-  async listHandoffs(sessionId: string): Promise<HandoffList> {
-    return this.request(`/api/sessions/${sessionId}/handoffs`);
-  }
-
-  async getHandoffContext(sessionId: string): Promise<HandoffContext> {
-    return this.request(`/api/sessions/${sessionId}/handoff-context`);
-  }
-
-  async retryHandoffInitialization(sessionId: string): Promise<Session> {
-    const data = await this.request<{ session: Session }>(
-      `/api/sessions/${sessionId}/handoff/retry`,
-      { method: "POST" },
-    );
-    return data.session;
   }
 
   async listGoals(sessionId: string): Promise<Goal[]> {
@@ -519,17 +429,11 @@ export class ApiClient {
     return data.confirmations;
   }
 
-  async listMemoryIndexes(sessionId: string): Promise<MemoryIndexRevision[]> {
-    const data = await this.request<{ indexes: MemoryIndexRevision[] }>(`/api/sessions/${sessionId}/memory-indexes`);
-    return data.indexes;
-  }
-
-  async getHotNote(sessionId: string): Promise<HotNote> {
-    return this.request(`/api/sessions/${sessionId}/hot-note`);
-  }
-
-  async getHotNoteHistory(sessionId: string): Promise<ApiSchemas["HotNoteHistoryEnvelope"]> {
-    return this.request(`/api/sessions/${sessionId}/hot-note/history`);
+  async listMemoryCards(sessionId: string): Promise<MemoryCard[]> {
+    const data = await this.request<MemoryCardListEnvelope>(
+      `/api/sessions/${sessionId}/memory-cards`,
+    );
+    return data.cards;
   }
 
   async listTeammates(sessionId: string): Promise<Teammate[]> {

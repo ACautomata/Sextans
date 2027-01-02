@@ -37,9 +37,9 @@ JOIN_COLUMNS = (
 )
 
 FROM_JOIN = """
-FROM mcp_knowledge.chunk ch
-JOIN mcp_knowledge.document d ON d.id = ch.document_id AND d.tenant_id = ch.tenant_id
-JOIN mcp_knowledge.corpus co ON co.id = ch.corpus_id AND co.tenant_id = ch.tenant_id
+FROM chunk ch
+JOIN document d ON d.id = ch.document_id AND d.tenant_id = ch.tenant_id
+JOIN corpus co ON co.id = ch.corpus_id AND co.tenant_id = ch.tenant_id
 """
 
 DOCUMENT_COLUMNS = (
@@ -54,7 +54,7 @@ CORPUS_COLUMNS = (
 
 
 class PostgresKnowledgeRepository:
-    """PostgreSQL adapter owning the mcp_knowledge schema; enforces tenant + ACL in SQL."""
+    """PostgreSQL adapter owning the knowledge database; enforces tenant + ACL in SQL."""
 
     def __init__(self, pool: AsyncConnectionPool) -> None:
         self._pool = pool
@@ -80,7 +80,7 @@ class PostgresKnowledgeRepository:
     async def list_corpora(self, tenant_id: UUID, role: str | None) -> list[Corpus]:
         sql = f"""
         SELECT {CORPUS_COLUMNS}
-        FROM mcp_knowledge.corpus
+        FROM corpus
         WHERE tenant_id = %s
           AND (visibility = 'tenant' OR (visibility = 'restricted' AND %s = ANY(allowed_roles)))
         ORDER BY name, id
@@ -92,7 +92,7 @@ class PostgresKnowledgeRepository:
 
     async def find_corpus_by_name(self, tenant_id: UUID, name: str) -> Corpus | None:
         sql = (
-            f"SELECT {CORPUS_COLUMNS} FROM mcp_knowledge.corpus "
+            f"SELECT {CORPUS_COLUMNS} FROM corpus "
             "WHERE tenant_id = %s AND name = %s"
         )
         async with self._pool.connection() as conn:
@@ -101,7 +101,7 @@ class PostgresKnowledgeRepository:
         return Corpus.from_row(row) if row is not None else None
 
     async def get_corpus(self, tenant_id: UUID, corpus_id: UUID) -> Corpus | None:
-        sql = f"SELECT {CORPUS_COLUMNS} FROM mcp_knowledge.corpus WHERE tenant_id = %s AND id = %s"
+        sql = f"SELECT {CORPUS_COLUMNS} FROM corpus WHERE tenant_id = %s AND id = %s"
         async with self._pool.connection() as conn:
             cursor = await conn.execute(sql, (tenant_id, corpus_id))
             row = await cursor.fetchone()
@@ -109,7 +109,7 @@ class PostgresKnowledgeRepository:
 
     async def create_corpus(self, corpus: Corpus) -> None:
         sql = """
-        INSERT INTO mcp_knowledge.corpus (
+        INSERT INTO corpus (
             id, tenant_id, name, source_type, visibility, allowed_roles, document_count,
             created_at, updated_at
         ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
@@ -134,7 +134,7 @@ class PostgresKnowledgeRepository:
         self, tenant_id: UUID, corpus_id: UUID, count: int, now: datetime
     ) -> None:
         sql = """
-        UPDATE mcp_knowledge.corpus SET document_count = %s, updated_at = %s
+        UPDATE corpus SET document_count = %s, updated_at = %s
         WHERE tenant_id = %s AND id = %s
         """
         async with self._pool.connection() as conn:
@@ -142,7 +142,7 @@ class PostgresKnowledgeRepository:
 
     async def count_indexed_documents(self, tenant_id: UUID, corpus_id: UUID) -> int:
         sql = """
-        SELECT count(*) AS total FROM mcp_knowledge.document
+        SELECT count(*) AS total FROM document
         WHERE tenant_id = %s AND corpus_id = %s AND status = 'indexed'
         """
         async with self._pool.connection() as conn:
@@ -154,7 +154,7 @@ class PostgresKnowledgeRepository:
         self, tenant_id: UUID, corpus_id: UUID, file_hash: str
     ) -> Document | None:
         sql = f"""
-        SELECT {DOCUMENT_COLUMNS} FROM mcp_knowledge.document
+        SELECT {DOCUMENT_COLUMNS} FROM document
         WHERE tenant_id = %s AND corpus_id = %s AND file_hash = %s
         """
         async with self._pool.connection() as conn:
@@ -164,7 +164,7 @@ class PostgresKnowledgeRepository:
 
     async def get_document(self, tenant_id: UUID, document_id: UUID) -> Document | None:
         sql = f"""
-        SELECT {DOCUMENT_COLUMNS} FROM mcp_knowledge.document
+        SELECT {DOCUMENT_COLUMNS} FROM document
         WHERE tenant_id = %s AND id = %s
         """
         async with self._pool.connection() as conn:
@@ -177,14 +177,14 @@ class PostgresKnowledgeRepository:
     ) -> list[Document]:
         if identifier:
             sql = f"""
-            SELECT {DOCUMENT_COLUMNS} FROM mcp_knowledge.document
+            SELECT {DOCUMENT_COLUMNS} FROM document
             WHERE tenant_id = %s AND corpus_id = %s AND status <> 'archived' AND identifier = %s
             ORDER BY version DESC, id
             """
             params: tuple[Any, ...] = (tenant_id, corpus_id, identifier)
         else:
             sql = f"""
-            SELECT {DOCUMENT_COLUMNS} FROM mcp_knowledge.document
+            SELECT {DOCUMENT_COLUMNS} FROM document
             WHERE tenant_id = %s AND corpus_id = %s AND status <> 'archived' AND title = %s
             ORDER BY version DESC, id
             """
@@ -204,8 +204,8 @@ class PostgresKnowledgeRepository:
             params.append(corpus_name)
         sql = f"""
         SELECT {', '.join(f'd.{column.strip()}' for column in DOCUMENT_COLUMNS.split(','))}
-        FROM mcp_knowledge.document d
-        JOIN mcp_knowledge.corpus co ON co.id = d.corpus_id AND co.tenant_id = d.tenant_id
+        FROM document d
+        JOIN corpus co ON co.id = d.corpus_id AND co.tenant_id = d.tenant_id
         WHERE {' AND '.join(clauses)}
         ORDER BY d.version DESC, d.id
         """
@@ -216,7 +216,7 @@ class PostgresKnowledgeRepository:
 
     async def create_document(self, document: Document) -> None:
         sql = """
-        INSERT INTO mcp_knowledge.document (
+        INSERT INTO document (
             id, tenant_id, corpus_id, title, authors, year, identifier, source_url, object_key,
             file_hash, status, version, metadata, created_at, updated_at
         ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s, %s)
@@ -253,7 +253,7 @@ class PostgresKnowledgeRepository:
         now: datetime,
     ) -> None:
         sql = """
-        UPDATE mcp_knowledge.document
+        UPDATE document
         SET status = %s, metadata = %s::jsonb, title = COALESCE(%s, title), updated_at = %s
         WHERE tenant_id = %s AND id = %s
         """
@@ -268,7 +268,7 @@ class PostgresKnowledgeRepository:
         if not document_ids:
             return 0
         sql = """
-        UPDATE mcp_knowledge.document SET status = 'archived', updated_at = %s
+        UPDATE document SET status = 'archived', updated_at = %s
         WHERE tenant_id = %s AND id = ANY(%s::uuid[]) AND status <> 'archived'
         """
         async with self._pool.connection() as conn:
@@ -278,9 +278,9 @@ class PostgresKnowledgeRepository:
     async def replace_chunks(
         self, tenant_id: UUID, document_id: UUID, chunks: Sequence[ChunkRecord]
     ) -> None:
-        delete_sql = "DELETE FROM mcp_knowledge.chunk WHERE tenant_id = %s AND document_id = %s"
+        delete_sql = "DELETE FROM chunk WHERE tenant_id = %s AND document_id = %s"
         insert_sql = """
-        INSERT INTO mcp_knowledge.chunk (
+        INSERT INTO chunk (
             id, tenant_id, document_id, corpus_id, chunk_index, content, locator, token_count,
             embedding, embedding_model, tsv, metadata, created_at
         ) VALUES (
@@ -312,7 +312,7 @@ class PostgresKnowledgeRepository:
 
     async def list_pending_documents(self, limit: int) -> list[Document]:
         sql = f"""
-        SELECT {DOCUMENT_COLUMNS} FROM mcp_knowledge.document
+        SELECT {DOCUMENT_COLUMNS} FROM document
         WHERE status = 'pending'
         ORDER BY created_at, id
         LIMIT %s
@@ -415,7 +415,7 @@ class PostgresKnowledgeRepository:
 
     async def record_retrieval(self, entry: RetrievalLogEntry) -> None:
         sql = """
-        INSERT INTO mcp_knowledge.retrieval_log (
+        INSERT INTO retrieval_log (
             id, tenant_id, query, filters, top_k, scores, fallback, duration_ms, created_at
         ) VALUES (%s, %s, %s, %s::jsonb, %s, %s::jsonb, %s, %s, %s)
         """
@@ -436,7 +436,7 @@ class PostgresKnowledgeRepository:
             )
 
     async def purge_retrieval_log(self, older_than: datetime) -> int:
-        sql = "DELETE FROM mcp_knowledge.retrieval_log WHERE created_at < %s"
+        sql = "DELETE FROM retrieval_log WHERE created_at < %s"
         async with self._pool.connection() as conn:
             cursor = await conn.execute(sql, (older_than,))
             return cursor.rowcount

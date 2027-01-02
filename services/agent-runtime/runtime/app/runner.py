@@ -13,7 +13,6 @@ from sextans.common import Uuid7
 from sextans.contracts import (
     ActorKind,
     ErrorCode,
-    HandoffConfirmedEvent,
     InterruptRequestedData,
     InterruptResponse,
     MessageCompletedData,
@@ -50,7 +49,6 @@ from runtime.app.gate.idempotency import (
 from runtime.app.gate.model import InterruptNotPending
 from runtime.app.goal_budget import GoalMeter, GoalStopped, current_account
 from runtime.app.graph import AgentState
-from runtime.app.handoff.consumer import HandoffInitializationError
 from runtime.app.operations import (
     InMemoryOperationStore,
     Operation,
@@ -402,15 +400,7 @@ class RunOrchestrator:
             summary=final_text,
             raw_record_refs=refs,
         )
-        await self._complete_handoff_initialization(config, snapshot.values)
         return False
-
-    async def _complete_handoff_initialization(
-        self, config: dict[str, Any], values: dict[str, Any]
-    ) -> None:
-        """Mark a pending handoff first turn completed once a resumed turn ends normally."""
-        if values.get("handoff_context") and values.get("handoff_init_status") == "pending":
-            await self._graph.aupdate_state(config, {"handoff_init_status": "completed"})
 
     async def _emit_error(
         self,
@@ -628,18 +618,7 @@ class RunOrchestrator:
         existing = await self._existing_active_skills(config)
         if existing is not None:
             return existing
-        if request.session_kind == "research_task":
-            return []
-        return list(self._skills.default_for_stage(request.stage))
-
-    async def _handoff_active_skills(
-        self, event: HandoffConfirmedEvent, config: dict[str, Any]
-    ) -> list[str]:
-        existing = await self._existing_active_skills(config)
-        if existing is not None:
-            return existing
-        suggested = [skill for skill in event.suggested_skills if self._skills.get(skill)]
-        return suggested or list(self._skills.default_for_stage(event.stage))
+        return []
 
     async def complete_operation(
         self, session_id: UUID, operation: Operation, event_id: str = ""
@@ -946,7 +925,6 @@ class RunOrchestrator:
             "delivered_input_ids": previous.get("delivered_input_ids", []),
             "messages": [],
             "session_id": str(session_id),
-            "stage": request.stage,
             "session_kind": request.session_kind,
             "tenant_id": str(request.tenant_id),
             "user_id": str(request.user_id),
@@ -1002,49 +980,6 @@ class RunOrchestrator:
                 for wait in previous["pending_waits"]
             ] + state["messages"]
         await self._execute_turn(state, config, session_id, request.tenant_id, run_id)
-
-    async def run_handoff_init(
-        self,
-        event: HandoffConfirmedEvent,
-        run_id: str,
-        resume_existing: bool = False,
-    ) -> None:
-        """Initialize a downstream thread from a handoff document and run its first turn."""
-        session_id = UUID(event.to_session_id)
-        config = self._config(session_id)
-        active_skills = await self._handoff_active_skills(event, config)
-        handoff_context: dict[str, Any] = {
-            "handoff_id": event.handoff_id,
-            "from_session_id": event.from_session_id,
-            "instruction": event.instruction,
-            "prompt": event.prompt,
-            "payload": event.payload,
-            "artifact_refs": list(event.artifact_refs),
-            "suggested_skills": list(event.suggested_skills),
-        }
-        state: AgentState = {
-            "session_id": str(session_id),
-            "stage": event.stage,
-            "session_kind": "legacy_stage",
-            "tenant_id": event.tenant_id,
-            "user_id": event.user_id,
-            "available_skills": [skill.id for skill in self._skills.all()],
-            "active_skills": active_skills,
-            "artifacts": [],
-            "review_mode": event.review_mode,
-            "tool_call_times": [],
-            "request_id": event.request_id,
-            "handoff_context": handoff_context,
-            "handoff_init_status": "pending",
-        }
-        if not resume_existing:
-            state["messages"] = [HumanMessage(content=event.prompt)]
-        await self._graph.aupdate_state(config, {"handoff_init_status": "pending"})
-        completed = await self._execute_turn(
-            state, config, session_id, UUID(event.tenant_id), run_id
-        )
-        if not completed:
-            raise HandoffInitializationError("downstream first turn failed")
 
     async def _replay_resume(
         self, request: RuntimeResumeRequest, receipt: ResumeReceipt

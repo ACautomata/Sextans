@@ -6,7 +6,7 @@ from dataclasses import dataclass
 
 from sextans.common import DEMO_TENANT_ID, DatabaseUrl
 
-DEFAULT_DATABASE_URL = "postgresql://mcp_compound:mcp_compound@localhost:5432/sextans"
+DEFAULT_DATABASE_URL = "postgresql://mcp_compound:mcp_compound@localhost:5432/sextans_mcp_compound"
 
 
 @dataclass(frozen=True)
@@ -43,4 +43,4 @@ class Settings:
         )
 
     def conninfo(self) -> str:
-        return DatabaseUrl.conninfo(self.database_url, "mcp_compound")
+        return DatabaseUrl.conninfo(self.database_url)

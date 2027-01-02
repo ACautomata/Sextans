@@ -66,14 +66,14 @@ class TestKnowledgeRepository:
             tables = {
                 row[0]
                 for row in conn.execute(
-                    "SELECT tablename FROM pg_tables WHERE schemaname = 'mcp_knowledge'"
+                    "SELECT tablename FROM pg_tables WHERE schemaname = 'public'"
                 ).fetchall()
             }
             assert {"corpus", "document", "chunk", "retrieval_log"} <= tables
             indexes = {
                 row[0]
                 for row in conn.execute(
-                    "SELECT indexname FROM pg_indexes WHERE schemaname = 'mcp_knowledge'"
+                    "SELECT indexname FROM pg_indexes WHERE schemaname = 'public'"
                 ).fetchall()
             }
             assert "chunk_tsv_idx" in indexes
@@ -94,6 +94,14 @@ class TestKnowledgeRepository:
                 row[0] for row in conn.execute("SELECT extname FROM pg_extension").fetchall()
             }
             assert "vector" in extensions
+            schemas = {
+                row[0]
+                for row in conn.execute(
+                    "SELECT nspname FROM pg_namespace "
+                    "WHERE nspname NOT LIKE 'pg\\_%' AND nspname <> 'information_schema'"
+                ).fetchall()
+            }
+            assert "mcp_knowledge" not in schemas
 
     async def test_ingest_persists_corpus_document_chunks_and_counts(
         self, repository, embedder, tmp_path
@@ -237,7 +245,7 @@ class TestKnowledgeRepository:
         with psycopg.connect(TEST_CONNINFO, autocommit=True) as conn:
             rows = conn.execute(
                 "SELECT tenant_id, query, top_k, scores, fallback, duration_ms, created_at "
-                "FROM mcp_knowledge.retrieval_log ORDER BY created_at"
+                "FROM retrieval_log ORDER BY created_at"
             ).fetchall()
         assert len(rows) == 1
         tenant_id, query, top_k, scores, fallback, duration_ms, created_at = rows[0]

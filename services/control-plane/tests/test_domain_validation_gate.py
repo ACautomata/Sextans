@@ -7,7 +7,6 @@ import pytest
 from adapter.web.serializers import ApiSerializer
 from application.artifact.model import Artifact, InvalidArtifactInput
 from application.artifact.validation import AuthoritativeArtifactValidation
-from memory.application.index.model import MemoryIndexDraft, RawRecordReference
 from sextans.contracts import ArtifactCard, ArtifactType, ValidationReport
 
 
@@ -191,37 +190,15 @@ class TestDomainValidationGate:
         assert response["validation_state"] == "indeterminate"
         assert response["validation_report"] == original.model_dump(mode="json")
 
-    def test_memory_index_and_sql_summary_cannot_publish_or_mutate_authoritative_report(
-        self,
-    ) -> None:
-
-        artifact_id, validation_id, record_id = uuid4(), uuid4(), uuid4()
+    def test_agent_summary_cannot_publish_or_mutate_authoritative_report(self) -> None:
+        artifact_id, validation_id = uuid4(), uuid4()
         original = self.report(artifact_id, validation_id)
-        raw = RawRecordReference(
-            id=record_id,
-            tenant_id=uuid4(),
-            session_id=uuid4(),
-            user_id=uuid4(),
-            actor_id="main",
-            kind="domain.validation.completed",
-            sequence=7,
-            sha256="d" * 64,
-            role="member",
-            complete=True,
-            actor_kind="main_assistant",
-        )
-        index = MemoryIndexDraft.create(
-            "关键确定性核验",
-            "Agent 声称通过，可发布",
-            ["validation", "passed"],
-            (raw.reference(),),
-        )
-        sql_result = {"summary": index.summary, "provenance": "agent_summary"}
+        agent_summary = "关键确定性核验：Agent 声称通过，可发布"
         forged = ArtifactCard(
             artifact_id=artifact_id,
             artifact_type=ArtifactType.FORMULATION_CANDIDATES,
-            title="索引摘要冒充已核验发布",
-            summary=sql_result["summary"],
+            title="记忆摘要冒充已核验发布",
+            summary=agent_summary,
             payload=original.input,
             validation=original,
             validation_state="verified",
@@ -229,7 +206,6 @@ class TestDomainValidationGate:
         before = original.model_dump(mode="json")
         with pytest.raises(InvalidArtifactInput):
             AuthoritativeArtifactValidation(Reports(None)).verify(
-                raw.tenant_id, "formulation_candidates", forged
+                uuid4(), "formulation_candidates", forged
             )
         assert original.model_dump(mode="json") == before
-        assert raw.sha256 == "d" * 64

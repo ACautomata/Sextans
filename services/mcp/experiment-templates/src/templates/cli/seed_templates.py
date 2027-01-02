@@ -36,7 +36,7 @@ class SeedTemplatesCommand:
                 self._execute(
                     tenant_id,
                     Path(args.templates_dir),
-                    DatabaseUrl.conninfo(database_url, "mcp_templates"),
+                    DatabaseUrl.conninfo(database_url),
                 )
             )
         except (InvalidSeedData, ValueError) as exc:

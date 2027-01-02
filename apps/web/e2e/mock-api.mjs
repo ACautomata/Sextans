@@ -64,24 +64,51 @@ let sessionSeq = 1;
 const sessions = new Map();
 const messages = new Map();
 const artifacts = new Map();
-const handoffs = [];
 const events = new Map();
 const sseClients = new Map();
-const hotNotes = new Map();
 const teammatesBySession = new Map();
 const teamBoards = new Map();
 const pendingConfirmations = new Map();
 const rawArchiveStatuses = new Map();
 const rawArchiveAnomalies = new Map();
 const rawArchiveRecords = new Map();
-const memoryIndexes = new Map();
+const memoryCards = new Map();
 
-function emptyHotNote(sessionId) {
-  return { schema_version: "1", ok: true, session_id: sessionId, version: 0, note: null };
+function memoryCardFixture(sessionId, overrides = {}) {
+  const { cardId, ...rest } = overrides;
+  return {
+    card_id: cardId || "0190f000-0000-7000-8000-0000000000c1",
+    tenant_id: "t1",
+    session_id: sessionId,
+    key: "goal/main",
+    version: 1,
+    kind: "goal",
+    value: "",
+    refs: ["r1"],
+    tags: [],
+    pinned: false,
+    state: "active",
+    superseded_by: null,
+    valid_to: null,
+    idempotency_key: null,
+    author_user_id: "u1",
+    actor_kind: "main_assistant",
+    actor_id: "main",
+    actor_role: "member",
+    content_sha256: "a".repeat(64),
+    created_at: now(),
+    provenance: "agent_summary",
+    ...rest,
+  };
 }
 
-function hotNote(sessionId) {
-  return hotNotes.get(sessionId) || emptyHotNote(sessionId);
+function memoryCardList(sessionId) {
+  return {
+    schema_version: "1",
+    ok: true,
+    session_id: sessionId,
+    cards: memoryCards.get(sessionId) || [],
+  };
 }
 
 function createSessionRecord(overrides = {}) {
@@ -91,7 +118,6 @@ function createSessionRecord(overrides = {}) {
     tenant_id: "t1",
     user_id: overrides.user_id || currentUser?.id || "u1",
     kind: "research_task",
-    stage: null,
     history_completeness: "not_declared",
     title: "高镍三元电解液添加剂筛查",
     status: "active",
@@ -102,7 +128,6 @@ function createSessionRecord(overrides = {}) {
     last_event_id: null,
     depth: 0,
     parent_session_id: null,
-    handoff_id: null,
     read_only: false,
     created_at: now(),
     updated_at: now(),
@@ -116,7 +141,7 @@ function createSessionRecord(overrides = {}) {
   if (!teammatesBySession.has(id)) teammatesBySession.set(id, []);
   if (!teamBoards.has(id)) teamBoards.set(id, { tasks: [], messages: [] });
   if (!pendingConfirmations.has(id)) pendingConfirmations.set(id, []);
-  if (!memoryIndexes.has(id)) memoryIndexes.set(id, []);
+  if (!memoryCards.has(id)) memoryCards.set(id, []);
   if (!rawArchiveRecords.has(id)) rawArchiveRecords.set(id, []);
   if (!rawArchiveAnomalies.has(id)) rawArchiveAnomalies.set(id, []);
   if (!rawArchiveStatuses.has(id)) {
@@ -216,39 +241,39 @@ function resetState() {
   messages.clear();
   artifacts.clear();
   events.clear();
-  handoffs.length = 0;
   eventSeq = 0;
   messageSeq = 0;
   sessionSeq = 1;
   currentUser = null;
-  hotNotes.clear();
   teammatesBySession.clear();
   teamBoards.clear();
   pendingConfirmations.clear();
   rawArchiveStatuses.clear();
   rawArchiveAnomalies.clear();
   rawArchiveRecords.clear();
-  memoryIndexes.clear();
+  memoryCards.clear();
   createSessionRecord({ id: "s1" });
   rawArchiveStatuses.set("s1", {
     record_count: 2, archive: "complete", prompt_trimmed: false, raw_missing: false,
     last_sequence: 2, anomaly_count: 0, pending_count: 0, limited_count: 0,
     object_incomplete: false, historical_limited: false,
   });
+  const seededCard = memoryCardFixture("s1", {
+    cardId: "0190f000-0000-7000-8000-0000000000e1",
+    key: "goal/low-temperature",
+    kind: "goal",
+    value: "验证低温配方",
+    refs: ["r1"],
+    tags: ["离子电导率"],
+    pinned: true,
+  });
   rawArchiveRecords.set("s1", [
     rawRecord("r1", "s1", 1, "domain.validation.completed", { ok: true, status: "passed" }),
-    rawRecord("r2", "s1", 2, "memory.hot_note.updated", { version: 1 }),
+    rawRecord("r2", "s1", 2, "memory.card.written", {
+      tenant_id: "t1", card: seededCard, superseded_card_id: null,
+    }),
   ]);
-  hotNotes.set("s1", {
-    schema_version: "1", ok: true, session_id: "s1", version: 1,
-    note: {
-      schema_version: "1", revision_id: "0190f000-0000-7000-8000-0000000000e1",
-      tenant_id: "t1", session_id: "s1", version: 1,
-      content: { goal: "验证低温配方", hotspots: ["离子电导率"], hypotheses: [], unresolved_questions: [], retrieval_manual: "SELECT 仅作为笔记", source_refs: [] },
-      content_sha256: "a".repeat(64), previous_sha256: null, author_id: "u1",
-      created_at: now(), provenance: "agent_summary",
-    },
-  });
+  memoryCards.set("s1", [seededCard]);
   artifacts.get("s1").push({
     id: "art-1",
     tenant_id: "t1",
@@ -283,48 +308,6 @@ function resetState() {
     revision: 1,
     supersedes_artifact_id: null,
   });
-  const legacyRoot = createSessionRecord({
-    id: "legacy-root",
-    kind: "legacy_stage",
-    stage: "molecule",
-    title: "历史高镍三元电解液添加剂筛查",
-    read_only: true,
-  });
-  const legacyChild = createSessionRecord({
-    id: "legacy-child",
-    kind: "legacy_stage",
-    stage: "formulation",
-    title: "历史高镍三元电解液添加剂筛查 · 配方筛查",
-    read_only: true,
-    parent_session_id: legacyRoot.id,
-    depth: 1,
-    handoff_id: "history-handoff",
-  });
-  const legacyFailed = createSessionRecord({
-    ...legacyChild,
-    id: "legacy-failed",
-    title: "历史初始化失败的配方筛查",
-    status: "initializing_failed",
-    handoff_id: "history-failed-handoff",
-  });
-  artifacts.set(legacyRoot.id, artifacts.get("s1").map((item) => ({
-    ...item, id: "history-artifact", session_id: legacyRoot.id,
-  })));
-  for (const [id, child, instruction] of [
-    ["history-handoff", legacyChild, "历史交接"],
-    ["history-failed-handoff", legacyFailed, "历史初始化失败"],
-  ]) {
-    handoffs.push({
-      id, handoff_id: id, tenant_id: "t1", from_session_id: legacyRoot.id,
-      to_session_id: child.id, from_stage: "molecule", to_stage: "formulation",
-      instruction, prompt: "基于历史候选分子筛选配方。",
-      payload: { candidates: [], criteria: {}, evidence_refs: [] },
-      artifact_refs: ["history-artifact"], suggested_skills: ["formulation_screening"],
-      redaction_notes: [], status: "confirmed", created_by: "u1", created_at: now(),
-      confirmed_at: now(), idempotency_key: `idem-${id}`, schema_version: "1",
-    });
-  }
-  appendAssistantMessage(legacyChild.id, "已根据交接文档开始配方筛查。");
 }
 
 resetState();
@@ -796,7 +779,7 @@ function recordConformerQuery(sessionId, toolCallId, output) {
       data: output,
       declarations: [
         {
-          type: "memory.index.suggested",
+          type: "memory.card.suggested",
           reason: "保留可复现的确定性物性计算依据",
           summary: output.summary,
           tags: ["properties", "deterministic"],
@@ -1387,7 +1370,7 @@ function contextSurfaceDescriptor(surface, refKind, sessionId, expression) {
 function emitContextSurfaceDenied(sessionId, surface, refKind) {
   const descriptor = contextSurfaceDescriptor(surface, refKind, sessionId, '"不应出现"');
   const toolCallId = `call-ctx-denied-${surface}`;
-  const reason = "生成界面仅在消息流中展示，热点笔记等右侧明细区域由原生组件呈现";
+  const reason = "生成界面仅在消息流中展示，记忆卡片等右侧明细区域由原生组件呈现";
   const presentation = {
     decision: "deny",
     reason,
@@ -1413,34 +1396,33 @@ function emitContextSurfaceDenied(sessionId, surface, refKind) {
 
 function seedContextProjections(sessionId) {
   const created = now();
-  const note = {
-    schema_version: "1", revision_id: "rev-context-3", tenant_id: "t1", session_id: sessionId,
+  const pinnedCard = memoryCardFixture(sessionId, {
+    cardId: "0190f000-0000-7000-8000-0000000000c1",
+    key: "context-goal",
     version: 3,
-    content: {
-      goal: "上下文目标：核对含硫添加剂",
-      hotspots: ["固定热点：配方相容性"],
-      hypotheses: ["上下文假设"],
-      unresolved_questions: ["上下文未决"],
-      retrieval_manual: "上下文检索手册",
-      source_refs: ["raw-ctx-1"],
-    },
-    content_sha256: "h".repeat(64), previous_sha256: null, author_id: "u1",
-    created_at: created, provenance: "agent_summary",
-  };
-  hotNotes.set(sessionId, { schema_version: "1", ok: true, session_id: sessionId, version: 3, note });
-  emit(sessionId, "memory.hot_note.updated", { version: 3, note, provenance: "agent_summary" });
-  const index = {
-    schema_version: "1", index_id: "idx-ctx", tenant_id: "t1", session_id: sessionId,
-    version: 2, idempotency_key: "ctx-secret-key", reason: "上下文记忆原因",
-    summary: "上下文记忆摘要", tags: ["validation"],
-    record_refs: [{ record_id: "raw-ctx-1", kind: "domain.validation.completed", sequence: 1,
-      sha256: "a".repeat(64), role: "member" }],
-    content_sha256: "c".repeat(64), user_id: "u1", actor_id: "main",
-    actor_kind: "main_assistant", actor_role: "member", created_at: created,
-    provenance: "agent_summary",
-  };
-  memoryIndexes.set(sessionId, [index]);
-  emit(sessionId, "memory.index.created", { version: 2, index, provenance: "agent_summary" });
+    kind: "goal",
+    value: "上下文目标：核对含硫添加剂\n固定热点：配方相容性",
+    refs: ["raw-ctx-1"],
+    tags: ["context"],
+    pinned: true,
+  });
+  const unpinnedCard = memoryCardFixture(sessionId, {
+    cardId: "0190f000-0000-7000-8000-0000000000c2",
+    key: "context-memory",
+    version: 1,
+    kind: "note",
+    value: "上下文记忆摘要",
+    refs: ["raw-ctx-1"],
+    tags: ["validation"],
+    pinned: false,
+  });
+  memoryCards.set(sessionId, [pinnedCard, unpinnedCard]);
+  emit(sessionId, "memory.card.written", {
+    tenant_id: "t1", card: pinnedCard, superseded_card_id: null,
+  });
+  emit(sessionId, "memory.card.written", {
+    tenant_id: "t1", card: unpinnedCard, superseded_card_id: null,
+  });
   const teamTask = {
     id: "ctx-task-1", research_task_id: sessionId, parent_task_id: null,
     title: "上下文任务：核对证据", detail: "上下文任务详情", creator_actor_id: "main",
@@ -1814,39 +1796,35 @@ async function runTeamScript(sessionId, runId) {
     actor_id: mate.actor_id, teammate_id: mate.id, summary: "协作者已完成独立调查",
   });
   await delay(40);
-  const note = {
-    schema_version: "1", revision_id: "0190f000-0000-7000-8000-0000000000e2",
-    tenant_id: "t1", session_id: sessionId, version: 2,
-    content: {
-      goal: "核对含硫成膜添加剂与配方相容性",
-      hotspots: ["协作者独立结论：含硫添加剂 A 更稳定"],
-      hypotheses: ["配方相容性可能受添加剂配比影响"],
-      unresolved_questions: ["最优添加比例？"],
-      retrieval_manual: "SELECT 仅作为笔记，不代表原始事实",
-      source_refs: ["r1"],
-    },
-    content_sha256: "b".repeat(64), previous_sha256: "a".repeat(64),
-    author_id: "u1", created_at: now(), provenance: "agent_summary",
-  };
-  hotNotes.set(sessionId, {
-    schema_version: "1", ok: true, session_id: sessionId, version: 2, note,
+  const goalCard = memoryCardFixture(sessionId, {
+    cardId: "0190f000-0000-7000-8000-0000000000e2",
+    key: "goal/collaboration",
+    version: 2,
+    kind: "goal",
+    value: "核对含硫成膜添加剂与配方相容性",
+    refs: ["r1"],
+    tags: ["team"],
+    pinned: true,
   });
-  emit(sessionId, "memory.hot_note.updated", { version: 2, note, provenance: "agent_summary" });
+  memoryCards.set(sessionId, [goalCard]);
+  emit(sessionId, "memory.card.written", {
+    tenant_id: "t1", card: goalCard, superseded_card_id: null,
+  });
   await delay(30);
-  const index = {
-    schema_version: "1", index_id: "idx-1", tenant_id: "t1", session_id: sessionId,
-    version: 1, idempotency_key: "idx-key-1", reason: "保存确定性核验与团队独立结论",
-    summary: "主助手摘要：核验通过，协作者发现含硫添加剂 A 更稳定", tags: ["validation", "team"],
-    record_refs: [{
-      record_id: "r1", kind: "domain.validation.completed", sequence: 1,
-      sha256: "a".repeat(64), role: "member",
-    }],
-    content_sha256: "c".repeat(64), user_id: "u1", actor_id: "main",
-    actor_kind: "main_assistant", actor_role: "member", created_at: now(),
-    provenance: "agent_summary",
-  };
-  memoryIndexes.set(sessionId, [index]);
-  emit(sessionId, "memory.index.created", { version: 1, index, provenance: "agent_summary" });
+  const noteCard = memoryCardFixture(sessionId, {
+    cardId: "0190f000-0000-7000-8000-0000000000e3",
+    key: "note/team-summary",
+    version: 1,
+    kind: "note",
+    value: "主助手摘要：核验通过，协作者发现含硫添加剂 A 更稳定",
+    refs: ["r1"],
+    tags: ["validation", "team"],
+    pinned: false,
+  });
+  memoryCards.set(sessionId, [...(memoryCards.get(sessionId) || []), noteCard]);
+  emit(sessionId, "memory.card.written", {
+    tenant_id: "t1", card: noteCard, superseded_card_id: null,
+  });
   rawArchiveRecords.set(sessionId, [
     ...(rawArchiveRecords.get(sessionId) || []),
     rawRecord("r3", sessionId, 3, "collaboration.message", {
@@ -1858,7 +1836,7 @@ async function runTeamScript(sessionId, runId) {
     last_sequence: 3, anomaly_count: 0, pending_count: 0, limited_count: 0,
     object_incomplete: false, historical_limited: false,
   });
-  const text = "团队已返回独立结论，已更新热点笔记与语义索引。";
+  const text = "团队已返回独立结论，已更新记忆卡片。";
   emit(sessionId, "message.completed", {
     run_id: runId, tenant_id: "t1", actor_kind: "main_assistant", actor_id: "main",
     content: [{ type: "text", text }], status: "completed",
@@ -2020,23 +1998,6 @@ function findSession(id) {
   return sessions.get(id) || null;
 }
 
-function incomingHandoff(sessionId) {
-  return (
-    handoffs.find((item) => item.to_session_id === sessionId && item.status === "confirmed") ||
-    null
-  );
-}
-
-function handoffContext(sessionId) {
-  const handoff = incomingHandoff(sessionId);
-  if (!handoff) return { handoff: null, artifacts: [] };
-  const sourceArtifacts = artifacts.get(handoff.from_session_id) || [];
-  const referenced = handoff.artifact_refs
-    .map((ref) => sourceArtifacts.find((item) => item.id === ref))
-    .filter(Boolean);
-  return { handoff, artifacts: referenced };
-}
-
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, `http://127.0.0.1:${PORT}`);
   const path = url.pathname;
@@ -2096,7 +2057,6 @@ const server = http.createServer(async (req, res) => {
     const body = await readBody(req);
     const created = createSessionRecord({
       kind: "research_task",
-      stage: null,
       title: body.title || "新会话",
     });
     return sendJson(res, 201, { session: created });
@@ -2162,8 +2122,8 @@ const server = http.createServer(async (req, res) => {
     if (method === "GET" && rest === "confirmations") {
       return sendJson(res, 200, { confirmations: pendingConfirmations.get(sessionId) || [] });
     }
-    if (method === "GET" && rest === "memory-indexes") {
-      return sendJson(res, 200, { indexes: memoryIndexes.get(sessionId) || [] });
+    if (method === "GET" && rest === "memory-cards") {
+      return sendJson(res, 200, memoryCardList(sessionId));
     }
     if (method === "GET" && rest === "raw-records") {
       return sendJson(res, 200, {
@@ -2186,9 +2146,6 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { messages: messages.get(sessionId) || [] });
     }
     if (method === "POST" && rest === "messages") {
-      if (session.kind === "legacy_stage") {
-        return sendJson(res, 409, { code: "CONFLICT", message: "historical stage session is read-only" });
-      }
       const body = await readBody(req);
       const text = String(body.content || "");
       const message = appendUserMessage(sessionId, text);
@@ -2278,19 +2235,10 @@ const server = http.createServer(async (req, res) => {
         void runDenyScript(sessionId, runId);
       } else if (text.includes("修订")) {
         void runSimpleReplyScript(sessionId, runId, "已根据新增约束修订同一研发任务的计划。");
-      } else if (session.kind === "research_task") {
-        void runEscalateScript(sessionId, runId);
       } else {
-        void runSimpleReplyScript(sessionId, runId, "已根据交接文档开始配方筛查。");
+        void runEscalateScript(sessionId, runId);
       }
       return;
-    }
-    if (method === "GET" && rest === "hot-note") {
-      return sendJson(res, 200, hotNote(sessionId));
-    }
-    if (method === "GET" && rest === "hot-note/history") {
-      const current = hotNote(sessionId);
-      return sendJson(res, 200, { ...current, versions: current.note ? [current.note] : [], note: undefined });
     }
     if (method === "GET" && rest === "events") {
       res.writeHead(200, {
@@ -2327,9 +2275,6 @@ const server = http.createServer(async (req, res) => {
       if (!artifact) {
         return sendJson(res, 404, { code: "NOT_FOUND", message: "artifact not found" });
       }
-      if (session.kind === "legacy_stage") {
-        return sendJson(res, 409, { code: "CONFLICT", message: "historical stage session is read-only" });
-      }
       if (body.action === "edit") {
         const revision = {
           ...artifact,
@@ -2348,22 +2293,6 @@ const server = http.createServer(async (req, res) => {
       if (body.action === "reject") artifact.status = "rejected";
       artifact.updated_at = now();
       return sendJson(res, 200, { artifact });
-    }
-    if (method === "GET" && rest === "handoffs") {
-      const outgoing = handoffs.filter((item) => item.from_session_id === sessionId);
-      return sendJson(res, 200, { handoffs: outgoing, incoming: incomingHandoff(sessionId) });
-    }
-    if (method === "GET" && rest === "handoff-context") {
-      return sendJson(res, 200, handoffContext(sessionId));
-    }
-    if (method === "POST" && rest === "handoff/drafts") {
-      return sendJson(res, 409, { code: "CONFLICT", message: "handoffs are not available" });
-    }
-    if (method === "POST" && rest.match(/^handoffs\/([^/]+)\/confirm$/)) {
-      return sendJson(res, 409, { code: "CONFLICT", message: "handoffs are not available" });
-    }
-    if (method === "POST" && rest === "handoff/retry") {
-      return sendJson(res, 409, { code: "CONFLICT", message: "historical stage session is read-only" });
     }
     if (method === "PATCH" && rest === "review-mode") {
       const body = await readBody(req);
