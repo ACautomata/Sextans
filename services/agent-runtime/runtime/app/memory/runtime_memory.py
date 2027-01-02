@@ -64,7 +64,8 @@ class RuntimeMemory:
     ) -> RuntimeMemory:
         tokenizer = tokenizer if tokenizer is not None else CjkBigramTokenizer()
         policy = MemoryAccessPolicy()
-        access = MemoryAccess(PostgresTaskAccessReader(pool), policy)
+        task_access = PostgresTaskAccessReader(pool)
+        access = MemoryAccess(task_access, policy)
         cards = PostgresMemoryCardRepository(pool, tokenizer)
         archive = PostgresMemoryArchiveRepository(archive_pool, tokenizer)
         l0 = MemoryL0Layout(max_tokens=l0_max_tokens)
@@ -78,7 +79,7 @@ class RuntimeMemory:
             ledger,
             query,
             MemoryL0Reader(cards, l0),
-            MemoryCardPanel(cards),
+            MemoryCardPanel(cards, task_access),
         )
 
     async def search(self, context: ToolContext, args: dict[str, Any]) -> dict[str, Any]:
