@@ -463,10 +463,14 @@ class DjangoEventRepository:
             goal = Goal.objects.filter(
                 session=task, status__in=["paused", "blocked", "waiting", "running"]
             ).first()
-            if goal and (
-                goal.status in {"paused", "blocked"}
-                or goal.safety.get("retry_at", 0) > clock.CLOCK.timestamp()
-            ):
+            held = bool(
+                goal
+                and (
+                    goal.status in {"paused", "blocked"}
+                    or goal.safety.get("retry_at", 0) > clock.CLOCK.timestamp()
+                )
+            )
+            if held:
                 receipts = [
                     item for item in receipts if item.event.event_type == "user.message.received"
                 ]
@@ -492,7 +496,7 @@ class DjangoEventRepository:
                 if {item["operation_id"] for item in pending} == set(matches.values()):
                     selected.extend(matches)
             if not selected:
-                return DispatchDecision(run_id=run_id)
+                return DispatchDecision(run_id=run_id, deferred=held)
             if goal and goal.status == "waiting" and any(
                 receipt.event_id in selected and (
                     MainRunPolicy.matching_wait(pending, self._envelope(receipt.event))
