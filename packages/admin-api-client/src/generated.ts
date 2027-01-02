@@ -79,6 +79,8 @@ export interface components {
       visibility: components["schemas"]["VisibilityEnum"];
     };
     "AdminDocument": {
+      archive_filename: string | null;
+      archive_path: string | null;
       corpus_id: string;
       created_at: string | null;
       document_id: string;
