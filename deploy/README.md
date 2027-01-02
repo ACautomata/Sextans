@@ -392,7 +392,7 @@ cd "<install-dir>" && ./deploy/upgrade/upgrade.sh --package /path/to/sextans-off
 ## 记忆
 
 - agent-runtime 拥有独立的 `runtime_memory` schema（角色 `agent_runtime` 独占，运行时由 runtime 迁移器创建与升级），内建 `memory_search`、`memory_read`、`memory_query`、`memory_write`、`memory_forget` 五个 session-scoped 记忆卡片工具；L2 复用现有原始运行记录，不复制、不引入 embedding。不存在独立的 memory MCP 服务、独立的记忆 schema / scope 或旧的热点笔记 / 记忆索引工具。
-- 记忆卡片写入必须带 refs 且引用当前会话可见的完整原始记录；同 key 再写把旧卡片标 superseded 而不删除；`memory_forget` 写墓碑，之后不再检索、返回或注入。active 且 pinned 的卡片在每次模型调用前只读自动注入（按 kind 再按 key 排序），总量超过 2000 token 预算时 `memory_write` 拒绝写入。
+- 记忆卡片写入必须带 refs 且引用当前会话可见的完整原始记录；同 key 再写把旧卡片标 superseded 而不删除；`memory_forget` 写墓碑，之后不再检索、返回或注入。active 且 pinned 的卡片在每次模型调用前只读自动注入（按 kind 再按 key 排序）；L0 只读注入的 token 预算由 `MEMORY_L0_MAX_TOKENS` 配置（正整数，默认 `2000`，compose 直接注入 `agent-runtime`，写入时校验、不在注入时截断），pinned 卡片总量超过该预算时 `memory_write` 拒绝写入。
 - 每次卡片变更产生 `memory.card.written` / `memory.card.tombstoned` 事件供审计与面板消费；上下文面板经 runtime internal API 读取记忆卡片（控制面 `GET /api/sessions/<id>/memory-cards`），权限复用研发任务访问策略。
 
 ## 数值计算、实验规划 MCP 与 solver-worker 沙箱（#194 / ADR-0010 / ADR-0017）

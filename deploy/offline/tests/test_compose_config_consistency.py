@@ -363,6 +363,7 @@ class TestComposeConfigConsistency:
         assert env["TOOL_RESULT_SESSION_MAX_CHARS"] == (
             "${TOOL_RESULT_SESSION_MAX_CHARS:-256000}"
         )
+        assert env["MEMORY_L0_MAX_TOKENS"] == "${MEMORY_L0_MAX_TOKENS:-2000}"
         for name in ("knowledge", "knowledge-ingest"):
             assert (
                 services[name]["environment"]["LLM_MAX_OUTPUT_TOKENS"]
@@ -377,6 +378,7 @@ class TestComposeConfigConsistency:
             "TOOL_OUTPUT_MAX_CHARS=12000",
             "TOOL_RESULT_CHECKPOINT_MAX_CHARS=64000",
             "TOOL_RESULT_SESSION_MAX_CHARS=256000",
+            "MEMORY_L0_MAX_TOKENS=2000",
             "checkpoint_result_limit",
             "checkpoint_session_limit",
             "o200k_base",
@@ -413,6 +415,9 @@ class TestComposeConfigConsistency:
             "TOOL_CALL_COMPLETED",
         ):
             assert expected in adr_text, expected
+
+        deploy_readme = (ROOT / "deploy/README.md").read_text(encoding="utf-8")
+        assert "MEMORY_L0_MAX_TOKENS" in deploy_readme
 
         provider_readme = (ROOT / "packages/llm-provider/README.md").read_text(encoding="utf-8")
         assert "LLM_MAX_OUTPUT_TOKENS" in provider_readme
