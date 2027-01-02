@@ -1,0 +1,451 @@
+from __future__ import annotations
+
+import base64
+import json
+from datetime import UTC, datetime
+from pathlib import Path
+from uuid import UUID, uuid4
+
+import httpx
+import pytest
+from adapter.db.identity.models import AdminAccount as AdminAccountRow
+from adapter.db.identity.models import Tenant as TenantRow
+from adapter.db.identity.models import User as UserRow
+from adapter.db.session.models import AuditLog as AuditLogRow
+from adapter.knowledge.ingestion_client import HttpKnowledgeIngestionGateway
+from django.conf import settings
+from django.contrib.auth.hashers import make_password
+from django.core.files.uploadedfile import SimpleUploadedFile
+from django.test import Client, override_settings
+from sextans.common import InternalToken
+
+ADMIN_PASSWORD = "Sextans-Admin-Portrait-2026"
+MARKDOWN = "# 中试报告\n\n## 1 结论\n\n磷酸锰铁锂正极材料。\n".encode()
+
+
+class FakeKnowledgeService:
+    """In-memory stand-in for the knowledge service internal HTTP API."""
+
+    def __init__(self, secret: str, scope: str = "knowledge:ingest") -> None:
+        self.secret = secret
+        self.scope = scope
+        self.requests: list[dict] = []
+        self.corpora: dict[str, dict] = {}
+        self.documents: dict[str, list[dict]] = {}
+        self.claims: dict | None = None
+        self.failure: Exception | None = None
+        self.error_response: httpx.Response | None = None
+
+    def handler(self, request: httpx.Request) -> httpx.Response:
+        self.requests.append(
+            {
+                "method": request.method,
+                "path": request.url.path,
+                "query": dict(request.url.params),
+                "headers": dict(request.headers),
+                "json": self._json_body(request),
+            }
+        )
+        if self.failure is not None:
+            raise self.failure
+        if self.error_response is not None:
+            return self.error_response
+        token = request.headers.get("authorization", "").removeprefix("Bearer ")
+        self.claims = InternalToken.verify(
+            token, secret=self.secret, required_scope=self.scope
+        )
+        tenant_id = self.claims["tenant_id"]
+        if request.method == "GET" and request.url.path == "/internal/corpora":
+            return httpx.Response(
+                200,
+                json={
+                    "corpora": [
+                        corpus
+                        for corpus in self.corpora.values()
+                        if corpus["tenant_id"] == tenant_id
+                    ]
+                },
+            )
+        if request.method == "GET" and request.url.path == "/internal/documents":
+            corpus_id = request.url.params.get("corpus_id", "")
+            return httpx.Response(200, json={"documents": self.documents.get(corpus_id, [])})
+        if request.method == "POST" and request.url.path == "/internal/documents":
+            payload = self._json_body(request)
+            corpus = self.resolve_corpus(tenant_id, payload["corpus"])
+            created = [self.register_document(item) for item in payload["documents"]]
+            return httpx.Response(200, json={"corpus": corpus, "documents": created})
+        return httpx.Response(404, json={"code": "NOT_FOUND", "message": "not found"})
+
+    def resolve_corpus(self, tenant_id: str, requested: dict) -> dict:
+        corpus_id = requested.get("corpus_id")
+        if corpus_id:
+            return self.corpora[corpus_id]
+        corpus_id = str(uuid4())
+        corpus = {
+            "tenant_id": tenant_id,
+            "corpus_id": corpus_id,
+            "name": requested["name"],
+            "source_type": "internal_report",
+            "visibility": requested.get("visibility", "tenant"),
+            "allowed_roles": list(requested.get("allowed_roles") or []),
+            "document_count": 0,
+        }
+        self.corpora[corpus_id] = corpus
+        return {key: value for key, value in corpus.items() if key != "tenant_id"}
+
+    def register_document(self, item: dict) -> dict:
+        document_id = str(uuid4())
+        title = item.get("title") or Path(item["filename"]).stem
+        entry = {
+            "document_id": document_id,
+            "title": title,
+            "filename": item["filename"],
+            "status": "pending",
+            "reason": None,
+            "version": 1,
+        }
+        return entry
+
+    def seed_corpus(
+        self, *, name: str = "内部报告库", source_type: str = "internal_report"
+    ) -> dict:
+        corpus_id = str(uuid4())
+        return {
+            "tenant_id": None,
+            "corpus_id": corpus_id,
+            "name": name,
+            "source_type": source_type,
+            "visibility": "tenant",
+            "allowed_roles": [],
+            "document_count": 0,
+        }
+
+    @staticmethod
+    def _json_body(request: httpx.Request) -> dict | None:
+        if not request.content:
+            return None
+        if request.headers.get("content-type", "").startswith("application/json"):
+            return json.loads(request.content)
+        return None
+
+
+class TestAdminDocumentsApi:
+    @pytest.fixture(autouse=True)
+    def knowledge(self, monkeypatch):
+        fake = FakeKnowledgeService(secret=settings.INTERNAL_JWT_SECRET)
+        client = httpx.Client(transport=httpx.MockTransport(fake.handler))
+        monkeypatch.setattr(HttpKnowledgeIngestionGateway, "_shared_client", client)
+        yield fake
+        client.close()
+
+    def create_tenant(self, *, status: str = "active", name: str = "演示租户") -> TenantRow:
+        return TenantRow.objects.using("default").create(
+            name=name, slug=f"demo-{uuid4().hex[:8]}", status=status
+        )
+
+    def create_admin(self, username: str = "admin") -> AdminAccountRow:
+        return AdminAccountRow.objects.using("default").create(
+            username=username, password_hash=make_password(ADMIN_PASSWORD)
+        )
+
+    def login_admin(self, username: str = "admin") -> Client:
+        client = Client()
+        response = client.post(
+            "/api/admin/login",
+            data=json.dumps({"username": username, "password": ADMIN_PASSWORD}),
+            content_type="application/json",
+        )
+        assert response.status_code == 200
+        return client
+
+    def upload(
+        self,
+        client: Client,
+        *,
+        tenant_id: UUID,
+        filename: str = "report.md",
+        content: bytes = MARKDOWN,
+        **fields,
+    ):
+        data = {"tenant_id": str(tenant_id), **{k: v for k, v in fields.items() if v is not None}}
+        data["file"] = SimpleUploadedFile(filename, content, content_type="text/markdown")
+        return client.post("/api/admin/documents", data=data)
+
+    def seed_corpus_for(self, fake: FakeKnowledgeService, tenant: TenantRow, **kwargs) -> dict:
+        corpus = fake.seed_corpus(**kwargs)
+        corpus["tenant_id"] = str(tenant.id)
+        fake.corpora[corpus["corpus_id"]] = corpus
+        return corpus
+
+    @pytest.mark.django_db(databases=["default", "session"])
+    def test_admin_lists_tenants_corpora_and_documents_with_status_and_failure_reason(
+        self, knowledge: FakeKnowledgeService
+    ) -> None:
+        active = self.create_tenant(name="示例电池材料有限公司")
+        self.create_tenant(name="已停用租户", status="suspended")
+        admin = self.create_admin()
+        corpus = self.seed_corpus_for(knowledge, active)
+        knowledge.documents[corpus["corpus_id"]] = [
+            {
+                "document_id": str(uuid4()),
+                "corpus_id": corpus["corpus_id"],
+                "title": "中试报告",
+                "filename": "report.pdf",
+                "status": "failed",
+                "error": "不支持的文档格式：pdf",
+                "version": 1,
+                "created_at": datetime.now(UTC).isoformat(),
+                "updated_at": datetime.now(UTC).isoformat(),
+            }
+        ]
+        client = self.login_admin()
+        assert Client().get("/api/admin/tenants").status_code == 401
+        assert Client().get("/api/admin/corpora").status_code == 401
+        assert Client().get("/api/admin/documents").status_code == 401
+
+        tenants = client.get("/api/admin/tenants")
+        assert tenants.status_code == 200
+        assert tenants.json() == {
+            "tenants": [{"id": str(active.id), "name": active.name, "slug": active.slug}]
+        }
+
+        corpora = client.get(f"/api/admin/corpora?tenant_id={active.id}")
+        assert corpora.status_code == 200
+        assert corpora.json()["corpora"] == [
+            {
+                "corpus_id": corpus["corpus_id"],
+                "name": corpus["name"],
+                "source_type": "internal_report",
+                "visibility": "tenant",
+                "allowed_roles": [],
+                "document_count": 0,
+            }
+        ]
+        assert knowledge.claims is not None
+        assert knowledge.claims["tenant_id"] == str(active.id)
+        assert knowledge.claims["user_id"] == str(admin.id)
+        assert knowledge.claims["scope"] == "knowledge:ingest"
+
+        documents = client.get(
+            f"/api/admin/documents?tenant_id={active.id}&corpus_id={corpus['corpus_id']}"
+        )
+        assert documents.status_code == 200
+        listing = documents.json()["documents"]
+        assert listing[0]["filename"] == "report.pdf"
+        assert listing[0]["status"] == "failed"
+        assert listing[0]["error"] == "不支持的文档格式：pdf"
+        assert knowledge.requests[-1]["path"] == "/internal/documents"
+        assert knowledge.requests[-1]["query"] == {"corpus_id": corpus["corpus_id"]}
+
+    @pytest.mark.django_db(databases=["default", "session"])
+    def test_admin_uploads_single_document_into_existing_corpus(
+        self, knowledge: FakeKnowledgeService
+    ) -> None:
+        tenant = self.create_tenant()
+        admin = self.create_admin()
+        corpus = self.seed_corpus_for(knowledge, tenant)
+        client = self.login_admin()
+
+        response = self.upload(
+            client,
+            tenant_id=tenant.id,
+            corpus_id=corpus["corpus_id"],
+            title="中试报告",
+            filename="report.md",
+            content=MARKDOWN,
+        )
+        assert response.status_code == 200
+        body = response.json()
+        assert body["corpus"]["corpus_id"] == corpus["corpus_id"]
+        assert body["documents"][0]["title"] == "中试报告"
+        assert body["documents"][0]["filename"] == "report.md"
+        assert body["documents"][0]["status"] == "pending"
+
+        sent = knowledge.requests[-1]
+        assert sent["method"] == "POST"
+        assert sent["path"] == "/internal/documents"
+        assert knowledge.claims is not None
+        assert knowledge.claims["tenant_id"] == str(tenant.id)
+        assert knowledge.claims["user_id"] == str(admin.id)
+        assert sent["json"]["corpus"] == {"corpus_id": corpus["corpus_id"]}
+        assert sent["json"]["documents"] == [
+            {
+                "filename": "report.md",
+                "title": "中试报告",
+                "content_base64": base64.b64encode(MARKDOWN).decode("ascii"),
+                "metadata": {},
+            }
+        ]
+        audit = AuditLogRow.objects.using("session").filter(action="admin.document_ingested")
+        assert audit.count() == 1
+        assert audit.first().actor_id == admin.id
+        assert audit.first().tenant_id == tenant.id
+
+    @pytest.mark.django_db(databases=["default", "session"])
+    def test_admin_creates_new_internal_report_corpus_with_visibility_and_allowed_roles(
+        self, knowledge: FakeKnowledgeService
+    ) -> None:
+        tenant = self.create_tenant()
+        self.create_admin()
+        client = self.login_admin()
+
+        response = self.upload(
+            client,
+            tenant_id=tenant.id,
+            corpus_name="企业研发报告",
+            visibility="restricted",
+            allowed_roles=["member"],
+            filename="report.docx",
+            content=b"%PDF-1.4 fake docx bytes",
+        )
+        assert response.status_code == 200
+        body = response.json()
+        assert body["corpus"]["name"] == "企业研发报告"
+        assert body["corpus"]["source_type"] == "internal_report"
+        assert body["corpus"]["visibility"] == "restricted"
+        assert body["corpus"]["allowed_roles"] == ["member"]
+        assert knowledge.requests[-1]["json"]["corpus"] == {
+            "name": "企业研发报告",
+            "visibility": "restricted",
+            "allowed_roles": ["member"],
+        }
+
+    @pytest.mark.django_db(databases=["default", "session"])
+    def test_unsupported_format_is_rejected_with_reason_without_calling_knowledge(
+        self, knowledge: FakeKnowledgeService
+    ) -> None:
+        tenant = self.create_tenant()
+        self.create_admin()
+        client = self.login_admin()
+
+        response = self.upload(
+            client,
+            tenant_id=tenant.id,
+            corpus_name="企业研发报告",
+            filename="notes.txt",
+            content=b"plain text",
+        )
+        assert response.status_code == 400
+        assert response.json()["code"] == "INVALID_INPUT"
+        assert "不支持的文件格式：.txt" in response.json()["message"]
+        assert "PDF" in response.json()["message"]
+        assert knowledge.requests == []
+
+    @pytest.mark.django_db(databases=["default", "session"])
+    @override_settings(ADMIN_DOCUMENT_MAX_BYTES=8)
+    def test_oversized_document_is_rejected_with_reason(
+        self, knowledge: FakeKnowledgeService
+    ) -> None:
+        tenant = self.create_tenant()
+        self.create_admin()
+        client = self.login_admin()
+
+        response = self.upload(
+            client, tenant_id=tenant.id, corpus_name="新库", content=b"0123456789"
+        )
+        assert response.status_code == 400
+        assert response.json()["code"] == "INVALID_INPUT"
+        assert "文件大小超过上限" in response.json()["message"]
+        assert knowledge.requests == []
+
+    @pytest.mark.django_db(databases=["default", "session"])
+    def test_upload_validates_corpus_selection_roles_and_tenant_ownership(
+        self, knowledge: FakeKnowledgeService
+    ) -> None:
+        tenant = self.create_tenant()
+        suspended = self.create_tenant(name="停用租户", status="suspended")
+        self.create_admin()
+        client = self.login_admin()
+
+        neither = self.upload(client, tenant_id=tenant.id)
+        assert neither.status_code == 400
+        assert neither.json()["code"] == "INVALID_INPUT"
+
+        both = self.upload(
+            client,
+            tenant_id=tenant.id,
+            corpus_id=str(uuid4()),
+            corpus_name="新库",
+        )
+        assert both.status_code == 400
+
+        restricted_without_roles = self.upload(
+            client,
+            tenant_id=tenant.id,
+            corpus_name="新库",
+            visibility="restricted",
+        )
+        assert restricted_without_roles.status_code == 400
+        assert "允许角色" in restricted_without_roles.json()["message"]
+
+        invalid_role = self.upload(
+            client,
+            tenant_id=tenant.id,
+            corpus_name="新库",
+            visibility="restricted",
+            allowed_roles=["auditor"],
+        )
+        assert invalid_role.status_code == 400
+
+        unknown_tenant = self.upload(client, tenant_id=uuid4(), corpus_name="新库")
+        assert unknown_tenant.status_code == 404
+        assert unknown_tenant.json()["code"] == "NOT_FOUND"
+
+        suspended_tenant = self.upload(client, tenant_id=suspended.id, corpus_name="新库")
+        assert suspended_tenant.status_code == 404
+        assert knowledge.requests == []
+
+    @pytest.mark.django_db(databases=["default", "session"])
+    def test_knowledge_failures_surface_as_upstream_unavailable(
+        self, knowledge: FakeKnowledgeService
+    ) -> None:
+        tenant = self.create_tenant()
+        self.create_admin()
+        client = self.login_admin()
+
+        knowledge.failure = httpx.ConnectError("connection refused")
+        unreachable = self.upload(client, tenant_id=tenant.id, corpus_name="新库")
+        assert unreachable.status_code == 503
+        assert unreachable.json()["code"] == "UPSTREAM_UNAVAILABLE"
+
+        knowledge.failure = None
+        knowledge.error_response = httpx.Response(
+            500, json={"code": "UPSTREAM_UNAVAILABLE", "message": "knowledge down"}
+        )
+        broken = self.upload(client, tenant_id=tenant.id, corpus_name="新库")
+        assert broken.status_code == 503
+
+    @pytest.mark.django_db(databases=["default", "session"])
+    def test_knowledge_validation_rejection_is_surfaced_with_reason(
+        self, knowledge: FakeKnowledgeService
+    ) -> None:
+        tenant = self.create_tenant()
+        self.create_admin()
+        client = self.login_admin()
+        knowledge.error_response = httpx.Response(
+            400, json={"code": "INVALID_INPUT", "message": "不支持的文档格式：txt"}
+        )
+
+        response = self.upload(client, tenant_id=tenant.id, corpus_name="新库")
+        assert response.status_code == 400
+        assert response.json()["code"] == "INVALID_INPUT"
+        assert response.json()["message"] == "不支持的文档格式：txt"
+
+    @pytest.mark.django_db(databases=["default", "session"])
+    def test_workbench_session_cannot_upload_documents(self) -> None:
+        tenant = self.create_tenant()
+        UserRow.objects.using("default").create(
+            tenant=tenant,
+            username="demo",
+            role="member",
+            password_hash=make_password("demo-password-2026"),
+        )
+        member = Client()
+        login = member.post(
+            "/api/auth/login",
+            data=json.dumps({"username": "demo", "password": "demo-password-2026"}),
+            content_type="application/json",
+        )
+        assert login.status_code == 200
+        response = self.upload(member, tenant_id=tenant.id, corpus_name="新库")
+        assert response.status_code == 401

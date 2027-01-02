@@ -23,6 +23,12 @@ from application.artifact.model import (
 from application.audit.model import AuditForbidden
 from application.compaction.model import InvalidCompactionSettings
 from application.identity.model import AccountLocked, InvalidCredentials
+from application.ingestion.model import (
+    CorpusNotFound,
+    InvalidEnterpriseDocument,
+    KnowledgeIngestionUnavailable,
+    TenantNotFound,
+)
 from application.session.confirmation import ConfirmationOutsideTask
 from application.session.model import (
     InterruptNotPending,
@@ -154,6 +160,21 @@ class ApiExceptionHandler:
         if isinstance(exc, InvalidCompactionSettings):
             return ApiErrorResponse.build(
                 ErrorCode.INVALID_INPUT, str(exc), status.HTTP_400_BAD_REQUEST, request
+            )
+        if isinstance(exc, InvalidEnterpriseDocument):
+            return ApiErrorResponse.build(
+                ErrorCode.INVALID_INPUT, exc.message, status.HTTP_400_BAD_REQUEST, request
+            )
+        if isinstance(exc, (TenantNotFound, CorpusNotFound)):
+            return ApiErrorResponse.build(
+                ErrorCode.NOT_FOUND, exc.message, status.HTTP_404_NOT_FOUND, request
+            )
+        if isinstance(exc, KnowledgeIngestionUnavailable):
+            return ApiErrorResponse.build(
+                ErrorCode.UPSTREAM_UNAVAILABLE,
+                exc.message,
+                status.HTTP_503_SERVICE_UNAVAILABLE,
+                request,
             )
         if isinstance(exc, RuntimeRateLimited):
             response = ApiErrorResponse.build(

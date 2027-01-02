@@ -11,7 +11,12 @@ from application.compaction.model import (
     CompactionSetting,
     ContextBudget,
 )
-from application.identity.model import User
+from application.identity.model import Tenant, User
+from application.ingestion.model import (
+    CorpusSummary,
+    DocumentSummary,
+    RegisteredDocument,
+)
 from application.session.model import Message, Session
 
 
@@ -33,6 +38,42 @@ class ApiPayloadSerializer:
             "username": admin.username,
             "email": admin.email,
             "display_name": admin.display_name,
+        }
+
+    def admin_tenant(self, tenant: Tenant) -> dict:
+        return {"id": str(tenant.id), "name": tenant.name, "slug": tenant.slug}
+
+    def corpus_summary(self, corpus: CorpusSummary) -> dict:
+        return {
+            "corpus_id": str(corpus.corpus_id),
+            "name": corpus.name,
+            "source_type": corpus.source_type,
+            "visibility": corpus.visibility,
+            "allowed_roles": list(corpus.allowed_roles),
+            "document_count": corpus.document_count,
+        }
+
+    def document_summary(self, document: DocumentSummary) -> dict:
+        return {
+            "document_id": str(document.document_id),
+            "corpus_id": str(document.corpus_id),
+            "title": document.title,
+            "filename": document.filename,
+            "status": document.status,
+            "error": document.error,
+            "version": document.version,
+            "created_at": document.created_at.isoformat() if document.created_at else None,
+            "updated_at": document.updated_at.isoformat() if document.updated_at else None,
+        }
+
+    def registered_document(self, document: RegisteredDocument) -> dict:
+        return {
+            "document_id": str(document.document_id),
+            "title": document.title,
+            "filename": document.filename,
+            "status": document.status,
+            "reason": document.reason,
+            "version": document.version,
         }
 
     def session(self, session: Session) -> dict:

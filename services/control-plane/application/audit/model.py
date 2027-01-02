@@ -50,6 +50,7 @@ class AuditAction(StrEnum):
     SKILL_DEACTIVATED = "skill.deactivated"
     PERMISSION_DENIED = "permission.denied"
     ADMIN_AUDIT_VIEWED = "admin.audit_viewed"
+    DOCUMENT_INGESTED = "admin.document_ingested"
 
 
 @dataclass(frozen=True)

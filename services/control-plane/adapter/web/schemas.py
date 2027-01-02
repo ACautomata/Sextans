@@ -55,6 +55,77 @@ class AdminBootstrapEnvelopeSerializer(serializers.Serializer):
     admin = AdminSerializer()
 
 
+class AdminTenantSerializer(serializers.Serializer):
+    id = serializers.CharField()
+    name = serializers.CharField()
+    slug = serializers.CharField()
+
+
+class AdminTenantsEnvelopeSerializer(serializers.Serializer):
+    tenants = AdminTenantSerializer(many=True)
+
+
+class AdminCorpusSerializer(serializers.Serializer):
+    corpus_id = serializers.CharField()
+    name = serializers.CharField()
+    source_type = serializers.ChoiceField(
+        choices=["literature", "patent", "internal_report"]
+    )
+    visibility = serializers.ChoiceField(choices=["tenant", "restricted"])
+    allowed_roles = serializers.ListField(child=serializers.CharField())
+    document_count = serializers.IntegerField()
+
+
+class AdminCorporaEnvelopeSerializer(serializers.Serializer):
+    corpora = AdminCorpusSerializer(many=True)
+
+
+class AdminDocumentSerializer(serializers.Serializer):
+    document_id = serializers.CharField()
+    corpus_id = serializers.CharField()
+    title = serializers.CharField()
+    filename = serializers.CharField()
+    status = serializers.ChoiceField(
+        choices=["pending", "parsed", "indexed", "failed", "archived"]
+    )
+    error = serializers.CharField(allow_null=True)
+    version = serializers.IntegerField()
+    created_at = serializers.DateTimeField(allow_null=True)
+    updated_at = serializers.DateTimeField(allow_null=True)
+
+
+class AdminDocumentsEnvelopeSerializer(serializers.Serializer):
+    documents = AdminDocumentSerializer(many=True)
+
+
+class AdminIngestedDocumentSerializer(serializers.Serializer):
+    document_id = serializers.CharField()
+    title = serializers.CharField()
+    filename = serializers.CharField()
+    status = serializers.ChoiceField(choices=["pending", "skipped"])
+    reason = serializers.CharField(allow_null=True)
+    version = serializers.IntegerField()
+
+
+class AdminIngestionRequestSerializer(serializers.Serializer):
+    tenant_id = serializers.UUIDField()
+    corpus_id = serializers.UUIDField(required=False, allow_null=True)
+    corpus_name = serializers.CharField(required=False, allow_blank=True, allow_null=True)
+    visibility = serializers.ChoiceField(
+        choices=["tenant", "restricted"], required=False, default="tenant"
+    )
+    allowed_roles = serializers.ListField(
+        child=serializers.CharField(), required=False
+    )
+    title = serializers.CharField(required=False, allow_blank=True, allow_null=True)
+    file = serializers.FileField()
+
+
+class AdminIngestionEnvelopeSerializer(serializers.Serializer):
+    corpus = AdminCorpusSerializer()
+    documents = AdminIngestedDocumentSerializer(many=True)
+
+
 class ResearchTaskEventRequestSerializer(serializers.Serializer):
     schema_version = serializers.CharField()
     event_id = serializers.CharField()

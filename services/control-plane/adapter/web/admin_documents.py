@@ -1,0 +1,247 @@
+from __future__ import annotations
+
+from uuid import UUID
+
+from application.audit.model import AuditAction
+from application.ingestion.model import (
+    CorpusSelection,
+    DocumentFormatPolicy,
+    DocumentUpload,
+    IngestionReceipt,
+    InvalidEnterpriseDocument,
+)
+from application.ingestion.use_case import (
+    IngestEnterpriseDocuments,
+    ListActiveTenants,
+    ListEnterpriseCorpora,
+    ListEnterpriseDocuments,
+    TenantOwnership,
+)
+from django.conf import settings
+from drf_spectacular.utils import OpenApiParameter, extend_schema
+from rest_framework.permissions import AllowAny
+from rest_framework.response import Response
+from rest_framework.views import APIView
+from sextans.common import Uuid7
+from sextans.contracts import ErrorCode
+
+from adapter.db.tenant_directory import DjangoTenantDirectory
+from adapter.knowledge.ingestion_client import HttpKnowledgeIngestionGateway
+from adapter.web.audit import RequestAudit
+from adapter.web.auth import CsrfEnforcer
+from adapter.web.errors import ApiErrorResponse
+from adapter.web.schemas import (
+    AdminCorporaEnvelopeSerializer,
+    AdminDocumentsEnvelopeSerializer,
+    AdminIngestionEnvelopeSerializer,
+    AdminIngestionRequestSerializer,
+    AdminTenantsEnvelopeSerializer,
+    ErrorResponseSerializer,
+)
+from adapter.web.serializers import ApiSerializer
+
+TENANT_ID_PARAMETER = OpenApiParameter(
+    "tenant_id",
+    OpenApiParameter.QUERY,
+    required=True,
+    description="归属租户编号（管理端只允许操作处于启用状态的租户）。",
+)
+CORPUS_ID_PARAMETER = OpenApiParameter(
+    "corpus_id",
+    OpenApiParameter.QUERY,
+    required=True,
+    description="语料库编号。",
+)
+
+
+class AdminRequestReader:
+    """Parses admin-portal request parameters and uploads into ingestion inputs."""
+
+    def request_id(self, request) -> str:
+        return getattr(request, "request_id", None) or str(Uuid7.new())
+
+    def query_uuid(self, request, name: str) -> UUID:
+        return self._uuid(request.query_params.get(name), name)
+
+    def data_uuid(self, data, name: str) -> UUID:
+        return self._uuid(data.get(name), name)
+
+    def optional_data_uuid(self, data, name: str) -> UUID | None:
+        raw = data.get(name)
+        if raw in (None, ""):
+            return None
+        return self._uuid(raw, name)
+
+    def optional_text(self, data, name: str) -> str | None:
+        raw = data.get(name)
+        if raw is None:
+            return None
+        text = str(raw).strip()
+        return text or None
+
+    def roles(self, data) -> tuple[str, ...]:
+        if hasattr(data, "getlist"):
+            raw = data.getlist("allowed_roles")
+        else:
+            raw = data.get("allowed_roles") or []
+        if isinstance(raw, str):
+            raw = [raw]
+        return tuple(str(item).strip() for item in raw if str(item).strip())
+
+    def _uuid(self, raw: object, name: str) -> UUID:
+        if raw in (None, ""):
+            raise InvalidEnterpriseDocument(f"缺少 {name}")
+        try:
+            return UUID(str(raw))
+        except ValueError as exc:
+            raise InvalidEnterpriseDocument(f"{name} 无效") from exc
+
+
+class AdminTenantListView(APIView):
+    """Lists active tenants an administrator can ingest enterprise documents into."""
+
+    admin_view = True
+    authentication_classes = []
+    permission_classes = [AllowAny]
+
+    @extend_schema(responses=AdminTenantsEnvelopeSerializer)
+    def get(self, request):
+        tenants = ListActiveTenants(DjangoTenantDirectory()).execute()
+        return Response({"tenants": [ApiSerializer.admin_tenant(t) for t in tenants]})
+
+
+class AdminCorporaView(APIView):
+    """Lists the corpora of a tenant for the admin portal corpus picker."""
+
+    admin_view = True
+    authentication_classes = []
+    permission_classes = [AllowAny]
+
+    @extend_schema(
+        parameters=[TENANT_ID_PARAMETER],
+        responses={
+            200: AdminCorporaEnvelopeSerializer,
+            400: ErrorResponseSerializer,
+            404: ErrorResponseSerializer,
+            503: ErrorResponseSerializer,
+        },
+    )
+    def get(self, request):
+        reader = AdminRequestReader()
+        tenant_id = reader.query_uuid(request, "tenant_id")
+        corpora = ListEnterpriseCorpora(
+            TenantOwnership(DjangoTenantDirectory()), HttpKnowledgeIngestionGateway()
+        ).execute(
+            tenant_id, request_id=reader.request_id(request), actor_id=request.admin_account.id
+        )
+        return Response({"corpora": [ApiSerializer.corpus_summary(item) for item in corpora]})
+
+
+class AdminDocumentsView(APIView):
+    """Lists documents of a corpus and accepts a single enterprise-document upload."""
+
+    admin_view = True
+    authentication_classes = []
+    permission_classes = [AllowAny]
+
+    @extend_schema(
+        parameters=[TENANT_ID_PARAMETER, CORPUS_ID_PARAMETER],
+        responses={
+            200: AdminDocumentsEnvelopeSerializer,
+            400: ErrorResponseSerializer,
+            404: ErrorResponseSerializer,
+            503: ErrorResponseSerializer,
+        },
+    )
+    def get(self, request):
+        reader = AdminRequestReader()
+        tenant_id = reader.query_uuid(request, "tenant_id")
+        corpus_id = reader.query_uuid(request, "corpus_id")
+        documents = ListEnterpriseDocuments(
+            TenantOwnership(DjangoTenantDirectory()), HttpKnowledgeIngestionGateway()
+        ).execute(
+            tenant_id,
+            corpus_id,
+            request_id=reader.request_id(request),
+            actor_id=request.admin_account.id,
+        )
+        return Response(
+            {"documents": [ApiSerializer.document_summary(item) for item in documents]}
+        )
+
+    @extend_schema(
+        request=AdminIngestionRequestSerializer,
+        responses={
+            200: AdminIngestionEnvelopeSerializer,
+            400: ErrorResponseSerializer,
+            404: ErrorResponseSerializer,
+            503: ErrorResponseSerializer,
+        },
+    )
+    def post(self, request):
+        CsrfEnforcer.enforce(request)
+        reader = AdminRequestReader()
+        data = request.data
+        tenant_id = reader.data_uuid(data, "tenant_id")
+        corpus = CorpusSelection(
+            corpus_id=reader.optional_data_uuid(data, "corpus_id"),
+            name=reader.optional_text(data, "corpus_name"),
+            visibility=reader.optional_text(data, "visibility") or "tenant",
+            allowed_roles=reader.roles(data),
+        )
+        title = reader.optional_text(data, "title")
+        upload_file = request.FILES.get("file")
+        if upload_file is None:
+            return ApiErrorResponse.build(
+                ErrorCode.INVALID_INPUT, "请选择要上传的文档", 400, request
+            )
+        policy = DocumentFormatPolicy(max_bytes=settings.ADMIN_DOCUMENT_MAX_BYTES)
+        filename = str(upload_file.name or "")
+        policy.validate_filename(filename)
+        if upload_file.size is not None:
+            policy.validate_size(upload_file.size)
+        upload = DocumentUpload(filename=filename, content=upload_file.read(), title=title)
+        receipt = IngestEnterpriseDocuments(
+            TenantOwnership(DjangoTenantDirectory()),
+            HttpKnowledgeIngestionGateway(),
+            policy,
+        ).execute(
+            tenant_id,
+            corpus,
+            (upload,),
+            request_id=reader.request_id(request),
+            actor_id=request.admin_account.id,
+        )
+        self._record_audit(request, tenant_id, receipt)
+        return Response(
+            {
+                "corpus": ApiSerializer.corpus_summary(receipt.corpus),
+                "documents": [
+                    ApiSerializer.registered_document(item) for item in receipt.documents
+                ],
+            }
+        )
+
+    def _record_audit(self, request, tenant_id: UUID, receipt: IngestionReceipt) -> None:
+        request_audit = RequestAudit.of(request)
+        if request_audit is None:
+            return
+        request_audit.record(
+            tenant_id=tenant_id,
+            actor_id=request.admin_account.id,
+            action=AuditAction.DOCUMENT_INGESTED,
+            resource_type="corpus",
+            resource_id=receipt.corpus.corpus_id,
+            detail={
+                "corpus_id": str(receipt.corpus.corpus_id),
+                "corpus_name": receipt.corpus.name,
+                "documents": [
+                    {
+                        "document_id": str(item.document_id),
+                        "filename": item.filename,
+                        "status": item.status,
+                    }
+                    for item in receipt.documents
+                ],
+            },
+        )

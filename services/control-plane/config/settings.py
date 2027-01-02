@@ -278,6 +278,14 @@ REST_FRAMEWORK = {
 SPECTACULAR_SETTINGS = {"TITLE": "Sextans Control Plane API", "VERSION": "0.1.0"}
 
 AGENT_RUNTIME_URL = os.environ.get("AGENT_RUNTIME_URL", "http://localhost:8001")
+# Knowledge service internal HTTP API (admin portal document ingestion). The control
+# plane talks to it with an internal JWT (scope KNOWLEDGE_INGEST_SCOPE) and never
+# connects to the knowledge database.
+KNOWLEDGE_INTERNAL_URL = os.environ.get("KNOWLEDGE_INTERNAL_URL", "http://localhost:8004")
+KNOWLEDGE_INGEST_SCOPE = os.environ.get("KNOWLEDGE_INGEST_SCOPE", "knowledge:ingest")
+ADMIN_DOCUMENT_MAX_BYTES = int(
+    os.environ.get("ADMIN_DOCUMENT_MAX_BYTES", str(100 * 1024 * 1024))
+)
 _INTERNAL_JWT_SECRET = os.environ.get("INTERNAL_JWT_SECRET")
 if not _INTERNAL_JWT_SECRET:
     if not DEBUG:
