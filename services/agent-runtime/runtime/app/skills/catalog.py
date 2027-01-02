@@ -13,6 +13,8 @@ from sextans.contracts import (
 )
 from sextans.contracts.goals import GOAL_TOOLS
 
+from runtime.app.memory import names
+
 
 @dataclass(frozen=True)
 class ToolDefinition:
@@ -201,7 +203,7 @@ class ToolCatalog:
                     },
                 ),
                 ToolDefinition(
-                    name="memory_search",
+                    name=names.MEMORY_SEARCH,
                     description=(
                         "在当前研发任务原始记录与 active 记忆卡片中做全文检索，返回片段、"
                         "record_id / sequence / card_id 与来源标记（raw_record 为原始事实、"
@@ -236,7 +238,7 @@ class ToolCatalog:
                     },
                 ),
                 ToolDefinition(
-                    name="memory_read",
+                    name=names.MEMORY_READ,
                     description=(
                         "在当前研发任务原始记录中按 record_id 原样读取单条记录并校验 sha256 "
                         "完整性，或按 start_sequence / end_sequence 读取 sequence 窗口；"
@@ -278,7 +280,7 @@ class ToolCatalog:
                     },
                 ),
                 ToolDefinition(
-                    name="memory_query",
+                    name=names.MEMORY_QUERY,
                     description=(
                         "在当前研发任务的白名单只读视图执行单条 SELECT：canonical_archive"
                         "（原始记录，排除 model.request；列 record_id, sequence, kind, run_id, "
@@ -319,7 +321,7 @@ class ToolCatalog:
                     },
                 ),
                 ToolDefinition(
-                    name="memory_write",
+                    name=names.MEMORY_WRITE,
                     side_effecting=True,
                     description=(
                         "写入或覆盖当前研发任务的记忆卡片（key 在 session 内唯一；同 key 再写"
@@ -370,11 +372,13 @@ class ToolCatalog:
                     },
                 ),
                 ToolDefinition(
-                    name="memory_forget",
+                    name=names.MEMORY_FORGET,
                     side_effecting=True,
                     description=(
                         "按 key 或 card_id 墓碑化当前研发任务的记忆卡片：正文不再被检索、"
-                        "查询或注入，历史引用保留；协作者只能墓碑化自己写入的卡片"
+                        "查询或注入，历史引用保留；协作者只能墓碑化自己写入的卡片；"
+                        "重复 forget 已墓碑的 key 不新增版本或事件（already_tombstoned=true），"
+                        "只有相同 idempotency_key 的重放才返回 idempotent_replay=true"
                     ),
                     mcp_server="runtime",
                     args_schema={
@@ -393,7 +397,7 @@ class ToolCatalog:
                     },
                 ),
                 ToolDefinition(
-                    name="memory_index_ignore",
+                    name=names.MEMORY_INDEX_IGNORE,
                     description="明确忽略一条记忆建议；只记录 Agent 决策，不写入记忆卡片",
                     mcp_server="runtime",
                     args_schema={

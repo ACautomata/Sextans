@@ -6,6 +6,7 @@ from uuid import UUID
 
 from sextans.contracts import ActorKind
 
+from runtime.app.memory import names
 from runtime.app.memory.card import MemoryCard
 from runtime.app.memory.errors import (
     MemoryForbidden,
@@ -17,11 +18,11 @@ from runtime.app.memory.records import ActorRecordFilter, ArchiveRecord, Archive
 from runtime.app.tools import ToolContext
 
 MEMORY_TOOL_CAPABILITIES: dict[str, str] = {
-    "memory_search": "read",
-    "memory_read": "read",
-    "memory_query": "read",
-    "memory_write": "write",
-    "memory_forget": "write",
+    names.MEMORY_SEARCH: "read",
+    names.MEMORY_READ: "read",
+    names.MEMORY_QUERY: "read",
+    names.MEMORY_WRITE: "write",
+    names.MEMORY_FORGET: "write",
 }
 
 
@@ -116,7 +117,15 @@ class TaskAccessReader(Protocol):
 
 
 class MemoryAccessPolicy:
-    """Runtime-trusted visibility and write/forget permissions for memory tools."""
+    """Runtime-trusted visibility and write/forget permissions for memory tools.
+
+    Role rules reuse the legacy memory rules: reading is allowed for the task
+    owner (any authorized role) or for a viewer/admin of the tenant; writing and
+    forgetting remain restricted to the owner with an admin/member role.
+    """
+
+    READ_ALL_ROLES = frozenset({"admin", "viewer"})
+    WRITE_ROLES = frozenset({"admin", "member"})
 
     def validate_actor(self, actor: MemoryActor) -> None:
         if actor.is_main_actor:
@@ -136,24 +145,30 @@ class MemoryAccessPolicy:
         if capability is None:
             raise MemoryInvalidInput("未知的记忆工具", details={"tool": tool_name})
         self.validate_actor(actor)
-        if actor.role not in ("member", "admin"):
-            raise MemoryForbidden("当前角色不能使用记忆工具")
         if actor.tenant_id != task.tenant_id or actor.session_id != task.session_id:
             raise MemoryNotFound("当前研发任务不存在")
+        role = actor.role or ""
         write = capability == "write"
         if actor.is_main_actor:
             if write:
-                if actor.user_id != task.owner_id:
+                if role not in self.WRITE_ROLES or actor.user_id != task.owner_id:
                     raise MemoryForbidden("记忆写入必须发生在用户自己的研发任务内")
-            elif actor.role != "admin" and actor.user_id != task.owner_id:
+            elif not self._may_read(actor, task, role):
                 raise MemoryForbidden("无权读取该研发任务的记忆")
         else:
+            if role not in self.WRITE_ROLES:
+                raise MemoryForbidden("协作者角色不能使用记忆工具")
             if actor.user_id != task.owner_id:
                 raise MemoryForbidden("协作者只能访问所属用户的研发任务")
             if actor.allowed_tools is None or tool_name not in actor.allowed_tools:
                 raise MemoryForbidden("该记忆工具不在协作者被授权的子集内")
         if write and not task.is_writable:
             raise MemoryForbidden("当前研发任务不可写入记忆")
+
+    def _may_read(self, actor: MemoryActor, task: TaskScope, role: str) -> bool:
+        if role in self.READ_ALL_ROLES:
+            return True
+        return role in self.WRITE_ROLES and actor.user_id == task.owner_id
 
     def actor_scope(self, actor: MemoryActor) -> ActorRecordFilter:
         if actor.is_main_actor:
@@ -250,13 +265,3 @@ class MemoryAccess:
             card_filter=self._policy.card_scope(actor),
         )
 
-    def authorize_record(self, grant: MemoryGrant, record: ArchiveRecord) -> None:
-        self._policy.authorize_record(grant, record)
-
-    def authorize_reference(
-        self, grant: MemoryGrant, reference: ArchiveRecordReference
-    ) -> None:
-        self._policy.authorize_reference(grant, reference)
-
-    def can_see_card(self, grant: MemoryGrant, card: MemoryCard) -> bool:
-        return self._policy.can_see_card(grant.actor, card)

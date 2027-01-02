@@ -41,6 +41,7 @@ from runtime.app.execution.emitter import SessionEventEmitter
 from runtime.app.execution.model import ToolExecution
 from runtime.app.execution.ports import TrajectoryRecorder
 from runtime.app.goal_budget import GoalAccount, current_account
+from runtime.app.memory import names
 from runtime.app.metrics import RuntimeMetrics
 from runtime.app.operations import Operation, OperationStore
 from runtime.app.skills.activation import SkillActivationCommands
@@ -627,8 +628,8 @@ class MemoryCardEventPublisher:
     """Publishes memory card mutation events from completed memory tool results."""
 
     EVENT_TYPES = {
-        "memory_write": SSEEventType.MEMORY_CARD_WRITTEN,
-        "memory_forget": SSEEventType.MEMORY_CARD_TOMBSTONED,
+        names.MEMORY_WRITE: SSEEventType.MEMORY_CARD_WRITTEN,
+        names.MEMORY_FORGET: SSEEventType.MEMORY_CARD_TOMBSTONED,
     }
 
     def __init__(self, emitter: SessionEventEmitter) -> None:
@@ -645,6 +646,8 @@ class MemoryCardEventPublisher:
             return
         payload = execution.payload
         if not isinstance(payload, dict) or payload.get("ok") is not True:
+            return
+        if not payload.get("events"):
             return
         raw_card = payload.get("card")
         if not isinstance(raw_card, dict):
@@ -766,7 +769,7 @@ class ToolCompletionReporter:
         )
         await self._memory_cards.emit(state, decision, execution)
         if (
-            decision["tool_name"] == "memory_write"
+            decision["tool_name"] == names.MEMORY_WRITE
             and execution.status == ToolCallStatus.SUCCESS
         ):
             await self._declarations.accepted(state, decision)

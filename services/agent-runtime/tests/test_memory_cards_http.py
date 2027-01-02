@@ -339,6 +339,49 @@ class TestMemoryCardsHttpEndpoint:
         assert foreign.json()["cards"] == []
         assert [card["key"] for card in owner.json()["cards"]] == ["note/private"]
 
+    async def test_rejects_token_from_another_user_of_the_same_tenant(
+        self, memory_runtime: MemoryTestRuntime
+    ) -> None:
+        scenario = MemoryCardsHttpScenario(memory_runtime)
+        tenant_id, user_id, session_id = await memory_runtime.create_session()
+        record_id = await memory_runtime.add_record(
+            tenant_id=tenant_id,
+            user_id=user_id,
+            session_id=session_id,
+            sequence=1,
+            content="任务所属用户的记录",
+        )
+        await scenario.write(
+            tenant_id=tenant_id,
+            user_id=user_id,
+            session_id=session_id,
+            record_id=record_id,
+            args={
+                "key": "note/owner-only",
+                "kind": "note",
+                "value": "只属于任务所属用户的卡片",
+                "refs": [str(record_id)],
+            },
+        )
+        other_user_token = scenario.token(
+            tenant_id=tenant_id, user_id=uuid4(), session_id=session_id
+        )
+        owner_token = scenario.token(
+            tenant_id=tenant_id, user_id=user_id, session_id=session_id
+        )
+        async with scenario.client() as client:
+            foreign_user = await client.get(
+                scenario.url(session_id),
+                headers={"Authorization": f"Bearer {other_user_token}"},
+            )
+            owner = await client.get(
+                scenario.url(session_id),
+                headers={"Authorization": f"Bearer {owner_token}"},
+            )
+        assert foreign_user.status_code == 403
+        assert foreign_user.json()["detail"]
+        assert [card["key"] for card in owner.json()["cards"]] == ["note/owner-only"]
+
     async def test_returns_400_for_malformed_session_id_and_503_when_unwired(
         self, memory_runtime: MemoryTestRuntime
     ) -> None:

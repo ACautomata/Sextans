@@ -39,6 +39,7 @@ from runtime.app.execution.tool_calls import (
     ToolExecutionCoordinator,
     ToolMessageBuilder,
 )
+from runtime.app.memory import names
 from runtime.app.memory.l0 import MemoryL0Source
 from runtime.app.operations import InMemoryOperationStore, OperationStore
 from runtime.app.presentation import PresentationReviewer
@@ -107,7 +108,7 @@ class ExecutionStack:
             l0_source=l0_source,
         )
         registry = dict(tools or {})
-        registry["memory_index_ignore"] = SuggestionDecisionTool(publisher)
+        registry[names.MEMORY_INDEX_IGNORE] = SuggestionDecisionTool(publisher)
         messages = ToolMessageBuilder(tool_result_retention or ToolResultRetention())
         journal = ToolCallJournal(capture, messages)
         ledger = OperationLedger(operations or InMemoryOperationStore())

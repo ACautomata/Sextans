@@ -73,7 +73,7 @@ class TestMemoryCardsApi:
             assert body["cards"][0]["content_sha256"] == "a" * 64
             call = gateway.return_value.list_cards.call_args.kwargs
             assert call["tenant_id"] == session.tenant_id
-            assert call["user_id"] == user.id
+            assert call["user_id"] == session.user_id
             assert call["session_id"] == session.id
             assert call["request_id"]
 

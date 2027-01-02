@@ -866,13 +866,19 @@ class TestMemoryWriteAndForget:
 
         again = await harness.forget(context, {"key": "hypothesis/sensitive"})
         assert again["ok"] is True
-        assert again["idempotent_replay"] is True
+        assert again["idempotent_replay"] is False
+        assert again["already_tombstoned"] is True
         assert again["tombstoned_card_id"] == tombstone["card_id"]
+        assert again["forgotten_card_id"] is None
         assert again["events"] == []
         by_card = await harness.forget(context, {"card_id": first["card"]["card_id"]})
         assert by_card["ok"] is True
-        assert by_card["idempotent_replay"] is True
+        assert by_card["idempotent_replay"] is False
+        assert by_card["already_tombstoned"] is True
+        assert by_card["tombstoned_card_id"] == tombstone["card_id"]
+        assert by_card["events"] == []
         assert len(await memory_runtime.card_rows(session_id)) == 3
+        assert len(await memory_runtime.event_rows(session_id)) == 3
 
         rewritten = await harness.write(
             context,
@@ -972,7 +978,47 @@ class TestMemoryWriteAndForget:
             context, {"key": "note/own"}
         )
         assert main_forgets_teammate["ok"] is True
-        assert main_forgets_teammate["idempotent_replay"] is True
+        assert main_forgets_teammate["already_tombstoned"] is True
+        assert main_forgets_teammate["idempotent_replay"] is False
+
+        idempotent = await harness.write(
+            context,
+            {
+                "key": "note/idem-forget",
+                "kind": "note",
+                "value": "幂等墓碑",
+                "refs": [str(record)],
+            },
+        )
+        assert idempotent["ok"] is True
+        forgotten = await harness.forget(
+            context, {"key": "note/idem-forget", "idempotency_key": "forget-1"}
+        )
+        assert forgotten["ok"] is True
+        assert forgotten["idempotent_replay"] is False
+        assert forgotten["already_tombstoned"] is False
+        assert forgotten["forgotten_card_id"] == idempotent["card"]["card_id"]
+        assert forgotten["card"]["idempotency_key"] == "forget-1"
+        replayed = await harness.forget(
+            context, {"key": "note/idem-forget", "idempotency_key": "forget-1"}
+        )
+        assert replayed["ok"] is True
+        assert replayed["idempotent_replay"] is True
+        assert replayed["already_tombstoned"] is False
+        assert replayed["tombstoned_card_id"] == forgotten["card"]["card_id"]
+        assert replayed["events"] == []
+        repeat_with_new_key = await harness.forget(
+            context, {"key": "note/idem-forget", "idempotency_key": "forget-2"}
+        )
+        assert repeat_with_new_key["ok"] is True
+        assert repeat_with_new_key["idempotent_replay"] is False
+        assert repeat_with_new_key["already_tombstoned"] is True
+        assert repeat_with_new_key["events"] == []
+        conflict = await harness.forget(
+            context, {"key": "goal/main", "idempotency_key": "forget-1"}
+        )
+        assert conflict["ok"] is False
+        assert conflict["error"]["code"] == "IDEMPOTENCY_CONFLICT"
 
         missing = await harness.forget(context, {"key": "no/such-key"})
         assert missing["ok"] is False
@@ -1843,12 +1889,54 @@ class TestMemoryPermissions:
         assert admin_write["ok"] is False
         assert admin_write["error"]["code"] == "PERMISSION_DENIED"
 
+        admin_forget = await harness.forget(admin, {"key": "note/admin"})
+        assert admin_forget["ok"] is False
+        assert admin_forget["error"]["code"] == "PERMISSION_DENIED"
+
         viewer = MemoryTestRuntime.context(
             tenant_id, owner_id, session_id, role="viewer"
         )
         viewer_search = await harness.search(viewer, {"query": "归属测试"})
-        assert viewer_search["ok"] is False
-        assert viewer_search["error"]["code"] == "PERMISSION_DENIED"
+        assert viewer_search["ok"] is True
+        viewer_read = await harness.read(viewer, {"start_sequence": 1})
+        assert viewer_read["ok"] is True
+        viewer_query = await harness.query(
+            viewer, {"sql": "SELECT key FROM memory_card"}
+        )
+        assert viewer_query["ok"] is True
+        viewer_write = await harness.write(
+            viewer,
+            {
+                "key": "note/viewer",
+                "kind": "note",
+                "value": "只读角色写入",
+                "refs": [str(record)],
+            },
+        )
+        assert viewer_write["ok"] is False
+        assert viewer_write["error"]["code"] == "PERMISSION_DENIED"
+        viewer_forget = await harness.forget(viewer, {"key": "note/viewer"})
+        assert viewer_forget["ok"] is False
+        assert viewer_forget["error"]["code"] == "PERMISSION_DENIED"
+
+        non_owner_viewer = MemoryTestRuntime.context(
+            tenant_id, other_user, session_id, role="viewer"
+        )
+        non_owner_viewer_search = await harness.search(
+            non_owner_viewer, {"query": "归属测试"}
+        )
+        assert non_owner_viewer_search["ok"] is True
+        non_owner_viewer_write = await harness.write(
+            non_owner_viewer,
+            {
+                "key": "note/viewer",
+                "kind": "note",
+                "value": "只读角色写入",
+                "refs": [str(record)],
+            },
+        )
+        assert non_owner_viewer_write["ok"] is False
+        assert non_owner_viewer_write["error"]["code"] == "PERMISSION_DENIED"
 
         teammate_id = uuid4()
         teammate = MemoryTestRuntime.context(

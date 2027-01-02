@@ -64,6 +64,8 @@ from runtime.app.graph import ReActGraph
 from runtime.app.interface_library import InterfaceLibrary
 from runtime.app.llm import LangChainChatModel, ScriptedToolModel
 from runtime.app.mcp import McpToolClient, McpToolRegistry
+from runtime.app.memory import names
+from runtime.app.memory.errors import MemoryForbidden
 from runtime.app.memory.migrations import PostgresMemoryMigrator
 from runtime.app.memory.panel import MemoryCardPanel
 from runtime.app.memory.runtime_memory import RuntimeMemory
@@ -589,11 +591,11 @@ class RuntimeApplication:
                     ) for name in GOAL_TOOLS if name != "get_goal"
                 },
                 **mcp_registry.invokers(),
-                "memory_search": MemorySearchTool(memory),
-                "memory_read": MemoryReadTool(memory),
-                "memory_query": MemoryQueryTool(memory),
-                "memory_write": MemoryWriteTool(memory),
-                "memory_forget": MemoryForgetTool(memory),
+                names.MEMORY_SEARCH: MemorySearchTool(memory),
+                names.MEMORY_READ: MemoryReadTool(memory),
+                names.MEMORY_QUERY: MemoryQueryTool(memory),
+                names.MEMORY_WRITE: MemoryWriteTool(memory),
+                names.MEMORY_FORGET: MemoryForgetTool(memory),
                 "generate_interface": GenerateInterfaceTool(),
                 "Bash": SandboxBashInvoker(sandbox_service),
                 **({"compute_properties": demo_operation} if script == "async_demo" else {}),
@@ -1134,20 +1136,27 @@ class RuntimeApplication:
         if str(claims.get("session_id") or "") != session_id:
             raise HTTPException(status_code=403, detail="session scope mismatch")
         tenant_id = str(claims.get("tenant_id") or "")
-        if not tenant_id or not str(claims.get("user_id") or ""):
+        user_id = str(claims.get("user_id") or "")
+        if not tenant_id or not user_id:
             raise HTTPException(status_code=403, detail="tenant scope mismatch")
         try:
             parsed_session = UUID(session_id)
             parsed_tenant = UUID(tenant_id)
+            parsed_user = UUID(user_id)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail="invalid session id") from exc
         panel = self.memory_panel
         if panel is None:
             raise HTTPException(status_code=503, detail="runtime not ready")
         with LogContext.bound(tenant_id=tenant_id, session_id=session_id):
-            return await panel.list_cards(
-                tenant_id=parsed_tenant, session_id=parsed_session
-            )
+            try:
+                return await panel.list_cards(
+                    tenant_id=parsed_tenant,
+                    session_id=parsed_session,
+                    user_id=parsed_user,
+                )
+            except MemoryForbidden as exc:
+                raise HTTPException(status_code=403, detail=exc.message) from exc
 
     async def cancel_run(
         self,

@@ -31,6 +31,18 @@ _INSERT_COLUMNS = (
     "author_user_id, actor_kind, actor_id, actor_role, content_sha256, created_at"
 )
 _INSERT_PLACEHOLDERS = ", ".join(["%s"] * 21)
+_ACTIVE_ORDER = "ORDER BY card_key ASC, version ASC"
+_ACTIVE_CARDS_SQL = (
+    f"SELECT {_COLUMNS} FROM runtime_memory.memory_card "
+    "WHERE tenant_id = %s AND session_id = %s AND state = 'active' "
+    f"{_ACTIVE_ORDER}"
+)
+_PINNED_CARDS_SQL = (
+    f"SELECT {_COLUMNS} FROM runtime_memory.memory_card "
+    "WHERE tenant_id = %s AND session_id = %s "
+    "AND state = 'active' AND pinned = TRUE "
+    f"{_ACTIVE_ORDER}"
+)
 
 
 class PostgresCardTransaction:
@@ -87,10 +99,7 @@ class PostgresCardTransaction:
 
     async def active_cards(self) -> list[MemoryCard]:
         rows = await self._fetchall(
-            f"SELECT {_COLUMNS} FROM runtime_memory.memory_card "
-            "WHERE tenant_id = %s AND session_id = %s AND state = 'active' "
-            "ORDER BY card_key ASC, version ASC",
-            (self._tenant_id, self._session_id),
+            _ACTIVE_CARDS_SQL, (self._tenant_id, self._session_id)
         )
         return [PostgresMemoryCardRepository.card_from_row(row) for row in rows]
 
@@ -239,25 +248,16 @@ class PostgresMemoryCardRepository:
     async def pinned_cards(
         self, *, tenant_id: UUID, session_id: UUID
     ) -> list[MemoryCard]:
-        sql = (
-            f"SELECT {_COLUMNS} FROM runtime_memory.memory_card "
-            "WHERE tenant_id = %s AND session_id = %s "
-            "AND state = 'active' AND pinned = TRUE "
-            "ORDER BY card_key ASC, version ASC"
-        )
-        async with self._pool.connection() as conn, conn.cursor(row_factory=dict_row) as cursor:
-            await cursor.execute(sql, (tenant_id, session_id))
-            rows = await cursor.fetchall()
-        return [self.card_from_row(row) for row in rows]
+        return await self._list_cards(_PINNED_CARDS_SQL, tenant_id, session_id)
 
     async def active_cards(
         self, *, tenant_id: UUID, session_id: UUID
     ) -> list[MemoryCard]:
-        sql = (
-            f"SELECT {_COLUMNS} FROM runtime_memory.memory_card "
-            "WHERE tenant_id = %s AND session_id = %s AND state = 'active' "
-            "ORDER BY card_key ASC, version ASC"
-        )
+        return await self._list_cards(_ACTIVE_CARDS_SQL, tenant_id, session_id)
+
+    async def _list_cards(
+        self, sql: str, tenant_id: UUID, session_id: UUID
+    ) -> list[MemoryCard]:
         async with self._pool.connection() as conn, conn.cursor(row_factory=dict_row) as cursor:
             await cursor.execute(sql, (tenant_id, session_id))
             rows = await cursor.fetchall()

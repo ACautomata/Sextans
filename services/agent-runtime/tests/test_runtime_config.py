@@ -193,3 +193,38 @@ class TestCompactionConfig:
             CompactionConfig(trigger_fraction=True, tail_fraction=0.2)  # type: ignore[arg-type]
         with pytest.raises(ContextBudgetConfigError):
             CompactionConfig(trigger_fraction=0.7, tail_fraction=0.2, sync_p95_target_ms=0)
+
+
+class TestMemoryL0Budget:
+    def make_settings(self, environ: dict[str, str]) -> Settings:
+        return Settings.from_env(
+            {
+                "INTERNAL_JWT_SECRET": "injected-secret",
+                "ALLOW_DEV_DEFAULTS": "true",
+                "LLM_PROVIDER": "scripted",
+                **environ,
+            }
+        )
+
+    def test_default_l0_budget_is_2000_tokens(self) -> None:
+        settings = self.make_settings({})
+        assert settings.memory_l0_max_tokens == 2000
+
+    def test_l0_budget_parses_from_env(self) -> None:
+        settings = self.make_settings({"MEMORY_L0_MAX_TOKENS": "1500"})
+        assert settings.memory_l0_max_tokens == 1500
+
+    @pytest.mark.parametrize(
+        ("environ", "expected"),
+        [
+            ({"MEMORY_L0_MAX_TOKENS": "0"}, "MEMORY_L0_MAX_TOKENS"),
+            ({"MEMORY_L0_MAX_TOKENS": "-1"}, "MEMORY_L0_MAX_TOKENS"),
+            ({"MEMORY_L0_MAX_TOKENS": "many"}, "MEMORY_L0_MAX_TOKENS"),
+        ],
+    )
+    def test_invalid_l0_budget_fails_fast(
+        self, environ: dict[str, str], expected: str
+    ) -> None:
+        with pytest.raises(ValueError) as raised:
+            self.make_settings(environ)
+        assert expected in str(raised.value)

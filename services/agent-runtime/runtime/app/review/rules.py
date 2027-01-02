@@ -10,6 +10,7 @@ from jsonschema.exceptions import SchemaError
 from sextans.contracts import INTERFACE_TOOL_NAME, ActorKind
 from sextans.contracts.goals import GOAL_TOOLS
 
+from runtime.app.memory import names
 from runtime.app.review.model import (
     ReviewContext,
     ReviewRequest,
@@ -30,16 +31,7 @@ class CapabilityWhitelistRule:
     def __init__(self, skills: SkillRegistry) -> None:
         self._skills = skills
 
-    MEMORY_TOOLS = frozenset(
-        {
-            "memory_search",
-            "memory_read",
-            "memory_query",
-            "memory_write",
-            "memory_forget",
-            "memory_index_ignore",
-        }
-    )
+    MEMORY_TOOLS = frozenset(names.ALL_MEMORY_TOOL_NAMES)
 
     def check(self, request: ReviewRequest, context: ReviewContext) -> RuleViolation | None:
         if request.tool_name == "get_goal":

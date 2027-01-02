@@ -19,9 +19,11 @@ class ListMemoryCards:
 
     def execute(self, user: User, session_id: UUID) -> MemoryCardListOutput:
         session = self._sessions.load(user, session_id)
+        # The runtime scopes memory cards by session owner; this guard has already
+        # authorized the requesting user (owner, admin or viewer) for the session.
         return self._cards.list_cards(
             tenant_id=session.tenant_id,
-            user_id=user.id,
+            user_id=session.user_id,
             session_id=session.id,
             request_id=str(Uuid7.new()),
         )

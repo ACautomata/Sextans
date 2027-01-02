@@ -7,7 +7,12 @@ from uuid import UUID
 from sextans.common import Uuid7
 from sextans.common.search import CjkBigramTokenizer
 
-from runtime.app.memory.authorization import MemoryAccess, MemoryGrant
+from runtime.app.memory import names
+from runtime.app.memory.authorization import (
+    MemoryAccess,
+    MemoryAccessPolicy,
+    MemoryGrant,
+)
 from runtime.app.memory.card import (
     MAX_IDEMPOTENCY_KEY_CHARS,
     MAX_KEY_CHARS,
@@ -45,15 +50,17 @@ class MemoryRetrievalService:
         archive: MemoryArchiveRepository,
         cards: MemoryCardRepository,
         access: MemoryAccess,
+        policy: MemoryAccessPolicy,
         tokenizer: CjkBigramTokenizer,
     ) -> None:
         self._archive = archive
         self._cards = cards
         self._access = access
+        self._policy = policy
         self._tokenizer = tokenizer
 
     async def search(self, context: ToolContext, args: dict[str, Any]) -> dict[str, Any]:
-        grant = await self._access.grant(context, "memory_search")
+        grant = await self._access.grant(context, names.MEMORY_SEARCH)
         arguments = MemoryArguments(args)
         arguments.reject_unknown(
             frozenset({"query", "row_limit", "byte_limit", "snippet_chars"})
@@ -119,7 +126,7 @@ class MemoryRetrievalService:
         }
 
     async def read(self, context: ToolContext, args: dict[str, Any]) -> dict[str, Any]:
-        grant = await self._access.grant(context, "memory_read")
+        grant = await self._access.grant(context, names.MEMORY_READ)
         arguments = MemoryArguments(args)
         arguments.reject_unknown(
             frozenset(
@@ -173,7 +180,7 @@ class MemoryRetrievalService:
             raise MemoryNotFound(
                 "原始记录不存在", details={"record_id": str(record_id)}
             )
-        self._access.authorize_record(grant, record)
+        self._policy.authorize_record(grant, record)
         digest = hashlib.sha256(record.content.encode("utf-8")).hexdigest()
         if digest != record.sha256:
             raise MemoryIntegrityError(
@@ -305,7 +312,7 @@ class MemoryQueryService:
         self._access = access
 
     async def query(self, context: ToolContext, args: dict[str, Any]) -> dict[str, Any]:
-        grant = await self._access.grant(context, "memory_query")
+        grant = await self._access.grant(context, names.MEMORY_QUERY)
         arguments = MemoryArguments(args)
         arguments.reject_unknown(
             frozenset({"sql", "row_limit", "byte_limit", "timeout_ms"})
@@ -347,18 +354,20 @@ class MemoryLedgerService:
         self,
         cards: MemoryCardRepository,
         access: MemoryAccess,
+        policy: MemoryAccessPolicy,
         l0: MemoryL0Layout,
         clock: Clock,
         tokenizer: CjkBigramTokenizer,
     ) -> None:
         self._cards = cards
         self._access = access
+        self._policy = policy
         self._l0 = l0
         self._clock = clock
         self._tokenizer = tokenizer
 
     async def write(self, context: ToolContext, args: dict[str, Any]) -> dict[str, Any]:
-        grant = await self._access.grant(context, "memory_write")
+        grant = await self._access.grant(context, names.MEMORY_WRITE)
         arguments = MemoryArguments(args)
         arguments.reject_unknown(
             frozenset(
@@ -428,17 +437,17 @@ class MemoryLedgerService:
                 ]
                 pinned_cards.append(card)
                 self._l0.ensure_within_budget(pinned_cards)
-            if prior_active is not None:
-                await tx.supersede(
-                    prior_active.card_id, superseded_by=card_id, valid_to=now
-                )
-            value_tsv = self._tokenizer.document_text(draft.search_document())
-            await tx.insert_card(card, value_tsv=value_tsv)
             event = MemoryCardEvent.written(
                 card,
                 superseded_card_id=prior_active.card_id if prior_active else None,
             )
-            await tx.insert_event(event)
+            await self._commit_version(
+                tx,
+                card=card,
+                prior=prior_active,
+                event=event,
+                value_tsv=self._tokenizer.document_text(draft.search_document()),
+            )
             return self._write_payload(
                 grant,
                 card,
@@ -450,7 +459,7 @@ class MemoryLedgerService:
     async def forget(
         self, context: ToolContext, args: dict[str, Any]
     ) -> dict[str, Any]:
-        grant = await self._access.grant(context, "memory_forget")
+        grant = await self._access.grant(context, names.MEMORY_FORGET)
         arguments = MemoryArguments(args)
         arguments.reject_unknown(frozenset({"key", "card_id", "idempotency_key"}))
         key = arguments.text("key", max_length=MAX_KEY_CHARS)
@@ -475,7 +484,7 @@ class MemoryLedgerService:
                     raise MemoryNotFound(
                         "记忆卡片不存在", details={"card_id": str(card_id)}
                     )
-                if not self._access.can_see_card(grant, found):
+                if not self._policy.can_see_card(actor, found):
                     raise MemoryForbidden(
                         "无权墓碑化该记忆卡片", details={"card_id": str(card_id)}
                     )
@@ -503,13 +512,20 @@ class MemoryLedgerService:
                 raise MemoryNotFound(
                     "记忆卡片不存在", details={"key": requested_key}
                 )
-            if not self._access.can_see_card(grant, latest):
+            if not self._policy.can_see_card(actor, latest):
                 raise MemoryForbidden(
                     "无权墓碑化该记忆卡片", details={"key": requested_key}
                 )
             if latest.state is MemoryCardState.TOMBSTONED:
+                # 重复 forget 已墓碑化的 key：不新增版本也不写事件；只有相同
+                # idempotency_key 的重放才算 idempotent_replay。
                 return self._forget_payload(
-                    grant, latest, forgotten_card_id=None, events=[], replay=True
+                    grant,
+                    latest,
+                    forgotten_card_id=None,
+                    events=[],
+                    replay=False,
+                    already_tombstoned=True,
                 )
             target = latest
             now = self._clock.now()
@@ -525,10 +541,14 @@ class MemoryLedgerService:
                 idempotency_key=idempotency_key,
                 created_at=now,
             )
-            await tx.supersede(target.card_id, superseded_by=tombstone_id, valid_to=now)
-            await tx.insert_card(tombstone, value_tsv="")
             event = MemoryCardEvent.tombstoned(tombstone, forgotten_card_id=target.card_id)
-            await tx.insert_event(event)
+            await self._commit_version(
+                tx,
+                card=tombstone,
+                prior=target,
+                event=event,
+                value_tsv="",
+            )
             return self._forget_payload(
                 grant,
                 tombstone,
@@ -551,7 +571,24 @@ class MemoryLedgerService:
                 details={"missing": missing},
             )
         for ref in draft.refs:
-            self._access.authorize_reference(grant, by_id[ref])
+            self._policy.authorize_reference(grant, by_id[ref])
+
+    @staticmethod
+    async def _commit_version(
+        tx: MemoryCardTransaction,
+        *,
+        card: MemoryCard,
+        prior: MemoryCard | None,
+        event: MemoryCardEvent,
+        value_tsv: str,
+    ) -> None:
+        """Supersede the prior active version and append one new version + event."""
+        if prior is not None:
+            await tx.supersede(
+                prior.card_id, superseded_by=card.card_id, valid_to=card.created_at
+            )
+        await tx.insert_card(card, value_tsv=value_tsv)
+        await tx.insert_event(event)
 
     @staticmethod
     def _write_payload(
@@ -581,6 +618,7 @@ class MemoryLedgerService:
         forgotten_card_id: UUID | None,
         events: list[MemoryCardEvent],
         replay: bool,
+        already_tombstoned: bool = False,
     ) -> dict[str, Any]:
         return {
             "ok": True,
@@ -592,4 +630,5 @@ class MemoryLedgerService:
             ),
             "events": [event.to_dict() for event in events],
             "idempotent_replay": replay,
+            "already_tombstoned": already_tombstoned,
         }
