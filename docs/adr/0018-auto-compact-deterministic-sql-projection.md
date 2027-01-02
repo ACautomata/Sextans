@@ -6,7 +6,10 @@
 status: accepted
 extends: ADR-0008, ADR-0009, ADR-0015
 supersedes: ADR-0009 only for automatic read-only retrieval context injection (not agent-initiated retrieval or note/index authoring), ADR-0015 only for the pre-model compaction assembly hook (not per-call prompt-copy formatting)
+related: ADR-0020, ADR-0021, ADR-0023
 ---
+
+> **Status note (2027-01-02):** Auto-compact and the deterministic projection mechanism remain accepted. The L0 hot-note terminology in the archive below is replaced by pinned memory cards (ADR-0021); the `mcp_memory` schema, its grants and the `raw_archive_canonical_scoped` view mentioned in the archive were removed by ADR-0020 / ADR-0021.
 
 Auto-compact in the ReAct loop is deterministic in its default path: before each model call the runtime checks the message budget and, when over the configured trigger fraction, replaces the covered older history with a SQL-materialized context projection plus a verbatim tail and a session-scoped retrieval route into the canonical raw archive. The raw archive remains the immutable source of truth; checkpoints remain the recovery state; projection records and `context.compacted` archive records are derived, verifiable artifacts. LLM summarization, prune-before-summarize and background precompute are not part of the v1 default path; they are re-evaluated only after measurement with a real summarizer and real archive data.
 

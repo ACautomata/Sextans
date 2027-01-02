@@ -2,6 +2,8 @@
 
 > **历史语境（#126 清理）**：本文记录首版三阶段会话/交接架构下的服务边界。新研发任务的分阶段会话与交接已由 ADR-0008 取代（历史阶段会话与已确认交接只读保留），统一事件、原始档案与记忆侧车见 ADR-0009/0011。下文中的“three stage graphs”“session creation + handoff + outbox”“handoff events”仅描述历史架构；服务边界、schema/角色划分与 MCP 边界仍然有效。
 
+> **数据库拓扑修订（2027-01-02，ADR-0020）**：服务边界与「跨服务读取只走 API 或 MCP 工具」仍然有效；但「每服务一个 schema、共享一个数据库」已被 ADR-0020 修订——7 个有数据库的 MCP 服务各自拥有独立 database 与 login role（`sextans_mcp_*` / `mcp_*`），表位于该库 `public` schema；仅 control-plane 与 agent-runtime 仍共享 `sextans` 库并按 schema 隔离（`identity`/`session` 与 `runtime_checkpoint`/`runtime_memory`）。下文关于 MCP schema（`mcp_knowledge` 等）的描述仅作历史记录。
+
 The deployable units are three kinds: `control-plane` (a single Django service containing identity, session, handoff, artifact, audit, SSE gateway, Celery workers and the outbox relay, organized internally by business module), `agent-runtime` (a standalone FastAPI + LangGraph service hosting the three stage graphs), and five MCP server microservices (`knowledge`, `compound-library`, `molecule-properties`, `formulation-rules`, `experiment-templates`). Identity, session and file responsibilities are not split into separate services in the first version: they share one domain model and one transactional boundary (session creation + handoff + outbox must commit atomically), and the control plane is the sole writer of business data. `api-gateway` is a reverse proxy with no business code; `file-service` is a storage adapter inside the control plane backed by MinIO; `knowledge-service` is the `knowledge` MCP server.
 
 ## Consequences
