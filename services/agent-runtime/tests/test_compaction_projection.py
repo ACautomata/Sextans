@@ -341,9 +341,9 @@ class TestEvidenceAndDeterminism:
         assert buried_two in final_answer
         assert "1.8 g/kg" in final_answer
         assert "from_seq=" in prompt_text and "to_seq=" in prompt_text
-        assert "memory_archive_search" in prompt_text
-        assert "memory_archive_read" in prompt_text
-        assert "memory_archive_window" in prompt_text
+        assert "memory_search" in prompt_text
+        assert "memory_read" in prompt_text
+        assert "memory_query" in prompt_text
 
         snapshot = await graph.aget_state(
             {"configurable": {"thread_id": thread_id}}

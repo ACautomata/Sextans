@@ -81,6 +81,14 @@ class FakeStore:
         return None
 
 
+class FakeMemoryMigrator:
+    def __init__(self, pool) -> None:
+        pass
+
+    async def migrate(self) -> list[int]:
+        return [1]
+
+
 class StartupValidatingProvider:
     async def validate_startup(self) -> None:
         return None
@@ -159,6 +167,7 @@ class TestRuntimeEntrypoint:
         monkeypatch.setattr(entry, "PostgresOperationStore", FakeStore)
         monkeypatch.setattr(entry, "PostgresDeclarationReceiptStore", FakeStore)
         monkeypatch.setattr(entry, "PostgresProjectionRepository", FakeStore)
+        monkeypatch.setattr(entry, "PostgresMemoryMigrator", FakeMemoryMigrator)
         monkeypatch.setattr(entry.MinioArchiveObjectStore, "__init__", lambda self, *args: None)
         runtime = RuntimeApplication()
         provider = StartupValidatingProvider()

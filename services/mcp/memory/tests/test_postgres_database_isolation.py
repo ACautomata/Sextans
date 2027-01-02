@@ -575,11 +575,6 @@ class TestSingleClusterOrderIsolation:
             conn.execute("GRANT mcp_memory_read TO mcp_memory_test WITH INHERIT FALSE")
 
         cp_file = "services/control-plane/tests/test_hot_note_api.py"
-        issue126_large = (
-            "services/agent-runtime/tests/test_issue126_runtime_acceptance.py"
-            "::TestIssue126RuntimeAcceptance"
-            "::test_large_tool_result_is_recovered_verbatim_through_hot_note_index_and_raw_mcp"
-        )
         memory_files = [
             "services/mcp/memory/tests/test_memory_index_postgres.py",
             "services/mcp/memory/tests/test_memory_infrastructure.py",
@@ -587,13 +582,13 @@ class TestSingleClusterOrderIsolation:
 
         # 1. Single-process run across control-plane, memory and runtime suites.
         self.assert_pytest_ok(
-            self.run_pytest(isolation_pg, "single", [cp_file, *memory_files, issue126_large])
+            self.run_pytest(isolation_pg, "single", [cp_file, *memory_files])
         )
 
         # 2. Consecutive separate processes on the same cluster in polluting order.
         self.assert_pytest_ok(self.run_pytest(isolation_pg, "seq1", [cp_file]))
         self.assert_pytest_ok(self.run_pytest(isolation_pg, "seq2", memory_files))
-        self.assert_pytest_ok(self.run_pytest(isolation_pg, "seq3", [cp_file, issue126_large]))
+        self.assert_pytest_ok(self.run_pytest(isolation_pg, "seq3", [cp_file]))
 
         with psycopg.connect(isolation_pg.admin_dsn()) as conn:
             leaked_dbs = conn.execute(
@@ -605,11 +600,6 @@ class TestSingleClusterOrderIsolation:
         self, isolation_pg: PrivatePostgresInstance
     ) -> None:
         cp_file = "services/control-plane/tests/test_hot_note_api.py"
-        issue126_large = (
-            "services/agent-runtime/tests/test_issue126_runtime_acceptance.py"
-            "::TestIssue126RuntimeAcceptance"
-            "::test_large_tool_result_is_recovered_verbatim_through_hot_note_index_and_raw_mcp"
-        )
         memory_files = [
             "services/mcp/memory/tests/test_memory_index_postgres.py",
             "services/mcp/memory/tests/test_memory_infrastructure.py",
@@ -617,7 +607,7 @@ class TestSingleClusterOrderIsolation:
         with ThreadPoolExecutor(max_workers=2) as pool:
             mem_future = pool.submit(self.run_pytest, isolation_pg, "par_mem", memory_files)
             cp_future = pool.submit(
-                self.run_pytest, isolation_pg, "par_cp", [cp_file, issue126_large]
+                self.run_pytest, isolation_pg, "par_cp", [cp_file]
             )
             self.assert_pytest_ok(mem_future.result(timeout=320))
             self.assert_pytest_ok(cp_future.result(timeout=320))

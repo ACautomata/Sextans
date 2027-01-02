@@ -59,16 +59,20 @@ _Avoid_: 外部 A2A 协议
 
 ### 记忆
 
+**记忆卡片**（Memory card）:
+agent-runtime 在研发任务内维护的 Agent 摘要（不是原始事实）：包含会话内唯一的 `key`、固定的 `kind`（goal / hotspot / hypothesis / question / retrieval_manual / sql_template / note / bookmark）、`value`、必填的 `refs`（指向当前会话可见且已完整归档、非 `model.request` 的原始运行记录 UUID）、`tags`、`pinned`、状态（active / superseded / tombstoned）、`superseded_by` / `valid_to`、`idempotency_key`、作者、时间戳与 `content_sha256`。同 key 再写插入新版本并把旧版本标 superseded / valid_to（不删除）；`memory_forget` 写墓碑，之后不再被检索、返回或注入，历史引用保留；同一 `idempotency_key` 重放幂等；active 且 pinned 的卡片总量超过 2000 token 预算时 `memory_write` 拒绝写入并说明。记忆分为三层：L0 是每次模型调用前只读自动注入的 active + pinned 卡片；L1 是确定性的派生检索索引（沿用 CJK bigram tsvector，覆盖完整原始运行记录并排除 `model.request`）与未 pinned 卡片；L2 是现有原始运行记录（不复制、不引入 embedding）。读写由 agent-runtime 内建的 `memory_search` / `memory_read` / `memory_query` / `memory_write` / `memory_forget` 提供，写入必须由 Agent 显式发起，系统不自动写记忆。
+_Avoid_: 自动写入的记忆、原始记录副本、向量记忆
+
 **热点笔记**:
-Agent 维护的当前研发工作摘要，记录目标、热点、假设、未决问题以及记忆检索语法与常用查询；内容由 Agent 按版本显式修订，旧版本可追溯；运行时每次模型调用前将当前已提交版本（带 version 与来源引用）以只读方式自动注入系统/L0 块，系统绝不改写或自动创建记忆索引。
+已取代：由记忆卡片取代（当前工作摘要对应 active + pinned 的 L0 记忆卡片，其余摘要对应 L1 卡片）；旧的热点笔记 MCP 工具不再出现在 runtime 的 Agent 工具面。保留此条仅作历史术语说明。
 _Avoid_: 完整聊天记录、系统提示词转储
 
 **记忆索引**:
-主助手为重要运行记录主动建立的语义书签，包含摘要、标签、建立原因与原始记录定位信息，供后续检索使用。
+已取代：由记忆卡片与原始运行记录上的确定性派生检索（L1 索引 + 未 pinned 卡片）取代；旧的记忆索引 MCP 工具不再出现在 runtime 的 Agent 工具面。保留此条仅作历史术语说明。
 _Avoid_: 自动记录全部行为、数据库物理索引、程序 tracing
 
 **原始运行记录**:
-系统默认追加保存的完整运行事实，包括主助手与协作者的完整推理交互、消息、工具参数与结果、错误、团队任务变化及协作者消息。全量轨迹必须永久保留，不受模型上下文裁剪或记忆压缩影响；不随热点笔记或记忆索引的修订而改写。
+系统默认追加保存的完整运行事实，包括主助手与协作者的完整推理交互、消息、工具参数与结果、错误、团队任务变化及协作者消息，即记忆分层中的 L2。全量轨迹必须永久保留，不受模型上下文裁剪或记忆压缩影响；记忆卡片只引用而不复制或改写原始运行记录。
 _Avoid_: 截断后的模型上下文、可覆盖的 Agent 笔记
 
 ### 能力与查询

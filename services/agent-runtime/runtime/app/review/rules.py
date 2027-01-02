@@ -32,18 +32,12 @@ class CapabilityWhitelistRule:
 
     MEMORY_TOOLS = frozenset(
         {
-            "memory_hot_note_read",
-            "memory_hot_note_update",
-            "memory_hot_note_history",
-            "memory_index_create",
-            "memory_index_revise",
-            "memory_index_query",
+            "memory_search",
+            "memory_read",
+            "memory_query",
+            "memory_write",
+            "memory_forget",
             "memory_index_ignore",
-            "memory_raw_record_read",
-            "memory_archive_search",
-            "memory_archive_read",
-            "memory_archive_window",
-            "memory_archive_query",
         }
     )
 
@@ -123,17 +117,6 @@ class DataScopeRule:
     SCOPE_KEYS = ("data_scope", "scope")
 
     def check(self, request: ReviewRequest, context: ReviewContext) -> RuleViolation | None:
-        if (
-            request.tool_name in CapabilityWhitelistRule.MEMORY_TOOLS
-            and request.tool_name != "memory_index_ignore"
-        ):
-            supplied_session = request.args.get("session_id")
-            if not supplied_session or str(supplied_session) != context.session_id:
-                return RuleViolation(
-                    rule="data_scope",
-                    code="TASK_SCOPE_VIOLATION",
-                    message="记忆工具只能访问当前研发任务",
-                )
         tenant_violation = self._scan_tenant(request.args, context.tenant_id)
         if tenant_violation is not None:
             return tenant_violation

@@ -782,7 +782,7 @@ rig_factory = _fixtures.rig_factory
 
 class TestLongSessionChainAcceptance:
     @pytest.mark.django_db(databases=["default", "session"], transaction=True)
-    async def test_end_to_end_chain_on_real_postgres_and_live_memory_mcp(
+    async def test_end_to_end_chain_on_real_postgres(
         self, rig_factory: RigFactory
     ) -> None:
         RuntimeMetrics.reset()
@@ -790,16 +790,11 @@ class TestLongSessionChainAcceptance:
             catalog_names=(
                 "search_compounds",
                 "compute_properties",
-                "memory_hot_note_update",
-                "memory_hot_note_read",
-                "memory_archive_search",
-                "memory_archive_read",
-                "memory_archive_window",
-                "memory_archive_query",
             ),
-            max_tokens=15000,
+            max_tokens=12000,
             max_result_chars=1200,
             active_skills=(),
+            with_memory=False,
         )
         sid = rig.session_id
         thread_id = str(sid)
@@ -812,27 +807,6 @@ class TestLongSessionChainAcceptance:
         await rig.run_turn("涂层耐候配方长期验证任务启动。", tag="open")
         assert len(rig.script.seen) - opening_calls == 1
         watch.observe((await rig.orchestrator.checkpoint_for(sid)).values["messages"])
-
-        # 1. Agent writes hot note v1 through MCP; L0 block injected read-only next turn.
-        hot_v1 = {
-            "goal": HOT_NOTE_GOAL_V1,
-            "hotspots": ["低温固化路线对比", "盐雾老化样本组"],
-            "retrieval_manual": "按 evidence 条目中的 raw_record_id 回查原始工具结果",
-        }
-        rig.script.enqueue(
-            rig.script.tool_turn(
-                "memory_hot_note_update",
-                {"session_id": str(sid), "expected_version": 0, "content": hot_v1},
-                "call-hot-v1",
-            ),
-            AIMessage(content="热点笔记已记录第一版。"),
-        )
-        before_hot = len(rig.script.seen)
-        await rig.run_turn("请把当前研发方向记入热点笔记。", tag="hot-v1")
-        assert len(rig.script.seen) - before_hot == 2
-        v1_prompt = rig.script.seen[-1]
-        assert HOT_NOTE_GOAL_V1 in str(v1_prompt[0].content)
-        assert '<hot_note_l0 version="1"' in str(v1_prompt[0].content)
 
         # 2. Buried evidence tool calls and constraints in a single tool-loop run (auto compaction).
         rig.script.enqueue(
@@ -940,144 +914,7 @@ class TestLongSessionChainAcceptance:
         assert active is not None
         assert active.algorithm_version == "context-projection-v2"
 
-        citation_line = next(
-            line for line in derived_text.splitlines() if "LOT-992" in line
-        )
-        citation_match = re.search(
-            r"raw_record_id=([0-9a-fA-F-]{36}), sequence=(\d+)", citation_line
-        )
-        assert citation_match is not None
-        cited_record_id = citation_match.group(1)
-        cited_sequence = int(citation_match.group(2))
-
-        # 3. Model-driven archive search/read/window/query through live MCP, using citation.
-        def read_from_citation(messages: list[BaseMessage], thread: str) -> AIMessage:
-            text = "\n".join(str(m.content) for m in messages)
-            match = re.search(
-                r"LOT-992[^\n]*raw_record_id=([0-9a-fA-F-]{36}), sequence=(\d+)",
-                text,
-            )
-            assert match is not None, "model prompt must expose evidence raw_record_id citation"
-            return rig.script.tool_turn(
-                "memory_archive_read",
-                {
-                    "session_id": thread,
-                    "record_id": match.group(1),
-                    "byte_limit": 262144,
-                },
-                "call-archive-read-cited",
-            )
-
-        rig.script.enqueue(
-            rig.script.tool_turn(
-                "memory_archive_search",
-                {
-                    "session_id": str(sid),
-                    "query": "含水率",
-                    "row_limit": 5,
-                    "byte_limit": 32768,
-                    "snippet_chars": 300,
-                },
-                "call-archive-search",
-            ),
-            read_from_citation,
-            rig.script.tool_turn(
-                "memory_archive_window",
-                {
-                    "session_id": str(sid),
-                    "start_sequence": max(1, cited_sequence - 3),
-                    "end_sequence": cited_sequence + 3,
-                    "row_limit": 20,
-                    "byte_limit": 131072,
-                    "snippet_chars": 400,
-                },
-                "call-archive-window",
-            ),
-            rig.script.tool_turn(
-                "memory_archive_query",
-                {
-                    "session_id": str(sid),
-                    "sql": (
-                        "SELECT record_id, sequence, kind FROM canonical_archive "
-                        f"WHERE sequence >= {max(1, cited_sequence - 50)} "
-                        "ORDER BY sequence ASC"
-                    ),
-                    "row_limit": 100,
-                    "byte_limit": 65536,
-                },
-                "call-archive-sql",
-            ),
-            AIMessage(content="已按引用回查原始档案并核对证据。"),
-        )
-        before_retrieval = len(rig.script.seen)
-        await rig.run_turn("请按证据引用回查原始检测记录。", tag="retrieve")
-        assert len(rig.script.seen) - before_retrieval == 5
-
-        search_out = rig.last_mcp("memory_archive_search")
-        assert search_out["ok"] is True
-        assert search_out["row_count"] >= 1
-        assert search_out["bytes_returned"] > 0
-        assert search_out["untrusted"] is True
-        assert search_out["provenance"] == "raw_fact"
-        assert all(item["kind"] != "model.request" for item in search_out["results"])
-        assert any("13.7%" in item["snippet"] for item in search_out["results"])
-
-        read_out = rig.last_mcp("memory_archive_read")
-        assert read_out["ok"] is True and read_out["row_count"] == 1
-        assert read_out["untrusted"] is True and read_out["provenance"] == "raw_fact"
-        assert read_out["record"]["record_id"] == cited_record_id
-        assert read_out["record"]["sequence"] == cited_sequence
-        assert read_out["record"]["kind"] == "tool.result"
-        assert "LOT-992" in read_out["record"]["snippet"]
-        assert "13.7%" in read_out["record"]["snippet"]
-        assert isinstance(json.loads(read_out["record"]["snippet"]), dict)
-
-        window_out = rig.last_mcp("memory_archive_window")
-        assert window_out["ok"] is True and window_out["row_count"] >= 1
-        assert window_out["bytes_returned"] > 0 and window_out["untrusted"] is True
-        assert all(item["kind"] != "model.request" for item in window_out["results"])
-        assert cited_sequence in [item["sequence"] for item in window_out["results"]]
-
-        sql_out = rig.last_mcp("memory_archive_query")
-        assert sql_out["ok"] is True and sql_out["row_count"] >= 1
-        assert sql_out["bytes_returned"] > 0 and sql_out["untrusted"] is True
-        assert sql_out["provenance"] == "raw_fact"
-        assert all(row["kind"] != "model.request" for row in sql_out["rows"])
-        assert cited_record_id in [str(row["record_id"]) for row in sql_out["rows"]]
-
-        # 4. Hot note v2 and system read-only invariants.
-        hot_v2 = {
-            "goal": HOT_NOTE_GOAL_V2,
-            "hotspots": ["中试放大参数窗口", "批次追溯回查"],
-            "retrieval_manual": "先检索再按 record_id 精读原文",
-        }
-        rig.script.enqueue(
-            rig.script.tool_turn(
-                "memory_hot_note_update",
-                {"session_id": str(sid), "expected_version": 1, "content": hot_v2},
-                "call-hot-v2",
-            ),
-            AIMessage(content="热点笔记已更新到第二版。"),
-        )
-        before_hot_v2 = len(rig.script.seen)
-        await rig.run_turn("研发进入中试阶段，请更新热点笔记。", tag="hot-v2")
-        assert len(rig.script.seen) - before_hot_v2 == 2
-        v2_system = str(rig.script.seen[-1][0].content)
-        assert '<hot_note_l0 version="2"' in v2_system
-        assert HOT_NOTE_GOAL_V2 in v2_system
-
         archive_pool = rig.pools["archive_pool"]
-        async with archive_pool.connection() as conn:
-            cursor = await conn.execute(
-                "SELECT version, content, content_sha256 FROM mcp_memory.hot_note_current "
-                "WHERE tenant_id = %s AND session_id = %s",
-                (rig.tenant_id, sid),
-            )
-            note_row = await cursor.fetchone()
-        assert note_row is not None and int(note_row[0]) == 2
-        note_content = json.loads(note_row[1]) if isinstance(note_row[1], str) else note_row[1]
-        assert note_content["goal"] == HOT_NOTE_GOAL_V2
-        note_sha_before = str(note_row[2])
 
         # 5. Manual compaction via internal HTTP control plane on a session with
         # uncovered history below the auto threshold (shared algorithm, zero LLM).
@@ -1289,14 +1126,8 @@ class TestLongSessionChainAcceptance:
         watch.observe(woken.values["messages"])
         watch.observe((await rig.orchestrator.checkpoint_for(sid)).values["messages"])
 
-        # Note never rewritten by system/compaction, and no implicit memory index.
+        # No implicit memory index and no model.request snapshots in search entries.
         async with archive_pool.connection() as conn:
-            cursor = await conn.execute(
-                "SELECT version, content_sha256 FROM mcp_memory.hot_note_current "
-                "WHERE tenant_id = %s AND session_id = %s",
-                (rig.tenant_id, sid),
-            )
-            final_note = await cursor.fetchone()
             cursor = await conn.execute(
                 "SELECT count(*) FROM mcp_memory.memory_index_revision WHERE session_id = %s",
                 (sid,),
@@ -1316,8 +1147,6 @@ class TestLongSessionChainAcceptance:
             )
             model_counts = {row[0]: int(row[1]) for row in await cursor.fetchall()}
 
-        assert final_note is not None and int(final_note[0]) == 2
-        assert str(final_note[1]) == note_sha_before
         assert index_count_row is not None and int(index_count_row[0]) == 0
         assert search_model_req == 0
 
@@ -1381,35 +1210,6 @@ class TestLongSessionChainAcceptance:
             assert values and sum(values) > 0, f"missing positive {metric}"
         prom.assert_low_cardinality(metrics_text, "sextans_compaction_")
 
-        memory_metrics = await rig.memory_metrics_text()
-        assert prom.total_matching(
-            memory_metrics,
-            "sextans_archive_retrieval_total",
-            {"operation": "search", "mode": "bigram", "outcome": "success"},
-        ) >= 1
-        assert prom.total_matching(
-            memory_metrics,
-            "sextans_archive_retrieval_total",
-            {"operation": "read", "mode": "btree", "outcome": "success"},
-        ) >= 1
-        assert prom.total_matching(
-            memory_metrics,
-            "sextans_archive_retrieval_total",
-            {"operation": "window", "outcome": "success"},
-        ) >= 1
-        assert prom.total_matching(
-            memory_metrics,
-            "sextans_archive_retrieval_total",
-            {"operation": "query", "mode": "sql", "outcome": "success"},
-        ) >= 1
-        for metric in (
-            "sextans_archive_retrieval_duration_seconds_count",
-            "sextans_archive_retrieval_rows_count",
-            "sextans_archive_retrieval_bytes_sum",
-        ):
-            values = [value for _labels, value in prom.samples(memory_metrics, metric)]
-            assert values and sum(values) > 0, f"missing retrieval metric {metric}"
-        prom.assert_low_cardinality(memory_metrics, "sextans_archive_retrieval_")
 
 
 class TestAdrMetricAcceptance:

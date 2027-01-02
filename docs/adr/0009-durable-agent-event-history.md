@@ -1,7 +1,7 @@
 # Durable event history beneath a thin agent loop
 
 ---
-status: accepted
+status: accepted; memory being an independent MCP service is superseded by ADR-0021 (durable event history, agent-decided writes and memory/collaboration not being additional graph nodes remain)
 extends: ADR-0003, ADR-0005
 ---
 

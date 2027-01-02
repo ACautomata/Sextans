@@ -35,7 +35,8 @@ class DeclarationHints:
             "operation": event.payload["operation"],
             "raw_record_refs": raw_refs,
             "acceptance": (
-                "如值得保留，仅调用 memory_index_create，idempotency_key 使用 "
+                "如值得保留，仅调用 memory_write 写入记忆卡片：key 使用 "
+                "<suggestion_id>，refs 使用 raw_record_refs，idempotency_key 使用 "
                 "memory-suggestion:<suggestion_id>；否则可调用 memory_index_ignore 忽略"
             ),
         }

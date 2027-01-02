@@ -703,7 +703,7 @@ class ToolCompletionReporter:
             ).model_dump(mode="json"),
         )
         if (
-            decision["tool_name"] == "memory_index_create"
+            decision["tool_name"] in {"memory_index_create", "memory_write"}
             and execution.status == ToolCallStatus.SUCCESS
         ):
             await self._declarations.accepted(state, decision)

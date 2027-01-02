@@ -105,6 +105,7 @@ class Settings:
     compact_tail_fraction: float = 0.20
     compact_sync_p95_target_ms: int = 500
     compact_failure_threshold: int = 3
+    memory_l0_max_tokens: int = 2000
 
     def __post_init__(self) -> None:
         CompactionConfig(
@@ -127,6 +128,8 @@ class Settings:
             max_result_chars=self.tool_result_checkpoint_max_chars,
             max_session_chars=self.tool_result_session_max_chars,
         )
+        if self.memory_l0_max_tokens <= 0:
+            raise ValueError("MEMORY_L0_MAX_TOKENS 必须为正整数")
         self._validate_mcp_call_budget()
         self._validate_sandbox()
 
@@ -419,6 +422,7 @@ class Settings:
             compact_tail_fraction=cls._float_env(env, "COMPACT_TAIL_FRACTION", 0.20),
             compact_sync_p95_target_ms=cls._int_env(env, "COMPACT_SYNC_P95_TARGET_MS", 500),
             compact_failure_threshold=cls._int_env(env, "COMPACT_FAILURE_THRESHOLD", 3),
+            memory_l0_max_tokens=cls._int_env(env, "MEMORY_L0_MAX_TOKENS", 2000),
         )
 
     @staticmethod

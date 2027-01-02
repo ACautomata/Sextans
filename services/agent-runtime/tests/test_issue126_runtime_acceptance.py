@@ -8,31 +8,21 @@ not measure real-LLM quality or behavior.
 
 from __future__ import annotations
 
-import hashlib
-import json
 from dataclasses import replace
 from typing import Any
 from uuid import UUID, uuid4
 
 import pytest
-from adapter.db.archive.repository import DjangoRawArchiveRepository
-from adapter.db.session.models import Session
-from asgiref.sync import sync_to_async
 from compound.config import Settings as CompoundSettings
 from compound.main import CompoundLibraryApplication
-from config.asgi import application as control_plane
-from django.test import Client
 from formulation.config import Settings as FormulationSettings
 from formulation.main import FormulationApplication
 from knowledge.config import RetrievalSettings, ServerSettings
 from knowledge.config import Settings as KnowledgeSettings
 from knowledge.main import KnowledgeApplication
-from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+from langchain_core.messages import AIMessage, HumanMessage
 from langgraph.checkpoint.memory import InMemorySaver
-from memory.config import Settings as MemorySettings
-from memory.main import MemoryApplication
 from runtime.app.archive import InMemoryArchiveRecorder
-from runtime.app.archive.adapter import DjangoArchiveRecorder
 from runtime.app.context import ContextBudget
 from runtime.app.graph import ReActGraph
 from runtime.app.llm import ScriptedToolModel
@@ -40,18 +30,14 @@ from runtime.app.mcp.client import McpServerConfig, McpTool, McpToolClient
 from runtime.app.runner import RunOrchestrator
 from runtime.app.skills.catalog import ToolCatalog
 from runtime.app.skills.registry import SkillRegistry
-from runtime.app.tools import ToolContext
 from sextans.contracts import (
     CorpusVisibility,
-    MemoryIndexSuggestion,
     RuntimeMessage,
     RuntimeRunRequest,
     SSEEventType,
-    ToolResultEnvelope,
 )
 from templates.config import Settings as TemplateSettings
 from templates.main import TemplateApplication
-from test_collaboration_mcp import LiveHttpService
 from test_formulation_runtime import FakeFormulationRepository
 from test_material_runtime import FakeTemplateRepository
 from test_mcp_http import (
@@ -61,9 +47,6 @@ from test_mcp_http import (
     InMemoryKnowledgeRepository,
     LiveServer,
 )
-from testsupport.rbac_fixtures import tenants, users
-
-from services.control_plane_test_database import ControlPlaneTestDatabase
 
 SECRET = "issue126-runtime-acceptance-secret"
 INITIAL_COMPONENTS = [
@@ -395,353 +378,3 @@ class TestIssue126RuntimeAcceptance:
             "碳酸丙烯酯超过 0.20 限制，增加闪点约束，请反向修订配方与实验计划",
         ]
 
-    @pytest.mark.django_db(databases=["default", "session"], transaction=True)
-    async def test_large_tool_result_is_recovered_verbatim_through_hot_note_index_and_raw_mcp(self, 
-        settings,
-    ) -> None:
-        member = await sync_to_async(
-            lambda: users.create(tenant=tenants.create(), password="secret"), thread_sensitive=True
-        )()
-        task_id = uuid4()
-        await sync_to_async(Session.objects.using("session").create, thread_sensitive=True)(
-            id=task_id,
-            tenant_id=member.tenant_id,
-            user_id=member.id,
-            kind="research_task",
-            status="active",
-            title="长结果记忆找回验收",
-            created_at="2026-01-01T00:00:00Z",
-            updated_at="2026-01-01T00:00:00Z",
-        )
-        secret = settings.INTERNAL_JWT_SECRET
-        db = settings.DATABASES["default"]
-        memory_url = (
-            f"postgresql://{ControlPlaneTestDatabase.memory_role}:"
-            f"{ControlPlaneTestDatabase.memory_role_password}"
-            f"@{db['HOST']}:{db['PORT']}/{db['NAME']}"
-        )
-        cp = LiveHttpService(control_plane, lifespan="off")
-        started: list[LiveHttpService] = []
-        try:
-            await cp.start()
-            started.append(cp)
-            memory = LiveHttpService(
-                MemoryApplication(
-                    MemorySettings(
-                        database_url=memory_url,
-                        internal_jwt_secret=secret,
-                        control_plane_url=cp.base_url,
-                    )
-                ).app
-            )
-            await memory.start()
-            started.append(memory)
-            memory_client = McpToolClient(
-                McpServerConfig(
-                    name="memory",
-                    url=f"{memory.base_url}/mcp",
-                    scope="mcp:memory",
-                    timeout_seconds=10.0,
-                    max_retries=0,
-                ),
-                secret,
-            )
-            context = ToolContext(
-                tenant_id=str(member.tenant_id),
-                user_id=str(member.id),
-                session_id=str(task_id),
-                request_id="issue126-memory",
-                tool_call_id="issue126-memory",
-                role="member",
-            )
-            memory_tools = {
-                name: McpTool(memory_client, name)
-                for name in (
-                    "memory_hot_note_read",
-                    "memory_hot_note_update",
-                    "memory_index_create",
-                    "memory_index_query",
-                    "memory_raw_record_read",
-                )
-            }
-            long_report = "原始结果-" + ("完整数据" * 4000)
-            suggestion_id = uuid4()
-            suggestion = MemoryIndexSuggestion(
-                suggestion_id=suggestion_id,
-                reason="保留可复现的长结果原始依据",
-                summary="超过 prompt 预算的确定性工具结果",
-                tags=["properties", "deterministic"],
-                operation={"tool_name": "search_compounds"},
-            )
-            envelope = ToolResultEnvelope.wrap(
-                {"ok": True, "report": long_report, "passed": True}, [suggestion]
-            ).model_dump(mode="json")
-            long_tool = LongResultTool(envelope)
-            state = {"result_record_id": ""}
-            raw_read_call = {"index_id": "", "record_id": ""}
-            observed_model_messages: list[list[Any]] = []
-            model_threads: set[str] = set()
-
-            def turn_builder(messages, index, thread_id):
-                observed_model_messages.append(list(messages))
-                model_threads.add(thread_id)
-                last_human = max(
-                    i for i, message in enumerate(messages) if isinstance(message, HumanMessage)
-                )
-                current = messages[last_human:]
-                human_text = str(messages[last_human].content)
-                tool_payloads: list[dict[str, Any]] = []
-                for message in current:
-                    if isinstance(message, ToolMessage):
-                        try:
-                            parsed = json.loads(str(message.content))
-                        except ValueError:
-                            parsed = {"raw": str(message.content)}
-                        tool_payloads.append(
-                            parsed if isinstance(parsed, dict) else {"raw": parsed}
-                        )
-                if human_text == "读取完整实验数据":
-                    if not tool_payloads:
-                        return self.one(
-                            "search_compounds", {"query": "全部记录"}, "call-large"
-                        )
-                    return AIMessage(content="已读取完整实验数据")
-                if len(tool_payloads) == 0:
-                    return self.one(
-                        "memory_hot_note_read", {"session_id": str(task_id)}, "call-note-read-1"
-                    )
-                if len(tool_payloads) == 1:
-                    return self.one(
-                        "memory_index_create",
-                        {
-                            "session_id": str(task_id),
-                            "idempotency_key": f"memory-suggestion:{suggestion_id}",
-                            "reason": "显式接受长结果索引建议",
-                            "summary": "可通过受限只读 SQL 找回长结果",
-                            "tags": ["properties", "deterministic"],
-                            "record_refs": [state["result_record_id"]],
-                        },
-                        "call-index-create",
-                    )
-                if len(tool_payloads) == 2:
-                    return self.one(
-                        "memory_hot_note_update",
-                        {
-                            "session_id": str(task_id),
-                            "expected_version": 0,
-                            "content": {
-                                "goal": "找回超过 12000 字符的原始工具结果",
-                                "sql_templates": [
-                                    "SELECT index_id, reason, summary FROM memory_index "
-                                    f"WHERE record_id = '{state['result_record_id']}'"
-                                ],
-                            },
-                        },
-                        "call-note-update",
-                    )
-                if len(tool_payloads) == 3:
-                    return self.one(
-                        "memory_hot_note_read", {"session_id": str(task_id)}, "call-note-read-2"
-                    )
-                if len(tool_payloads) == 4:
-                    note = tool_payloads[-1]["note"]
-                    template = note["content"]["sql_templates"][0]
-                    return self.one(
-                        "memory_index_query",
-                        {"session_id": str(task_id), "sql": template},
-                        "call-index-query",
-                    )
-                if len(tool_payloads) == 5:
-                    rows = tool_payloads[-1]["rows"]
-                    assert rows, tool_payloads[-1]
-                    raw_read_call["index_id"] = rows[0]["index_id"]
-                    raw_read_call["record_id"] = state["result_record_id"]
-                    return self.one(
-                        "memory_raw_record_read",
-                        {
-                            "session_id": str(task_id),
-                            "index_id": raw_read_call["index_id"],
-                            "record_id": raw_read_call["record_id"],
-                        },
-                        "call-raw-read",
-                    )
-                return AIMessage(content="已通过热点 SQL 模板、索引和原始记录工具找回完整结果")
-
-            model = ScriptedToolModel(turn_builder=turn_builder)
-            events = RecordingEvents()
-            archive = DjangoArchiveRecorder(DjangoRawArchiveRepository())
-            graph = ReActGraph(
-                model,
-                tools={"search_compounds": long_tool, **memory_tools},
-                checkpointer=InMemorySaver(),
-                skills=SkillRegistry.default(),
-                catalog=ToolCatalog.default(),
-                events=events,
-                archive=archive,
-                context_budget=ContextBudget(max_tokens=200000, tool_output_max_chars=12000),
-            ).compile()
-            orchestrator = RunOrchestrator(graph, events, archive=archive)
-            first = RuntimeRunRequest(
-                session_id=task_id,
-                tenant_id=member.tenant_id,
-                user_id=member.id,
-                session_kind="research_task",
-                message=RuntimeMessage(
-                    id=uuid4(), seq=1, content=[{"type": "text", "text": "读取完整实验数据"}]
-                ),
-                request_id="request-large-1",
-                role="member",
-                active_skills=["molecule_screening"],
-            )
-            await orchestrator.run(first, "run-large-1")
-
-            def read_public_archive():
-                client = Client()
-                users.login(client, member)
-                listed = client.get(f"/api/sessions/{task_id}/raw-records")
-                assert listed.status_code == 200, listed.content
-                body = listed.json()
-                result = next(
-                    record
-                    for record in body["records"]
-                    if record["kind"] == "tool.result"
-                    and isinstance(record["payload"], dict)
-                    and record["payload"].get("tool_call_id") == "call-large"
-                )
-                detail = client.get(f"/api/sessions/{task_id}/raw-records/{result['id']}")
-                raw = client.get(f"/api/sessions/{task_id}/raw-records/{result['id']}/raw")
-                return body, result, detail, raw
-
-            archive_body, result_record, detail_response, raw_response = await sync_to_async(
-                read_public_archive, thread_sensitive=True
-            )()
-            assert archive_body["status"]["archive"] == "complete"
-            assert detail_response.status_code == 200
-            assert raw_response.status_code == 200
-            assert raw_response.content.decode("utf-8") == result_record["payload_text"]
-            assert detail_response.json()["record"]["sha256"] == result_record["sha256"]
-            assert len(result_record["payload_text"]) > 12000
-            assert long_report in result_record["payload_text"]
-            assert result_record["sha256"] == hashlib.sha256(
-                result_record["payload_text"].encode("utf-8")
-            ).hexdigest()
-            assert result_record["payload"]["output"]["data"]["report"] == long_report
-            assert any(record["kind"] == "mcp.declaration" for record in archive_body["records"])
-            state["result_record_id"] = result_record["id"]
-
-            suggested = [
-                data
-                for event_type, data in events.items
-                if event_type == SSEEventType.MEMORY_INDEX_SUGGESTED
-            ]
-            assert len(suggested) == 1
-            assert suggested[0]["state"] == "pending"
-            assert result_record["id"] in suggested[0]["raw_record_refs"]
-            prompt_result = next(
-                message
-                for model_messages in observed_model_messages
-                for message in model_messages
-                if isinstance(message, ToolMessage) and message.tool_call_id == "call-large"
-            )
-            assert long_report in prompt_result.content
-            assert '"truncated": true' not in prompt_result.content
-            assert result_record["id"] in prompt_result.content
-
-            before_note = await memory_client.call_tool(
-                "memory_hot_note_read", {"session_id": str(task_id)}, context
-            )
-            assert before_note["version"] == 0
-            assert before_note["note"] is None
-            before_query = await memory_client.call_tool(
-                "memory_index_query",
-                {
-                    "session_id": str(task_id),
-                    "sql": "SELECT index_id, reason, summary FROM memory_index "
-                    f"WHERE record_id = '{result_record['id']}'",
-                },
-                context,
-            )
-            assert before_query["rows"] == []
-
-            second = first.model_copy(
-                update={
-                    "message": RuntimeMessage(
-                        id=uuid4(),
-                        seq=2,
-                        content=[
-                            {
-                                "type": "text",
-                                "text": "请通过热点笔记、记忆索引和原始记录工具找回完整结果",
-                            }
-                        ],
-                    ),
-                    "request_id": "request-large-2",
-                }
-            )
-            await orchestrator.run(second, "run-large-2")
-
-            accepted = [
-                data
-                for event_type, data in events.items
-                if event_type == SSEEventType.MEMORY_INDEX_DECIDED
-            ]
-            assert accepted and accepted[0]["state"] == "accepted"
-            assert accepted[0]["suggestion_id"] == str(suggestion_id)
-            hot_notes = [
-                data
-                for event_type, data in events.items
-                if event_type == SSEEventType.MEMORY_HOT_NOTE_UPDATED
-            ]
-            assert hot_notes and hot_notes[0]["version"] == 1
-            index_events = [
-                data
-                for event_type, data in events.items
-                if event_type.value == "memory.index.created"
-            ]
-            assert index_events and index_events[0]["version"] == 1
-            completed = {
-                data["tool_call_id"]: data
-                for event_type, data in events.items
-                if event_type == SSEEventType.TOOL_CALL_COMPLETED
-            }
-            raw_read = completed["call-raw-read"]["output"]["record"]
-            assert raw_read["content_json"]["output"]["data"]["report"] == long_report
-            assert raw_read["content"] == result_record["payload_text"]
-            assert raw_read["sha256"] == result_record["sha256"]
-            assert raw_read["integrity_verified"] is True
-            assert (
-                hashlib.sha256(raw_read["content"].encode("utf-8")).hexdigest()
-                == raw_read["sha256"]
-            )
-            assert model_threads == {str(task_id)}
-            query_started = [
-                data
-                for event_type, data in events.items
-                if event_type == SSEEventType.TOOL_CALL_STARTED
-                and data.get("tool_call_id") == "call-index-query"
-            ]
-            assert query_started
-            assert (
-                query_started[0]["input"]["sql"]
-                == hot_notes[0]["note"]["content"]["sql_templates"][0]
-            )
-
-            replay = await memory_client.call_tool(
-                "memory_index_create",
-                {
-                    "session_id": str(task_id),
-                    "idempotency_key": f"memory-suggestion:{suggestion_id}",
-                    "reason": "显式接受长结果索引建议",
-                    "summary": "可通过受限只读 SQL 找回长结果",
-                    "tags": ["properties", "deterministic"],
-                    "record_refs": [state["result_record_id"]],
-                },
-                context,
-            )
-            assert replay["ok"] is True
-            assert replay["index"]["index_id"] == index_events[0]["index_id"]
-            assert replay["events"] == []
-            assert len(long_tool.calls) == 1
-        finally:
-            for service in reversed(started):
-                await service.stop()

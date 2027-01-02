@@ -22,15 +22,12 @@ from runtime.app.config import Settings
 from runtime.app.context import ContextBudget
 from runtime.app.context_assembly import PromptAssembler
 from runtime.app.events import NullEventWriter
-from runtime.app.execution.stack import ExecutionStack
 from runtime.app.graph import ReActGraph
 from runtime.app.hotnote.model import HotNoteSnapshot
 from runtime.app.hotnote.postgres import PostgresHotNoteReader
 from runtime.app.hotnote.renderer import HotNotePromptRenderer
 from runtime.app.llm import ScriptedToolModel
 from runtime.app.mcp.client import McpServerConfig, McpToolClient, McpToolRegistry
-from runtime.app.review.policy import ReviewPolicy
-from runtime.app.review.rules import DeterministicReviewRules
 from runtime.app.runner import RunOrchestrator
 from runtime.app.skills.activation import SkillActivationCommands
 from runtime.app.skills.catalog import ToolCatalog
@@ -269,13 +266,21 @@ class TestPromptAssemblerHotNote:
         assert "系统不会自动读取、总结或注入热点" not in prompt
         assert "自动注入" in prompt
         assert "只读" in prompt
-        assert "memory_hot_note_update" in prompt
-        assert "不自动创建记忆索引" in prompt or "不自动建索引" in prompt
+        assert "memory_write" in prompt
+        assert "不自动创建" in prompt
 
         schemas = {
             item["name"]: item for item in ToolCatalog.default().tool_schemas()
         }
-        assert "不会自动召回或注入" not in schemas["memory_hot_note_read"]["description"]
+        assert "Agent 摘要" in schemas["memory_write"]["description"]
+        assert "memory_hot_note_read" not in schemas
+        assert {
+            "memory_search",
+            "memory_read",
+            "memory_query",
+            "memory_write",
+            "memory_forget",
+        } <= set(schemas)
 
 
 class PlannedTurns:
@@ -445,196 +450,6 @@ class TestHotNoteRuntimeInjection:
             allowed_tools=tools,
             active_skills=[],
         )
-
-    async def test_agent_updates_and_every_next_call_reflects_committed_version(self) -> None:
-        session_id, tenant_id, user_id = uuid4(), uuid4(), uuid4()
-        source_ref = uuid4()
-        env = HotNoteRuntimeEnv()
-        await env.start(tenant_id, session_id, user_id)
-        try:
-            goal_v1 = "第一阶段目标-低温电导率提升"
-            goal_v2 = "第二阶段目标-高倍率循环寿命"
-            turns = PlannedTurns(
-                [
-                    AIMessage(
-                        content="",
-                        tool_calls=[
-                            {
-                                "name": "memory_hot_note_update",
-                                "args": {
-                                    "session_id": str(session_id),
-                                    "expected_version": 0,
-                                    "content": {
-                                        "goal": goal_v1,
-                                        "hotspots": ["添加剂 C 浓度"],
-                                        "source_refs": [str(source_ref)],
-                                        "sql_templates": [
-                                            "DELETE FROM memory_index_revision"
-                                        ],
-                                    },
-                                },
-                                "id": "hn-write-v1",
-                            }
-                        ],
-                    ),
-                    AIMessage(content="已写入第一版笔记"),
-                    AIMessage(
-                        content="",
-                        tool_calls=[
-                            {
-                                "name": "memory_hot_note_update",
-                                "args": {
-                                    "session_id": str(session_id),
-                                    "expected_version": 1,
-                                    "content": {
-                                        "goal": goal_v2,
-                                        "hotspots": ["循环 500 圈容量保持率"],
-                                    },
-                                },
-                                "id": "hn-write-v2",
-                            }
-                        ],
-                    ),
-                    AIMessage(content="已修订第二版笔记"),
-                    AIMessage(content="纯问答，不再改笔记"),
-                ]
-            )
-            model = ScriptedToolModel(turn_builder=turns.build)
-            skills = SkillRegistry.default()
-            catalog = ToolCatalog.default()
-            archive = InMemoryArchiveRecorder()
-            assert env.reader is not None
-            execution = ExecutionStack(
-                llm=model,
-                tools=env.tools,
-                skills=skills,
-                catalog=catalog,
-                policy=ReviewPolicy(
-                    DeterministicReviewRules.default(skills, catalog)
-                ),
-                events=NullEventWriter(),
-                operations=None,
-                archive=archive,
-                declarations=None,
-                hot_note_reader=env.reader,
-            )
-            graph = ReActGraph(
-                model,
-                checkpointer=InMemorySaver(),
-                execution=execution,
-                archive=archive,
-            ).compile()
-            orchestrator = RunOrchestrator(graph, NullEventWriter(), archive=archive)
-
-            await orchestrator.run(
-                self._run_request(
-                    session_id,
-                    tenant_id,
-                    user_id,
-                    "先记录当前目标",
-                    1,
-                    ["memory_hot_note_update"],
-                ),
-                "run-hn-1",
-            )
-            assert len(turns.seen) == 2
-            assert self._l0_blocks(str(turns.seen[0][0]["content"])) == ""
-            first_block = self._l0_blocks(str(turns.seen[1][0]["content"]))
-            assert '<hot_note_l0 version="1"' in first_block
-            assert goal_v1 in first_block
-            assert str(source_ref) in first_block
-            assert "DELETE FROM memory_index_revision" in first_block
-            assert "绝不自动执行" in first_block
-            identity_v1 = await env.current_identity(session_id)
-            assert identity_v1 is not None
-            assert identity_v1[0] in first_block
-            assert identity_v1[1] in first_block
-            assert env.pool is not None
-            async with env.pool.connection() as conn:
-                cursor = await conn.execute(
-                    "SELECT revision_id, content_sha256 FROM "
-                    "mcp_memory.hot_note_revision "
-                    "WHERE tenant_id = %s AND session_id = %s AND version = 1",
-                    (tenant_id, session_id),
-                )
-                history_row = await cursor.fetchone()
-            assert history_row is not None
-            assert str(history_row[0]) == identity_v1[0]
-            assert str(history_row[1]) == identity_v1[1]
-            assert await env.note_counts(tenant_id, session_id) == (1, 1, 0)
-
-            await orchestrator.run(
-                self._run_request(
-                    session_id,
-                    tenant_id,
-                    user_id,
-                    "把目标改为循环寿命",
-                    2,
-                    ["memory_hot_note_update"],
-                ),
-                "run-hn-2",
-            )
-            assert len(turns.seen) == 4
-            start_v2_run_block = self._l0_blocks(str(turns.seen[2][0]["content"]))
-            assert '<hot_note_l0 version="1"' in start_v2_run_block
-            assert goal_v1 in start_v2_run_block
-            after_v2_block = self._l0_blocks(str(turns.seen[3][0]["content"]))
-            assert '<hot_note_l0 version="2"' in after_v2_block
-            assert goal_v2 in after_v2_block
-            assert goal_v1 not in after_v2_block
-            assert await env.note_counts(tenant_id, session_id) == (2, 2, 0)
-
-            await orchestrator.run(
-                self._run_request(
-                    session_id,
-                    tenant_id,
-                    user_id,
-                    "只回答，不要改笔记",
-                    3,
-                    [],
-                ),
-                "run-hn-3",
-            )
-            assert len(turns.seen) == 5
-            third_run_block = self._l0_blocks(str(turns.seen[4][0]["content"]))
-            assert '<hot_note_l0 version="2"' in third_run_block
-            assert goal_v2 in third_run_block
-
-            # System and runtime never wrote the note or created a memory index.
-            assert await env.note_counts(tenant_id, session_id) == (2, 2, 0)
-            identity_final = await env.current_identity(session_id)
-            assert identity_final is not None
-            assert identity_final[0] in third_run_block
-            assert identity_final[1] in third_run_block
-
-            # Only the two explicit agent tool calls ran; sql_templates never executed.
-            snapshot = await graph.aget_state(
-                {"configurable": {"thread_id": str(session_id)}}
-            )
-            checkpoint_messages = snapshot.values["messages"]
-            tool_names = [
-                call["name"]
-                for message in checkpoint_messages
-                if isinstance(message, AIMessage)
-                for call in message.tool_calls
-            ]
-            assert tool_names == ["memory_hot_note_update", "memory_hot_note_update"]
-            assert all(
-                "<hot_note_l0" not in str(message.content)
-                for message in checkpoint_messages
-            )
-            assert not any(
-                isinstance(message, SystemMessage)
-                for message in checkpoint_messages
-            )
-
-            records = await archive.list_records(session_id)
-            model_requests = [r for r in records if r.kind == "model.request"]
-            assert len(model_requests) == 5
-            for index, record in enumerate(model_requests):
-                assert record.payload["messages"] == turns.seen[index]
-        finally:
-            await env.close([session_id])
 
     async def test_teammate_sees_shared_hot_note_without_leaking_to_other_task(self) -> None:
         session_id, other_session_id = uuid4(), uuid4()

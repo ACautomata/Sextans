@@ -390,7 +390,7 @@ cd "<install-dir>" && ./deploy/upgrade/upgrade.sh --package /path/to/sextans-off
 ## 热点笔记与记忆 MCP
 
 - `memory` 使用独立 `mcp_memory` schema 与数据库角色；角色仅能修改自己的热点投影，读取 `identity.user` 与 `session.session` 以执行真实用户、租户、研发任务权限判断，无身份、主会话、产物或原始档案写权限。
-- 当前热点笔记版本（带 version 与来源引用）由 runtime 在每次模型调用前只读自动注入系统/L0 块（主助手与协作者一致），系统绝不改写热点笔记、不自动创建记忆索引。`memory_hot_note_read` 供 Agent 主动重读核对，`memory_hot_note_update` 由 Agent 按 `expected_version` 主动修订；`retrieval_manual` 与 `sql_templates` 中的 SQL 只是不可自动执行的笔记文本。
+- agent-runtime 拥有独立的 `runtime_memory` schema（角色 `agent_runtime` 独占，运行时由 runtime 迁移器创建与升级），内建 `memory_search`、`memory_read`、`memory_query`、`memory_write`、`memory_forget` 五个 session-scoped 记忆卡片工具；L2 复用现有原始运行记录，不复制、不引入 embedding。旧 `memory_hot_note_*` / `memory_archive_*` / `memory_index_*` 工具已从 runtime Agent 工具面移除；旧 memory MCP 服务与 `mcp_memory` 表暂时保留，留给后续清理。
 - 更新必须携带 `expected_version`，冲突返回 `VERSION_CONFLICT` 与当前版本。版本与 `memory.hot_note.updated` 事件同一 PostgreSQL 事务追加，历史不可修改；Redis 仅负责 SSE 传输和重放，记忆服务故障不影响原始档案。
 - 控制面 `GET /api/sessions/<id>/hot-note` 与 `/history` 只读展示 Agent 摘要，权限复用研发任务访问策略。
 
