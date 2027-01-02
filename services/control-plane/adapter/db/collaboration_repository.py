@@ -252,6 +252,13 @@ class DjangoTeammateRepository:
                 published_at__isnull=True,
                 payload__teammate_id=str(row.id),
             ).update(published_at=now)
+            TaskEventOutbox.objects.using("session").filter(
+                task_id=row.task_id,
+                event_type="main.run.requested",
+                published_at__isnull=True,
+                payload__request__resume__actor_kind="teammate",
+                payload__request__resume__actor_id=row.actor_id,
+            ).update(published_at=now)
 
     def get(self, scope: CollaborationScope, teammate_id: UUID) -> Teammate | None:
         row = (
