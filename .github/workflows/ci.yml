@@ -258,6 +258,13 @@ jobs:
         with:
           enable-cache: true
       - run: uv sync --frozen --all-packages
+      # deploy/offline/tests boots a private cluster from the runner's own PostgreSQL
+      # server binaries, so the pgvector extension must be installed for that major.
+      - name: Install pgvector for the runner PostgreSQL
+        run: |
+          postgres_major="$(ls /usr/lib/postgresql | sort -n | tail -1)"
+          sudo apt-get update
+          sudo apt-get install -y "postgresql-${postgres_major}-pgvector"
       - run: uv run pytest -q --cov --cov-fail-under=70
         env:
           POSTGRES_PORT: "55432"
