@@ -1,0 +1,52 @@
+{
+  "additionalProperties": false,
+  "description": "Payload of the ``context.usage.updated`` SSE event (\u4e0a\u4e0b\u6587\u7528\u91cf).\n\n``tokens`` is the token estimate of the fully assembled prompt (system block\nincluding the read-only ``<memory_l0>`` block, tool schemas and message\nhistory) compared with ``input_budget_tokens``. The L0 memory budget is\nnever part of this payload.",
+  "properties": {
+    "actor_id": {
+      "default": "main",
+      "title": "Actor Id",
+      "type": "string"
+    },
+    "actor_kind": {
+      "default": "main_assistant",
+      "enum": [
+        "main_assistant",
+        "teammate"
+      ],
+      "title": "Actor Kind",
+      "type": "string"
+    },
+    "input_budget_tokens": {
+      "exclusiveMinimum": 0,
+      "maximum": 1000000000000,
+      "title": "Input Budget Tokens",
+      "type": "integer"
+    },
+    "tail_fraction": {
+      "exclusiveMaximum": 1,
+      "exclusiveMinimum": 0,
+      "title": "Tail Fraction",
+      "type": "number"
+    },
+    "tokens": {
+      "maximum": 1000000000000,
+      "minimum": 0,
+      "title": "Tokens",
+      "type": "integer"
+    },
+    "trigger_fraction": {
+      "exclusiveMinimum": 0,
+      "maximum": 1,
+      "title": "Trigger Fraction",
+      "type": "number"
+    }
+  },
+  "required": [
+    "tokens",
+    "input_budget_tokens",
+    "trigger_fraction",
+    "tail_fraction"
+  ],
+  "title": "ContextUsageData",
+  "type": "object"
+}

@@ -46,7 +46,11 @@ from sextans.contracts.collaboration import (
     TeamTaskView,
     UpdateTeamTaskInput,
 )
-from sextans.contracts.compaction import ManualCompactRequest, ManualCompactResponse
+from sextans.contracts.compaction import (
+    ContextUsageData,
+    ManualCompactRequest,
+    ManualCompactResponse,
+)
 from sextans.contracts.events import (
     ActorKind,
     EventActor,
@@ -212,6 +216,7 @@ class SSEEventType(StrEnum):
     GOAL_CHANGED = "goal.changed"
     TEAM_BOARD_UPDATED = "team.board.updated"
     INTERFACE_GENERATED = "interface.generated"
+    CONTEXT_USAGE_UPDATED = "context.usage.updated"
 
 
 class ReviewDecision(StrEnum):
@@ -478,6 +483,7 @@ class ContractSchemaExporter:
             "run_completed_data.schema.json": RunCompletedData.model_json_schema(),
             "error_event_data.schema.json": ErrorEventData.model_json_schema(),
             "runtime_cancel_request.schema.json": RuntimeCancelRequest.model_json_schema(),
+            "context_usage_data.schema.json": ContextUsageData.model_json_schema(),
             "manual_compact_request.schema.json": ManualCompactRequest.model_json_schema(),
             "manual_compact_response.schema.json": ManualCompactResponse.model_json_schema(),
             "run_cancelled.schema.json": RunCancelled.model_json_schema(),
@@ -689,6 +695,7 @@ __all__ = [
     "RunCompletedData",
     "RunState",
     "RunStatus",
+    "ContextUsageData",
     "ManualCompactRequest",
     "ManualCompactResponse",
     "RuntimeCancelRequest",
