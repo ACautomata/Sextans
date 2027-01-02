@@ -15,8 +15,9 @@ END $$;
 
 -- Only object owners grant cross-schema access. Runtime cannot mutate raw facts.
 SET ROLE control_plane;
--- Runtime authoritative-record lookups only read task-scoped rows.
-GRANT SELECT ON session.tool_call, session.artifact, session.session TO agent_runtime;
+-- Runtime task-access lookups only read session ownership; tool_call/artifact and
+-- the session schema belongs to the control plane and has no runtime readers.
+GRANT SELECT ON session.session TO agent_runtime;
 ALTER FUNCTION session.complete_raw_archive_record(uuid) OWNER TO control_plane;
 GRANT UPDATE ON session.raw_archive_record TO control_plane;
 GRANT EXECUTE ON FUNCTION session.complete_raw_archive_record(uuid) TO agent_runtime;

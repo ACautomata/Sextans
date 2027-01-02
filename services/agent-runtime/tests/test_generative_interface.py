@@ -915,7 +915,7 @@ class TestInterfaceScopeAndWiring:
         assert "validation_report:" not in prompt
         assert "review_detail" not in prompt
         assert "validation_detail" not in prompt
-        assert "热点笔记" in prompt
+        assert "记忆卡片" in prompt
         assert "原生组件" in prompt
         teammate_prompt = AgentPromptBuilder(
             SkillRegistry.default(), InterfaceLibrary.default().system_prompt
