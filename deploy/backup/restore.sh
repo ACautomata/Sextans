@@ -25,13 +25,12 @@ REDIS_READY_TIMEOUT="${REDIS_READY_TIMEOUT:-60}"
 REDIS_READY_INTERVAL="${REDIS_READY_INTERVAL:-2}"
 export COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-sextans}"
 
-MCP_MIGRATION_SERVICES=(compound-library molecule-properties knowledge formulation-rules experiment-templates memory numerics planning)
+MCP_MIGRATION_SERVICES=(compound-library molecule-properties knowledge formulation-rules experiment-templates numerics planning)
 
 APP_SERVICES=(
   web
   control-plane
   control-plane-consumer
-  control-plane-outbox-relay
   control-plane-celery-beat
   control-plane-celery-worker
   collaboration
@@ -42,7 +41,6 @@ APP_SERVICES=(
   molecule-properties
   formulation-rules
   experiment-templates
-  memory
   numerics
   planning
   solver-worker
@@ -428,6 +426,11 @@ if ! run compose exec -T postgres sh -c \
   'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1' \
   < "${ROOT_DIR}/deploy/compose/initdb/03-existing-database-provisioning.sql"; then
   rollback_restore "database provisioning failed after restore"
+fi
+if ! run compose exec -T postgres sh -c \
+  'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1' \
+  < "${ROOT_DIR}/deploy/compose/initdb/04-mcp-databases.sql"; then
+  rollback_restore "MCP database provisioning failed after restore"
 fi
 if ! run compose run --pull never --rm --no-deps --entrypoint sh control-plane \
   -c "python manage.py migrate --database=default --noinput && python manage.py migrate --database=session --noinput"; then

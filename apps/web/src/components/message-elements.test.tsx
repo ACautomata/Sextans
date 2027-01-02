@@ -3,7 +3,6 @@ import { describe, expect, it, vi } from "vitest";
 import {
   ArtifactCard,
   AssistantReply,
-  HandoffDocumentCard,
   HumanConfirmCard,
   QueryRecord,
   ReviewBar,
@@ -142,28 +141,4 @@ describe("message stream elements", () => {
     expect(screen.getByText("已拒绝")).toBeInTheDocument();
   });
 
-  it("normalizes separator dots in artifact and handoff titles", () => {
-    render(
-      <HandoffDocumentCard fromTitle="高镍三元电解液添加剂筛查 · 配方筛查" summary="已确认交接。" />,
-    );
-    expect(screen.getByText("来自「高镍三元电解液添加剂筛查：配方筛查」的交接文档")).toBeInTheDocument();
-  });
-
-  it("renders a handoff document card in domain language", () => {
-    render(
-      <HandoffDocumentCard
-        fromTitle="高镍三元电解液添加剂筛查"
-        summary="基于上级会话确认的 3 个候选分子，进入配方筛查阶段。"
-        artifactRefs={["候选分子（3 个）"]}
-        suggestedCapabilities={["formulation-screening", "formulation-rules"]}
-      />,
-    );
-    expect(
-      screen.getByText("来自「高镍三元电解液添加剂筛查」的交接文档"),
-    ).toBeInTheDocument();
-    expect(screen.getByText("基于上级会话确认的 3 个候选分子，进入配方筛查阶段。")).toBeInTheDocument();
-    expect(screen.getByText("引用产物：候选分子（3 个）")).toBeInTheDocument();
-    expect(screen.getByText("配方筛查")).toBeInTheDocument();
-    expect(screen.getByText("配方规则校验")).toBeInTheDocument();
-  });
 });

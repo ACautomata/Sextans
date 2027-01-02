@@ -38,8 +38,6 @@ class DeterministicReportFixture:
                     "metric_key": "yield_rate",
                     "value": 0.873,
                     "unit": "1",
-                    "run_id": "run-9001",
-                    "tool_call_id": "tc-solve-9001",
                 }
             ],
             "objective_constraints": [
@@ -48,13 +46,6 @@ class DeterministicReportFixture:
             "sections": [
                 {"key": "plan", "title": "验证安排", "content": "开展三组平行实验验证模型预测"}
             ],
-            "run_refs": [
-                {
-                    "tool_call_id": "tc-solve-9001",
-                    "run_id": "run-9001",
-                    "purpose": "提供目标产物收率的正式求解值",
-                }
-            ],
         }
 
     def card(self) -> dict[str, Any]:
@@ -62,10 +53,10 @@ class DeterministicReportFixture:
             "artifact_id": "019b0000-0000-7000-8000-00000000ab01",
             "artifact_type": "experiment_planning_report",
             "title": "实验规划报告：收率窗口验证",
-            "summary": "已核对正式求解结果的实验规划报告",
+            "summary": "包含 1 项引用指标与 1 个规划章节。",
             "status": "pending_review",
             "revision": 1,
-            "validation_state": "verified",
+            "validation_state": "unverified",
             "payload": self.payload(),
         }
 
@@ -76,7 +67,11 @@ class DeterministicReportFixture:
                 "published": published,
                 "artifact_card": self.card() if published else None,
                 "report_id": "rep-1" if published else None,
-                "reason": "发布成功" if published else "核验未通过，未发布正式产物",
+                "reason": (
+                    "结构预检通过，实验规划报告已作为产物卡片发布。"
+                    if published
+                    else "提交未通过结构预检"
+                ),
             },
         }
 
@@ -198,7 +193,7 @@ class TestPlanningReportDeterministicGate192:
             'notes = Col([\n'
             '  Text("在目标温度窗口内最大化产物收率"),\n'
             '  Text("开展三组平行实验验证模型预测"),\n'
-            '  Text("来源编号 tc-solve-9001，运行 run-9001")\n'
+            '  Text("本报告依据正式数值求解结果整理")\n'
             '])'
         )
         for program in (None, rich_program):
@@ -345,7 +340,7 @@ class TestPlanningReportDeterministicGate192:
                 'root = Col([title, table, ref])\n'
                 'title = Title("实验规划数据")\n'
                 'table = Table(["指标", "数值"], [["目标产物收率", 0.873]])\n'
-                'ref = Text("数据来源运行 run-7777")'
+                'ref = Text("设定温度为 330.0 K")'
             ),
         ]
         for program in tampered_programs:

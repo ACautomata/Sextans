@@ -40,7 +40,7 @@ class SeedFormulationCommand:
                     tenant_id,
                     Path(args.rules),
                     Path(args.formulations),
-                    DatabaseUrl.conninfo(database_url, "mcp_formulation"),
+                    DatabaseUrl.conninfo(database_url),
                 )
             )
         except (InvalidSeedData, ValueError) as exc:

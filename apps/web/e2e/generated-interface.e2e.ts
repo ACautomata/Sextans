@@ -63,16 +63,10 @@ test.describe("受控生成式界面", () => {
     expect(pageErrors).toEqual([]);
   });
 
-  test("旧会话与无生成界面事件流保持原样", async ({ page }) => {
+  test("无生成界面事件流保持原样", async ({ page }) => {
     await login(page);
     const lineage = page.getByRole("complementary", { name: "会话脉络" });
-    const historical = lineage.getByRole("region", { name: "历史阶段会话（只读）" });
-    await historical
-      .getByRole("button", { name: /历史高镍三元电解液添加剂筛查：配方筛查/ })
-      .click();
-    await expect(page.getByText("来自「历史高镍三元电解液添加剂筛查」的交接文档")).toBeVisible();
-    await expect(page.locator(".generated-interface")).toHaveCount(0);
-
+    await expect(lineage.getByRole("region", { name: /历史阶段/ })).toHaveCount(0);
     await lineage.getByRole("button", { name: /高镍三元电解液添加剂筛查/ }).first().click();
     await send(page, "修订");
     await expect(page.getByText("已根据新增约束修订同一研发任务的计划。")).toBeVisible();

@@ -8,6 +8,37 @@ Upgrades only make backward-compatible database changes (add column / dual write
 switch reads, drop later), so rolling back to the previous image package does not
 require down migrations.
 
+## [0.6.0] - 2027-01-02
+
+### Added
+
+- agent-runtime 内建 log-first 记忆核心。新增 runtime 自有 `runtime_memory` schema 与记忆卡片表（`key`、`kind`、`value`、必填 `refs`、`tags`、`pinned`、`active` / `superseded` / `tombstoned`、`superseded_by` / `valid_to`、`idempotency_key`、作者与 `content_sha256`），并提供 `memory_search`、`memory_read`、`memory_query`、`memory_write`、`memory_forget` 五个 session-scoped 工具：写入必须引用当前会话可见的完整原始运行记录（缺失或悬空即拒绝），同 key 再写把旧卡片标为 superseded 而不删除，`memory_forget` 写墓碑后不再检索、返回或注入；旧 11 个记忆 MCP 工具移除（#230）。
+- L0 只读注入改为 active 且 pinned 的记忆卡片：按 kind 再按 key 排序，渲染为 system 块最前面的 `<memory_l0>` 块并标注只读来源与快照版本；`MEMORY_L0_MAX_TOKENS`（默认 2000）预算在写入时校验，pinned 卡片超预算的 `memory_write` 被拒绝而不是在注入时截断；读取或解析失败时 fail-open 省略整块（#231）。
+- 上下文面板改经 agent-runtime internal API（`runtime:memory_cards` scope）读取记忆卡片，控制面提供 `GET /api/sessions/<session_id>/memory-cards`；记忆事件改为 `memory.card.written` / `memory.card.tombstoned`，建议与忽略事件保留为 `memory.card.suggested` / `memory.card.decided`（#232）。
+- 每个 MCP 服务拥有独立 PostgreSQL 数据库与登录角色：`knowledge`、`compound-library`、`molecule-properties`、`formulation-rules`、`experiment-templates`、`numerics`、`planning` 分别使用 `sextans_mcp_<name>` 与 `mcp_<name>`，Alembic 以 owner 角色在自己数据库的 `public` schema 上迁移；新增幂等的 `deploy/compose/initdb/04-mcp-databases.sql`（建库建角色、撤销 `PUBLIC` 连接、只授予 owner `CONNECT`；`vector` 只建在 `sextans_mcp_knowledge`，`pg_trgm` 建在 `sextans`），`install.sh` / `upgrade.sh` / `restore.sh` 在迁移前重放 `03` 与 `04`（#236）。
+- 数据库边界守卫测试 `tests/test_database_boundary_guard.py`（随 `make test-app` 运行）扫描 MCP 迁移、部署 SQL 与 compose / 连接配置，出现跨 schema 的 view / GRANT / FK / schema 限定引用，或 MCP 连接配置指向非自身 database 即失败并给出路径；`deploy/offline/tests/test_mcp_owned_databases.py` 在全新集群上验证独立数据库 / 角色、连接隔离、最小权限与 owner 迁移（#237）。
+- 新增 ADR-0020（MCP 自有数据库）、ADR-0021（runtime 内 log-first 记忆核心）、ADR-0022（移除遗留阶段会话与交接架构）、ADR-0023（移除数值运行 id 证据门），并修订 ADR-0001、0002、0007、0009、0014、0017；另记录 ADR-0024（管理员独立管理端，含首个管理员一次性 setup 口令）与 ADR-0025（用户级上下文压缩设置）的设计决策（#247、#248、#250）。
+
+### Changed
+
+- 实验规划报告不再做数值任务 id 核验：契约删除 `ExperimentPlanningReportPayload.run_refs`、`QuotedMetric.run_id` / `tool_call_id` 与 `RunReference`；planning MCP 的 `submit_experiment_planning_report` 只做结构与非有限数预检并保存发布，删除 `validate_experiment_planning_report`、`get_validation_report`、run-log 仓库与核验策略；runtime 删除 `NumericalPlanReferenceRule` 与 `NumericalTeamTaskCompletionRule` 及其证据加载源（`solve_model` 的异步等待与 `pending_waits` 不变）；控制面 `experiment_planning_report` 不再走权威核验，按普通产物转发与落库；数值类团队任务标完成不再要求计算 id 或报告 id；`molecule_candidates` / `formulation_candidates` 等其他域产物的权威核验保持不变（#234、#235）。
+- 彻底清除 3-loops 阶段会话 / 交接遗留：control-plane 删除 handoff 应用模块、仓库、六个 HTTP 路由与视图、`HANDOFF_*` 审计动作与 `handoff_payload` 脱敏、`handoff_document` 与 handoff 专用 `outbox_event` 表、outbox relay 容器与 `handoff:events` 流；`session` 表删除 `stage`、`handoff_id`、`legacy_stage`，会话类型固定为 `research_task`；agent-runtime 删除 handoff consumer / draft / 路由与 `runtime:handoff_draft` scope，删除 graph 的 stage / handoff 状态与阶段分支；契约删除 stage / handoff 类型与对应 JSON Schema；web 删除 Handoff 对话框、历史交接读取、stage 标签与 `legacy_stage` 分支；删除 `packages/evals` 整套与 Make / CI 的 evals 目标；`seed_demo` 只建演示租户与账号（#227、#228、#229）。
+- control-plane `session` 迁移链重写为干净基线 `session_db.0001_initial`：空库执行一次迁移即得到只含研发任务的 schema（#227）。
+- 手机号脱敏正则收紧为字母数字边界之外才算号码：SHA-256 digest、UUID 中的数字串不再被误判为手机号，独立号码与紧邻标点 / 引号的号码仍被脱敏（#250）。
+
+### Removed
+
+- `services/mcp/memory` 服务与容器、`mcp:memory` scope、`mcp_memory` schema 及旧记忆工具（`memory_hot_note_*`、`memory_index_*`、`memory_raw_record_read`、`memory_archive_*`）；控制面与 runtime 不再直读 `mcp_memory.*`（#233）。
+- `mcp_planning_read` 角色及其 `session.tool_call` 授权，以及全部跨 schema 视图、GRANT 与直接 SQL（含 `mcp_memory.raw_archive_canonical_scoped` 与 `mcp_memory`、`session`、`identity` 之间的互授）；runtime 的 `session.tool_call` 与 `session.artifact` SELECT 授权一并回收（#236、#237）。
+- 环境变量 `HANDOFF_STREAM`、`HANDOFF_DRAFT_MAX_TOKENS`、`HANDOFF_CONSUMER_*`、`MCP_MEMORY_URL`、`MCP_MEMORY_SCOPE`、`MCP_MEMORY_DB_USER` / `MCP_MEMORY_DB_PASSWORD`、`MEMORY_ARCHIVE_SEARCH_MODE`；`.env.example` 改为新增 `MEMORY_L0_MAX_TOKENS`（#231、#233）。
+
+### Upgrade notes
+
+- 破坏性版本，产品未上线，不写兼容迁移也不搬迁旧数据；`0.5.0` 及更早的数据库不能原地升级。`session` 迁移链已重写为单一基线 `session_db.0001_initial`（旧 revision 不再存在），MCP 数据也从共享 `sextans` 的 `mcp_*` schema 改为每个服务独立的 `sextans_mcp_*` 数据库。升级须按新拓扑重建全部数据库：以空 `pgdata` 启动（或新建空库）让 initdb 执行 `01-schemas.sql`、`03-existing-database-provisioning.sql` 与 `04-mcp-databases.sql`，再跑控制面 `python manage.py migrate`（`default` + `session`）与 7 个 MCP 服务的 `alembic upgrade head`；`runtime_memory` 的卡片表、视图与账本由 agent-runtime 启动时自建迁移。`upgrade.sh` 仍会自动同步部署定义并在迁移前重放 `03` 与 `04`，但不会把旧库改造成新拓扑；旧 `mcp_*` / `mcp_memory` schema 里的数据、旧记忆、旧交接文档与旧规划报告直接丢弃（决策见 ADR-0020 / ADR-0022 / ADR-0023）。
+- 部署定义：`docker-compose.yml` 删除 `memory` 与 `control-plane-outbox-relay` 服务；7 个 MCP 服务与 `knowledge-ingest` 的 `DATABASE_URL` 改为各自独立的 `sextans_mcp_*` 数据库；`postgres` 新增挂载 `deploy/compose/initdb/04-mcp-databases.sql`；`agent-runtime` 新增 `MEMORY_L0_MAX_TOKENS`（默认 2000），删除 `HANDOFF_DRAFT_MAX_TOKENS`、`HANDOFF_CONSUMER_*`、`MCP_MEMORY_URL` 与 `MCP_MEMORY_SCOPE`。`.env` 不会被包覆盖，须对照同步后的 `.env.example` 手工删除已废弃的 `MCP_MEMORY_DB_*`、`MCP_MEMORY_*`、`HANDOFF_*` 与 `MEMORY_ARCHIVE_SEARCH_MODE` 并补入 `MEMORY_L0_MAX_TOKENS`；业务角色口令仍只可使用 URL 非保留字符（`A-Z a-z 0-9 - . _ ~`），详见 [部署与运维手册](deploy/README.md)。
+- 备份与恢复：pgBackRest 仍为实例级备份，但恢复范围从单一 `sextans` 数据库扩展到共享 `sextans` 加 7 个 `sextans_mcp_*` 数据库；`install.sh` / `upgrade.sh` / `restore.sh` 在迁移前重放 `03` 与 `04`，在已有数据卷上补建缺失的 MCP 独立数据库。恢复验收与交付冒烟的证据改为记忆卡片接口（`GET /api/sessions/<id>/memory-cards`）与 `memory.card.written` 事件，恢复演练须按新接口重跑。
+- 回滚：没有兼容阶段的回退路径，只能停写后从升级前备份做 PITR / 恢复并启动与该备份匹配的旧版服务；被丢弃的记忆、交接与规划报告数据不会随回滚恢复。
+
 ## [0.5.0] - 2027-01-01
 
 ### Added

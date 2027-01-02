@@ -3,8 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   ApiClient,
   Artifact,
-  HotNote,
-  MemoryIndexRevision,
+  MemoryCard,
   RawArchiveRecord,
   RawArchiveStatus,
   Session,
@@ -19,7 +18,7 @@ const user: User = {
 };
 
 const task: Session = {
-  id: "s1", tenant_id: "t1", user_id: user.id, kind: "research_task", stage: null,
+  id: "s1", tenant_id: "t1", user_id: user.id, kind: "research_task",
   title: "当前任务", status: "active", depth: 0, parent_session_id: null,
   created_at: "2026-01-01T00:00:00Z", updated_at: "2026-01-01T00:00:00Z",
   last_message_at: null, run_state: "idle", active_run_id: null,
@@ -119,54 +118,54 @@ async function openWorkspace(overrides: Partial<ApiClient> = {}) {
   return { ...view, emit, openEventStream, api };
 }
 
-const hotNote: HotNote = {
-  ok: true,
-  schema_version: "1",
-  session_id: "s1",
-  version: 3,
-  note: {
-    revision_id: "rev-3",
-    version: 3,
+const memoryCards: MemoryCard[] = [
+  {
+    card_id: "c1",
     tenant_id: "t1",
     session_id: "s1",
-    author_id: "u1",
-    previous_sha256: null,
-    provenance: "agent_summary",
-    schema_version: "1",
-    content: {
-      goal: "固定热点目标",
-      hotspots: ["固定热点"],
-      hypotheses: ["固定假设"],
-      retrieval_manual: "固定手册",
-      source_refs: ["raw-1"],
-      unresolved_questions: ["固定未决问题"],
-    },
-    content_sha256: "hash",
+    key: "goal/main",
+    version: 3,
+    kind: "goal",
+    value: "固定记忆目标",
+    refs: ["raw-1"],
+    tags: ["固定标签"],
+    pinned: true,
+    state: "active",
+    superseded_by: null,
+    valid_to: null,
+    idempotency_key: null,
+    author_user_id: "u1",
+    actor_kind: "main_assistant",
+    actor_id: "main",
+    actor_role: "member",
+    content_sha256: "a".repeat(64),
     created_at: "2026-01-01T00:00:00Z",
+    provenance: "agent_summary",
   },
-};
-
-const memoryIndex: MemoryIndexRevision = {
-  schema_version: "1",
-  index_id: "idx-1",
-  tenant_id: "t1",
-  session_id: "s1",
-  version: 2,
-  idempotency_key: "idem-secret",
-  reason: "固定记忆原因",
-  summary: "固定记忆摘要",
-  tags: ["validation"],
-  record_refs: [
-    { record_id: "raw-1", kind: "domain.validation.completed", sequence: 8, sha256: "a".repeat(64), role: "member" },
-  ],
-  content_sha256: "b".repeat(64),
-  user_id: "u1",
-  actor_id: "main",
-  actor_kind: "main_assistant",
-  actor_role: "member",
-  created_at: "2026-01-01T00:00:00Z",
-  provenance: "agent_summary",
-};
+  {
+    card_id: "c2",
+    tenant_id: "t1",
+    session_id: "s1",
+    key: "note/hot",
+    version: 2,
+    kind: "note",
+    value: "固定记忆摘要",
+    refs: ["raw-1"],
+    tags: ["validation"],
+    pinned: false,
+    state: "active",
+    superseded_by: null,
+    valid_to: null,
+    idempotency_key: null,
+    author_user_id: "u1",
+    actor_kind: "main_assistant",
+    actor_id: "main",
+    actor_role: "member",
+    content_sha256: "b".repeat(64),
+    created_at: "2026-01-01T00:00:00Z",
+    provenance: "agent_summary",
+  },
+];
 
 const board: TeamBoard = {
   tasks: [
@@ -363,23 +362,20 @@ function archivedSixSurfaceRecords() {
 }
 
 function expectAllNativeRegionsVisible() {
-  const hot = screen.getByRole("region", { name: "热点笔记" });
-  expect(within(hot).getByText("固定热点目标")).toBeVisible();
-  expect(within(hot).getByText("固定热点")).toBeVisible();
-  expect(within(hot).getByText("版本 3")).toBeVisible();
-  expect(within(hot).getByText("作者：u1")).toBeVisible();
-  expect(within(hot).getByRole("link", { name: "原始事实 #1" })).toHaveAttribute(
+  const memory = screen.getByRole("region", { name: "记忆卡片" });
+  const pinned = within(memory).getByRole("region", { name: "置顶记忆卡片" });
+  expect(within(pinned).getByText("goal/main")).toBeVisible();
+  expect(within(pinned).getByText("固定记忆目标")).toBeVisible();
+  expect(within(pinned).getByText("版本 3")).toBeVisible();
+  expect(within(pinned).getByText("标签：固定标签")).toBeVisible();
+  expect(within(pinned).getByRole("link", { name: "原始事实 #1" })).toHaveAttribute(
     "href",
     "/api/sessions/s1/raw-records/raw-1",
   );
-
-  const memory = screen.getByRole("region", { name: "语义记忆索引" });
-  expect(within(memory).getByText("固定记忆摘要")).toBeVisible();
-  expect(within(memory).getByText("固定记忆原因")).toBeVisible();
-  expect(within(memory).getByRole("link", { name: "原始事实 #8" })).toHaveAttribute(
-    "href",
-    "/api/sessions/s1/raw-records/raw-1",
-  );
+  const unpinned = within(memory).getByRole("region", { name: "未置顶记忆卡片" });
+  expect(within(unpinned).getByText("note/hot")).toBeVisible();
+  expect(within(unpinned).getByText("固定记忆摘要")).toBeVisible();
+  expect(within(unpinned).getByText("版本 2")).toBeVisible();
 
   const timeline = screen.getByRole("region", { name: "统一事件流" });
   expect(within(timeline).getByText("团队任务更新")).toBeVisible();
@@ -406,12 +402,11 @@ beforeEach(() => window.localStorage.clear());
 describe("Workspace native context, collaboration and timeline regions (#177)", () => {
   it("keeps all six native regions when live non-message interface events arrive", async () => {
     const { emit, container } = await openWorkspace({
-      getHotNote: vi.fn().mockResolvedValue(hotNote),
-      listMemoryIndexes: vi.fn().mockResolvedValue([memoryIndex]),
+      listMemoryCards: vi.fn().mockResolvedValue(memoryCards),
       getTeamBoard: vi.fn().mockResolvedValue(board),
       listArtifacts: vi.fn().mockResolvedValue([artifact]),
     });
-    expect(await screen.findByText("固定热点目标")).toBeVisible();
+    expect(await screen.findByText("固定记忆目标")).toBeVisible();
     expect(screen.getByText("核对成膜添加剂独立证据")).toBeVisible();
 
     await act(async () => {
@@ -458,29 +453,29 @@ describe("Workspace native context, collaboration and timeline regions (#177)", 
 
   it("updates native projections on record changes without triggering regeneration or replacement", async () => {
     const { emit, api, openEventStream, container } = await openWorkspace({
-      getHotNote: vi.fn().mockResolvedValue(hotNote),
+      listMemoryCards: vi.fn().mockResolvedValue(memoryCards),
       getTeamBoard: vi.fn().mockResolvedValue(board),
     });
-    expect(await screen.findByText("固定热点目标")).toBeVisible();
+    expect(await screen.findByText("固定记忆目标")).toBeVisible();
 
     await act(async () => {
-      emit("memory.hot_note.updated", {
+      emit("memory.card.written", {
         tenant_id: "t1",
-        version: 4,
-        note: {
-          ...hotNote.note!,
-          revision_id: "rev-4",
+        card: {
+          ...memoryCards[0],
+          card_id: "c-updated",
           version: 4,
-          content: { ...hotNote.note!.content, goal: "更新后的原生热点目标" },
+          value: "更新后的原生记忆目标",
         },
+        superseded_card_id: "c1",
       }, "61-0");
-      emit("interface.generated", liveInterfaceEventData("hot_note", "不应替换热点界面"), "61-1");
+      emit("interface.generated", liveInterfaceEventData("hot_note", "不应替换记忆界面"), "61-1");
     });
 
-    const hot = screen.getByRole("region", { name: "热点笔记" });
-    expect(await within(hot).findByText("更新后的原生热点目标")).toBeVisible();
-    expect(within(hot).getByText("版本 4")).toBeVisible();
-    expect(within(hot).queryByText("不应替换热点界面")).not.toBeInTheDocument();
+    const memory = screen.getByRole("region", { name: "记忆卡片" });
+    expect(await within(memory).findByText("更新后的原生记忆目标")).toBeVisible();
+    expect(within(memory).getByText("版本 4")).toBeVisible();
+    expect(within(memory).queryByText("不应替换记忆界面")).not.toBeInTheDocument();
     expect(container.querySelectorAll("[data-generated-surface]")).toHaveLength(0);
     expect(api.sendMessage).not.toHaveBeenCalled();
     expect(openEventStream).toHaveBeenCalledTimes(1);
@@ -528,8 +523,7 @@ describe("Workspace native context, collaboration and timeline regions (#177)", 
     ];
     const { container, emit } = await openWorkspace({
       getRawArchive: vi.fn().mockResolvedValue({ status: ARCHIVE_STATUS, records }),
-      getHotNote: vi.fn().mockResolvedValue(hotNote),
-      listMemoryIndexes: vi.fn().mockResolvedValue([memoryIndex]),
+      listMemoryCards: vi.fn().mockResolvedValue(memoryCards),
       getTeamBoard: vi.fn().mockResolvedValue(board),
       listArtifacts: vi.fn().mockResolvedValue([artifact]),
     });
@@ -588,9 +582,9 @@ describe("Workspace native context, collaboration and timeline regions (#177)", 
     ];
     const { container } = await openWorkspace({
       getRawArchive: vi.fn().mockResolvedValue({ status: ARCHIVE_STATUS, records }),
-      getHotNote: vi.fn().mockResolvedValue(hotNote),
+      listMemoryCards: vi.fn().mockResolvedValue(memoryCards),
     });
-    expect(await screen.findByText("固定热点目标")).toBeVisible();
+    expect(await screen.findByText("固定记忆目标")).toBeVisible();
     expect(screen.queryByText("跨任务归档热点界面")).not.toBeInTheDocument();
     expect(container.querySelector('[data-legacy-surface-replay="hot_note"]')).toBeNull();
   });
@@ -608,7 +602,7 @@ describe("Workspace native context, collaboration and timeline regions (#177)", 
         Promise.resolve({ ...passedArtifact, id, status: "approved" }),
     );
     const { emit, container, api } = await openWorkspace({
-      getHotNote: vi.fn().mockResolvedValue(hotNote),
+      listMemoryCards: vi.fn().mockResolvedValue(memoryCards),
       getTeamBoard: vi.fn().mockResolvedValue(board),
       listArtifacts: vi.fn().mockResolvedValue([artifact, passedArtifact]),
       decideArtifact,

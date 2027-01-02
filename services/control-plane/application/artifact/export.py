@@ -16,7 +16,6 @@ from sextans.contracts import (
     ExperimentPlanSection,
     ExperimentStep,
     PlanningSection,
-    ValidationReport,
 )
 
 from application.artifact.model import (
@@ -288,49 +287,6 @@ class PlanningMetricComparison:
 
 
 @dataclass(frozen=True)
-class PlanningValidationSummary:
-    """Deterministic verification conclusion shown in exported reports."""
-
-    status_label: str
-    warnings: tuple[str, ...]
-    limitations: tuple[str, ...]
-    issues: tuple[str, ...]
-
-    def __post_init__(self) -> None:
-        for name in ("warnings", "limitations", "issues"):
-            value = getattr(self, name)
-            if not isinstance(value, tuple):
-                object.__setattr__(self, name, tuple(value))
-
-    @classmethod
-    def from_artifact(cls, artifact: Artifact) -> PlanningValidationSummary:
-        labels = {
-            "passed": "核验通过",
-            "passed_with_warnings": "带警告通过",
-            "failed": "未通过",
-            "indeterminate": "无法判定",
-            "unverified": "未核验",
-        }
-        raw = artifact.validation_report
-        if isinstance(raw, dict):
-            try:
-                report = ValidationReport.model_validate(raw)
-            except ValidationError:
-                report = None
-            if report is not None:
-                issues = [issue.message for issue in report.violations]
-                issues.extend(issue.message for issue in report.indeterminate)
-                return cls(
-                    status_label=labels.get(report.status.value, "未核验"),
-                    warnings=tuple(issue.message for issue in report.warnings),
-                    limitations=tuple(report.scope.limitations),
-                    issues=tuple(issues),
-                )
-        fallback = "核验通过" if artifact.validation_state == "verified" else "未核验"
-        return cls(status_label=fallback, warnings=(), limitations=(), issues=())
-
-
-@dataclass(frozen=True)
 class ExperimentPlanningReportDocument:
     """Format-independent view of an experiment_planning_report artifact."""
 
@@ -341,7 +297,6 @@ class ExperimentPlanningReportDocument:
     parameters: tuple[tuple[str, float], ...]
     metrics: tuple[PlanningMetricComparison, ...]
     sections: tuple[PlanningSection, ...]
-    validation: PlanningValidationSummary
     created_at: datetime
 
     def __post_init__(self) -> None:
@@ -366,7 +321,6 @@ class ExperimentPlanningReportDocument:
             parameters=tuple(sorted(report.parameters.items())),
             metrics=tuple(cls._metric_rows(report)),
             sections=tuple(report.sections),
-            validation=PlanningValidationSummary.from_artifact(artifact),
             created_at=artifact.created_at,
         )
 

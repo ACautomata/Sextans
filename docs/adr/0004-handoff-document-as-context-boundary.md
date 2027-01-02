@@ -1,5 +1,5 @@
 ---
-status: superseded for new research tasks by ADR-0008; retained for historical read-only sessions
+status: superseded by ADR-0008 for new research tasks and by ADR-0022 (legacy stage architecture removed)
 ---
 
 # Handoff document as the sole context boundary between sessions

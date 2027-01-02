@@ -130,7 +130,6 @@ class PresentationGraphHarness:
             session_id=uuid4(),
             tenant_id=uuid4(),
             user_id=uuid4(),
-            stage=None,
             message=RuntimeMessage(
                 id=uuid4(), seq=1, content=[{"type": "text", "text": "把查询结果展示成表格"}]
             ),
@@ -895,7 +894,7 @@ class TestInterfaceScopeAndWiring:
     def test_main_assistant_prompt_includes_interface_generation_instructions(self) -> None:
         prompt = AgentPromptBuilder(
             SkillRegistry.default(), InterfaceLibrary.default().system_prompt
-        ).build({"stage": None, "active_skills": []})
+        ).build({"active_skills": []})
         assert "generate_interface" in prompt
         assert "界面描述" in prompt
         assert "Table(" in prompt
@@ -916,13 +915,12 @@ class TestInterfaceScopeAndWiring:
         assert "validation_report:" not in prompt
         assert "review_detail" not in prompt
         assert "validation_detail" not in prompt
-        assert "热点笔记" in prompt
+        assert "记忆卡片" in prompt
         assert "原生组件" in prompt
         teammate_prompt = AgentPromptBuilder(
             SkillRegistry.default(), InterfaceLibrary.default().system_prompt
         ).build(
             {
-                "stage": None,
                 "active_skills": [],
                 "actor_kind": "teammate",
                 "allowed_tools": ["search_compounds"],
@@ -935,7 +933,7 @@ class TestInterfaceScopeAndWiring:
     ) -> None:
         prompt = AgentPromptBuilder(
             SkillRegistry.default(), InterfaceLibrary.default().system_prompt
-        ).build({"stage": None, "active_skills": []})
+        ).build({"active_skills": []})
         assert "source_tool_call_ids" in prompt
         assert "dataRef" not in prompt
         assert "自由视图" not in prompt

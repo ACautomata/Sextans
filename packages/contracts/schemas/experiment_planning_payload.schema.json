@@ -72,16 +72,6 @@
           "title": "Name",
           "type": "string"
         },
-        "run_id": {
-          "minLength": 1,
-          "title": "Run Id",
-          "type": "string"
-        },
-        "tool_call_id": {
-          "minLength": 1,
-          "title": "Tool Call Id",
-          "type": "string"
-        },
         "unit": {
           "minLength": 1,
           "title": "Unit",
@@ -96,38 +86,9 @@
         "name",
         "metric_key",
         "value",
-        "unit",
-        "run_id",
-        "tool_call_id"
+        "unit"
       ],
       "title": "QuotedMetric",
-      "type": "object"
-    },
-    "RunReference": {
-      "additionalProperties": false,
-      "properties": {
-        "purpose": {
-          "minLength": 1,
-          "title": "Purpose",
-          "type": "string"
-        },
-        "run_id": {
-          "minLength": 1,
-          "title": "Run Id",
-          "type": "string"
-        },
-        "tool_call_id": {
-          "minLength": 1,
-          "title": "Tool Call Id",
-          "type": "string"
-        }
-      },
-      "required": [
-        "tool_call_id",
-        "run_id",
-        "purpose"
-      ],
-      "title": "RunReference",
       "type": "object"
     }
   },
@@ -170,14 +131,6 @@
       "title": "Quoted Metrics",
       "type": "array"
     },
-    "run_refs": {
-      "items": {
-        "$ref": "#/$defs/RunReference"
-      },
-      "minItems": 1,
-      "title": "Run Refs",
-      "type": "array"
-    },
     "sections": {
       "items": {
         "$ref": "#/$defs/PlanningSection"
@@ -189,8 +142,7 @@
   "required": [
     "goal",
     "model_rationale",
-    "quoted_metrics",
-    "run_refs"
+    "quoted_metrics"
   ],
   "title": "ExperimentPlanningReportPayload",
   "type": "object"

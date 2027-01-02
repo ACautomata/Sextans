@@ -1,6 +1,6 @@
 # 实验模板库（experiment-templates MCP 服务）
 
-`services/mcp/experiment-templates` 以 MCP Streamable HTTP（内部端口 8006，`/mcp`）暴露两个任务导向工具，使用内部 JWT（scope `mcp:templates`，租户来自 token）鉴权，数据存放在 PostgreSQL 的 `mcp_templates` schema（Alembic 管理迁移）。
+`services/mcp/experiment-templates` 以 MCP Streamable HTTP（内部端口 8006，`/mcp`）暴露两个任务导向工具，使用内部 JWT（scope `mcp:templates`，租户来自 token）鉴权，数据存放在 PostgreSQL 的独立数据库 `sextans_mcp_templates`（由登录角色 `mcp_templates` 拥有，Alembic 管理迁移，表位于该库 `public` schema）。
 
 ## 工具
 
@@ -13,7 +13,7 @@
 
 ## 数据表
 
-- `mcp_templates.template`：`id`、`tenant_id`、`name`、`description`、`body jsonb`、`version`、`active`、`created_at`；`UNIQUE(tenant_id, name, version)`。`body` 保存模板的 `title`、`parameters`、`sections`、`steps`、`bill_of_materials`。
+- `template`：`id`、`tenant_id`、`name`、`description`、`body jsonb`、`version`、`active`、`created_at`；`UNIQUE(tenant_id, name, version)`。`body` 保存模板的 `title`、`parameters`、`sections`、`steps`、`bill_of_materials`。
 
 ## 版本化模板文件与种子 CLI
 

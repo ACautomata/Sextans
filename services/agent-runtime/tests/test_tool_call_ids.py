@@ -231,7 +231,6 @@ class TestToolCallIdsAcrossTurns:
             session_id=session_id,
             tenant_id=tenant_id,
             user_id=user_id,
-            stage="molecule",
             message=RuntimeMessage(
                 id=uuid4(), seq=1, content=[{"type": "text", "text": text}]
             ),

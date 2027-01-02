@@ -4,13 +4,10 @@ from urllib.parse import unquote, urlparse
 
 
 class DatabaseUrlParser:
-    """Converts a PostgreSQL URL into a libpq conninfo string scoped to one schema."""
+    """Converts a PostgreSQL URL into a libpq conninfo string for its own database."""
 
-    def conninfo(
-        self, database_url: str, schema: str, *, include_public: bool = False
-    ) -> str:
+    def conninfo(self, database_url: str) -> str:
         parsed = urlparse(database_url)
-        search_path = f"{schema},public" if include_public else schema
         return " ".join(
             [
                 f"host={parsed.hostname or 'localhost'}",
@@ -18,7 +15,7 @@ class DatabaseUrlParser:
                 f"dbname={self._quote(unquote(parsed.path.lstrip('/')))}",
                 f"user={self._quote(unquote(parsed.username or ''))}",
                 f"password={self._quote(unquote(parsed.password or ''))}",
-                f"options='-c search_path={search_path}'",
+                "options='-c search_path=public'",
             ]
         )
 
@@ -27,5 +24,6 @@ class DatabaseUrlParser:
             return value
         escaped = value.replace("\\", "\\\\").replace("'", "\\'")
         return f"'{escaped}'"
+
 
 DatabaseUrl = DatabaseUrlParser()

@@ -21,7 +21,6 @@ from pydantic import Field
 from runtime.app.config import Settings
 from runtime.app.context import ContextBudget
 from runtime.app.graph import ReActGraph
-from runtime.app.handoff.draft import HandoffDraftGraph
 from runtime.app.llm import ScriptedChatModel, ScriptedToolModel
 from runtime.app.review.classifier import ScriptedReviewClassifier
 from runtime.app.review.model import ClassifierVerdict
@@ -119,7 +118,6 @@ class TestContextBudget:
             session_id=session_id or uuid4(),
             tenant_id=uuid4(),
             user_id=uuid4(),
-            stage="molecule",
             message=RuntimeMessage(id=uuid4(), seq=1, content=[{"type": "text", "text": text}]),
             request_id="req-context",
             active_skills=["molecule_screening"],
@@ -207,7 +205,6 @@ class TestContextBudget:
         await graph.ainvoke(
             {
                 "messages": messages,
-                "stage": "molecule",
                 "active_skills": [],
                 "available_skills": [],
                 "session_id": str(uuid4()),
@@ -263,7 +260,6 @@ class TestContextBudget:
         await graph.ainvoke(
             {
                 "messages": messages,
-                "stage": "molecule",
                 "active_skills": [],
                 "available_skills": [],
                 "session_id": str(uuid4()),
@@ -310,7 +306,6 @@ class TestContextBudget:
         await graph.ainvoke(
             {
                 "messages": messages,
-                "stage": "molecule",
                 "active_skills": [],
                 "available_skills": [],
                 "session_id": str(uuid4()),
@@ -561,66 +556,6 @@ class TestContextBudget:
         assert len(str(sent_non_mcp.content)) < len(non_mcp_text)
         assert "截断" in str(sent_non_mcp.content)
 
-    async def test_handoff_draft_trims_old_messages_to_budget(self) -> None:
-        draft = {
-            "prompt": "基于上游候选分子筛选满足高镍三元电解液要求的配方。",
-            "payload": {
-                "candidates": [
-                    {
-                        "molecule_id": "M-001",
-                        "smiles": "O=S1(=O)CCCO1",
-                        "name": "1,3-丙烷磺酸内酯",
-                        "properties": {"homo_ev": -7.1},
-                        "rank": 1,
-                        "rationale": "成膜性能好",
-                    }
-                ],
-                "criteria": {"weights": {"homo_ev": -1.0}},
-                "evidence_refs": ["P-1"],
-            },
-            "artifact_refs": [],
-            "suggested_skills": ["molecule_screening"],
-            "redaction_notes": [],
-        }
-        recorder = RecordingResponder(reply=json.dumps(draft, ensure_ascii=False))
-        model = ScriptedChatModel(responder=recorder)
-        graph = HandoffDraftGraph(
-            model,
-            context_budget=ContextBudget(max_tokens=1800, tool_output_max_chars=400),
-        ).compile()
-        messages: list[BaseMessage] = [
-            HumanMessage(content="最早的旧问题：" + ("甲" * 3000)),
-            AIMessage(content="最早的旧回答：" + ("乙" * 3000)),
-            HumanMessage(content="最近的问题：" + ("丙" * 100)),
-        ]
-        result = await graph.ainvoke(
-            {
-                "messages": messages,
-                "stage": "molecule",
-                "active_skills": ["molecule_screening"],
-                "artifacts": [],
-                "instruction": "优先考虑成膜性能",
-            }
-        )
-        assert result["output"]["prompt"] == draft["prompt"]
-        sent = recorder.seen[0]
-        assert sent[0].type == "system"
-        assert "交接文档草稿" in str(sent[0].content)
-        assert isinstance(sent[-1], HumanMessage)
-        assert "请生成交接文档草稿" in str(sent[-1].content)
-        text = self.prompt_text(sent)
-        # #91: the earliest turn is kept (truncated) instead of silently dropped, and the
-        # omitted middle is condensed into a labelled excerpt digest.
-        assert "最早的旧问题" in text
-        assert "甲" * 500 not in text
-        assert "最近的问题" in text
-        budget = ContextBudget(max_tokens=1800, tool_output_max_chars=400)
-        assert sum(budget.estimate_message(message) for message in sent) <= budget.max_tokens
-        report = result["context_report"]
-        assert report["total_messages"] == 3
-        assert report["included_messages"] >= 2
-        assert report["summarized_messages"] + report["dropped_messages"] >= 1
-
     async def test_trimmed_context_window_is_logged_with_counts(self, caplog) -> None:
         recorder = RecordingResponder(reply="新回答")
         graph = ReActGraph(
@@ -641,7 +576,6 @@ class TestContextBudget:
                     "tenant_id": str(uuid4()),
                     "user_id": str(uuid4()),
                     "run_id": "run-context-log",
-                    "stage": "molecule",
                     "active_skills": [],
                     "available_skills": [],
                     "artifacts": [],
@@ -901,7 +835,6 @@ class TestContextBudget:
                         ],
                     ),
                 ],
-                "stage": None,
                 "session_kind": "research_task",
                 "active_skills": [],
                 "available_skills": [],
@@ -1184,7 +1117,6 @@ class TestContextBudget:
                         name="search_compounds",
                     ),
                 ],
-                "stage": None,
                 "session_kind": "research_task",
                 "active_skills": [],
                 "available_skills": [],

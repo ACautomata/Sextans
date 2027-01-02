@@ -28,7 +28,6 @@ from runtime.app.context_assembly import PromptAssembler
 from runtime.app.events import NullEventWriter
 from runtime.app.gate.idempotency import InMemoryIdempotencyStore
 from runtime.app.graph import ReActGraph
-from runtime.app.hotnote.model import HotNoteSnapshot
 from runtime.app.operations import InMemoryOperationStore
 from runtime.app.review.policy import ReviewPolicy
 from runtime.app.review.rules import DeterministicReviewRules
@@ -48,7 +47,6 @@ from sextans.contracts import (
     TeammateBudget,
     TeammateRunRequest,
 )
-from sextans.contracts.memory import HotNoteContent
 from testsupport.compaction_fakes import ScriptedCompactionModel
 
 
@@ -1096,18 +1094,28 @@ class TestCompactionPendingWaitsWake:
 
 
 
-class CompactionHotNoteReaderStub:
-    def __init__(self, snapshot: HotNoteSnapshot) -> None:
-        self.snapshot = snapshot
+class CompactionMemoryL0SourceStub:
+    BLOCK = (
+        '<memory_l0 version="4" snapshot="' + "a" * 64 + '" '
+        'source="agent_summary" readonly="true">\n'
+        "只读自动注入，Agent 摘要非原始事实；"
+        "核对事实请用 memory_search / memory_read 查阅原始记录。\n"
+        '- kind=goal key="goal/main" version=4 pinned=true '
+        "refs=[11111111-2222-3333-4444-555555555555]\n"
+        "L0-MEMORY-CARD-182-MARK 验证低温电解液配方\n"
+        "</memory_l0>"
+    )
+
+    def __init__(self) -> None:
         self.calls: list[tuple[UUID, UUID]] = []
 
-    async def current(self, tenant_id: UUID, session_id: UUID) -> HotNoteSnapshot:
+    async def render(self, *, tenant_id: UUID, session_id: UUID) -> str:
         self.calls.append((tenant_id, session_id))
-        return self.snapshot
+        return self.BLOCK
 
 
-class TestCompactionWithHotNote:
-    async def test_compacted_prompt_keeps_l0_hot_note_in_system_block(self) -> None:
+class TestCompactionWithMemoryL0:
+    async def test_compacted_prompt_keeps_l0_memory_cards_in_system_block(self) -> None:
         budget = ContextBudget(max_tokens=3000, tool_output_max_chars=12000)
         archive = InMemoryArchiveRecorder()
         capture = ArchiveCapture(archive)
@@ -1120,21 +1128,7 @@ class TestCompactionWithHotNote:
                         content_reader=TrajectoryContentReader(capture),
                         algorithm_registry=AlgorithmRegistry.default(budget),
         )
-        snapshot = HotNoteSnapshot(
-            version=4,
-            revision_id=uuid4(),
-            content=HotNoteContent(
-                goal="L0-HOT-NOTE-182-MARK 验证低温电解液配方",
-                hotspots=["添加剂 B 比例"],
-                hypotheses=[],
-                unresolved_questions=[],
-                retrieval_manual="",
-                source_refs=[],
-                sql_templates=[],
-            ),
-            content_sha256="a" * 64,
-        )
-        reader = CompactionHotNoteReaderStub(snapshot)
+        reader = CompactionMemoryL0SourceStub()
         skills = SkillRegistry.default()
         assembler = PromptAssembler(
             ToolCatalog([]),
@@ -1142,7 +1136,7 @@ class TestCompactionWithHotNote:
             AgentPromptBuilder(skills),
             budget,
             capture,
-            hot_note_reader=reader,
+            l0_source=reader,
             compaction=compactor,
         )
         tenant_id = uuid4()
@@ -1168,8 +1162,9 @@ class TestCompactionWithHotNote:
         assert assembly.projection is not None
         assert isinstance(assembly.input_messages[0], SystemMessage)
         system_text = str(assembly.input_messages[0].content)
-        assert "<hot_note_l0" in system_text
-        assert "L0-HOT-NOTE-182-MARK" in system_text
+        assert system_text.startswith("<memory_l0 ")
+        assert "L0-MEMORY-CARD-182-MARK" in system_text
+        assert "<hot_note_l0" not in system_text
         assert any("<derived_context" in str(m.content) for m in assembly.messages)
         assert reader.calls == [(tenant_id, session_id)]
 
@@ -1178,7 +1173,7 @@ class TestCompactionWithHotNote:
             [],
         )
         assert below.projection is None
-        assert "<hot_note_l0" in str(below.input_messages[0].content)
+        assert "<memory_l0 " in str(below.input_messages[0].content)
 
 
 class TestCompactionVerbatimTailConsistency:

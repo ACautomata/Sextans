@@ -144,15 +144,6 @@ class NumericsPostgresCluster:
                     ELSE
                         ALTER ROLE mcp_numerics NOINHERIT LOGIN PASSWORD 'mcp_numerics';
                     END IF;
-                    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'mcp_planning') THEN
-                        CREATE ROLE mcp_planning NOINHERIT LOGIN PASSWORD 'mcp_planning';
-                    END IF;
-                    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'mcp_planning_read') THEN
-                        CREATE ROLE mcp_planning_read NOLOGIN;
-                    END IF;
-                    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'control_plane') THEN
-                        CREATE ROLE control_plane NOLOGIN;
-                    END IF;
                 END $$;
                 """
             )
@@ -200,22 +191,11 @@ class NumericsPostgresCluster:
             pytest.skip("PostgreSQL unavailable for numerics DB integration tests")
         name = f"{prefix}_{os.getpid()}_{uuid4().hex[:8]}"
         with psycopg.connect(self._admin_base_dsn, autocommit=True) as conn:
-            conn.execute(f'CREATE DATABASE "{name}"')
-            conn.execute(f'GRANT CREATE ON DATABASE "{name}" TO mcp_numerics')
+            conn.execute(f'CREATE DATABASE "{name}" OWNER mcp_numerics')
         user_part = f"user={self._user}"
         if self._password:
             user_part += f" password={self._password}"
         super_dsn = f"host={self._host} port={self._port} dbname={name} {user_part}"
-        with psycopg.connect(super_dsn, autocommit=True) as conn:
-            conn.execute("CREATE SCHEMA mcp_numerics AUTHORIZATION mcp_numerics")
-            conn.execute("CREATE SCHEMA session AUTHORIZATION control_plane")
-            conn.execute(
-                "CREATE TABLE session.tool_call "
-                "(tool_call_id text PRIMARY KEY, tenant_id text, status text)"
-            )
-            conn.execute("ALTER TABLE session.tool_call OWNER TO control_plane")
-            conn.execute("GRANT USAGE ON SCHEMA session TO mcp_planning_read")
-            conn.execute("GRANT SELECT ON session.tool_call TO mcp_planning_read")
         auth_user = quote(self._user)
         auth_pass = f":{quote(self._password)}" if self._password else ""
         super_url = f"postgresql://{auth_user}{auth_pass}@{self._host}:{self._port}/{name}"

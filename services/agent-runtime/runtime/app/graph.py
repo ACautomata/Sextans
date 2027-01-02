@@ -17,11 +17,10 @@ from runtime.app.compaction.repository import ProjectionRepository
 from runtime.app.context import ContextBudget, ToolResultRetention
 from runtime.app.events import EventWriter, NullEventWriter
 from runtime.app.execution.stack import ExecutionStack
-from runtime.app.hotnote.repository import HotNoteReader
+from runtime.app.memory.l0 import MemoryL0Source
 from runtime.app.operations import OperationStore
 from runtime.app.presentation import PresentationReviewer
 from runtime.app.review.policy import ReviewPolicy
-from runtime.app.review.ports import FormalSolveRecordSource, TeamTaskReviewSource
 from runtime.app.review.rules import DeterministicReviewRules
 from runtime.app.skills.catalog import ToolCatalog
 from runtime.app.skills.registry import SkillRegistry
@@ -31,7 +30,6 @@ class AgentState(TypedDict, total=False):
     messages: Annotated[list[AnyMessage], add_messages]
     goal: dict[str, Any] | None
     session_id: str
-    stage: str | None
     session_kind: str
     tenant_id: str
     user_id: str
@@ -45,8 +43,6 @@ class AgentState(TypedDict, total=False):
     request_id: str
     run_id: str
     role: str
-    handoff_context: dict[str, Any] | None
-    handoff_init_status: str | None
     pending_waits: list[dict[str, Any]]
     presentation_turn_aborted: bool
     actor_kind: str
@@ -65,8 +61,7 @@ class ReActGraph:
     """Thin ReAct loop: agent -> auto_review -> (human_gate) -> tools -> agent, or END.
 
     Unified research tasks and their teammates share this graph and differ only by
-    configuration; legacy stage sessions use the same graph for historical read-only
-    compatibility. Model capture, review, archiving, operations and declarations are
+    configuration. Model capture, review, archiving, operations and declarations are
     delegated to the injected ExecutionStack rather than performed by the loop.
     """
 
@@ -89,13 +84,11 @@ class ReActGraph:
         execution: ExecutionStack | None = None,
         presentation: PresentationReviewer | None = None,
         interface_prompt: str = "",
-        formal_solve_source: FormalSolveRecordSource | None = None,
-        team_task_source: TeamTaskReviewSource | None = None,
         compaction_config: CompactionConfig | None = None,
         projection_repository: ProjectionRepository | None = None,
         archive_sequence_lookup: ArchiveSequenceLookup | None = None,
         archive_content_reader: CanonicalContentReader | None = None,
-        hot_note_reader: HotNoteReader | None = None,
+        l0_source: MemoryL0Source | None = None,
     ) -> None:
         self._checkpointer = checkpointer
         if execution is None:
@@ -119,13 +112,11 @@ class ReActGraph:
                 presentation=presentation,
                 interface_prompt=interface_prompt,
                 tool_result_retention=tool_result_retention,
-                formal_solve_source=formal_solve_source,
-                team_task_source=team_task_source,
                 compaction_config=compaction_config,
                 projection_repository=projection_repository,
                 archive_sequence_lookup=archive_sequence_lookup,
                 archive_content_reader=archive_content_reader,
-                hot_note_reader=hot_note_reader,
+                l0_source=l0_source,
             )
         self._execution = execution
 

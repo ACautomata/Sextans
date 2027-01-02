@@ -19,12 +19,9 @@ class MigrationEnvironment:
         engine = create_engine(self.database_url(), poolclass=pool.NullPool)
         try:
             with engine.connect() as connection:
-                connection.exec_driver_sql("CREATE SCHEMA IF NOT EXISTS mcp_planning")
-                connection.commit()
                 context.configure(
                     connection=connection,
                     target_metadata=None,
-                    version_table_schema="mcp_planning",
                 )
                 with context.begin_transaction():
                     context.run_migrations()

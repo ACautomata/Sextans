@@ -1,22 +1,14 @@
 from __future__ import annotations
 
-from collections.abc import Sequence
 from contextlib import AbstractAsyncContextManager
 from typing import Protocol
 
 from planning.application.reporting.model import (
     ReportPublicationRecord,
     ReportSubmissionRecord,
-    RunLogRecord,
     SearchCriteria,
     SearchPage,
 )
-
-
-class RunLogRepository(Protocol):
-    async def find_by_tool_call_ids(
-        self, tenant_id: str, tool_call_ids: Sequence[str]
-    ) -> list[RunLogRecord]: ...
 
 
 class ReportTransaction(Protocol):
@@ -37,9 +29,5 @@ class ReportRepository(Protocol):
     def transaction(
         self, tenant_id: str, lock_key: str
     ) -> AbstractAsyncContextManager[ReportTransaction]: ...
-
-    async def find_publication_by_validation(
-        self, tenant_id: str, validation_id: str
-    ) -> ReportPublicationRecord | None: ...
 
     async def search_publications(self, tenant_id: str, criteria: SearchCriteria) -> SearchPage: ...

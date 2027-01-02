@@ -35,7 +35,6 @@ class TestReviewHttp:
             id=SESSION_ID,
             tenant_id=TENANT_ID,
             user_id=uuid4(),
-            stage="molecule",
             title="测试会话",
             status="active",
             depth=0,

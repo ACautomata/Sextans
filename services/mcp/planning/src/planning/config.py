@@ -3,9 +3,8 @@ from __future__ import annotations
 import os
 from collections.abc import Mapping
 from dataclasses import dataclass
-from urllib.parse import unquote, urlparse
 
-from psycopg.conninfo import make_conninfo
+from sextans.common import DatabaseUrl
 
 
 @dataclass(frozen=True)
@@ -28,7 +27,7 @@ class Settings:
                 "PLANNING_DATABASE_URL",
                 env.get(
                     "DATABASE_URL",
-                    "postgresql://mcp_planning:mcp_planning@localhost:5432/sextans",
+                    "postgresql://mcp_planning:mcp_planning@localhost:5432/sextans_mcp_planning",
                 ),
             ),
             internal_jwt_secret=secret,
@@ -37,12 +36,4 @@ class Settings:
         )
 
     def conninfo(self) -> str:
-        parsed = urlparse(self.database_url)
-        return make_conninfo(
-            host=parsed.hostname or "localhost",
-            port=parsed.port or 5432,
-            dbname=unquote(parsed.path.lstrip("/")),
-            user=unquote(parsed.username or ""),
-            password=unquote(parsed.password or ""),
-            options="-c search_path=mcp_planning",
-        )
+        return DatabaseUrl.conninfo(self.database_url)

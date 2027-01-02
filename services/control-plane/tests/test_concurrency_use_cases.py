@@ -9,7 +9,6 @@ import pytest
 from adapter.runtime.client import RuntimeUnavailable
 from application.identity.model import User
 from application.session.model import (
-    HistoricalSessionReadOnly,
     InterruptNotPending,
     InvalidSessionInput,
     Message,
@@ -74,16 +73,6 @@ class InMemorySessions:
     def archive(self, tenant_id: UUID, session_id: UUID, now: datetime) -> Session:
         session = self.sessions[session_id]
         updated = replace(session, status="archived", updated_at=now)
-        self.sessions[session_id] = updated
-        return updated
-
-    def reopen_handoff_initialization(
-        self, tenant_id: UUID, session_id: UUID, now: datetime
-    ) -> Session | None:
-        session = self.sessions.get(session_id)
-        if session is None or session.tenant_id != tenant_id:
-            return None
-        updated = replace(session, status="initializing", last_run_id=None, updated_at=now)
         self.sessions[session_id] = updated
         return updated
 
@@ -829,26 +818,13 @@ class TestConcurrencyUseCases:
         assert repo.sessions[session.id].run_state == "idle"
         assert repo.sessions[session.id].last_run_id == "run-preallocated"
 
-    def test_initializing_legacy_session_does_not_adopt_a_late_run_status(self) -> None:
-
-        repo = InMemorySessions()
-        user = self.make_user()
-        session = replace(CreateSession(repo).execute(user), kind="legacy_stage", stage="molecule")
-        repo.sessions[session.id] = replace(session, status="initializing")
-        with pytest.raises(HistoricalSessionReadOnly):
-            RecordSessionStatus(repo).execute(user.tenant_id, session.id, "running", run_id="run-h")
-        assert repo.sessions[session.id].status == "initializing"
-        assert repo.sessions[session.id].run_state == "idle"
-        assert repo.sessions[session.id].active_run_id is None
-
-    def test_handoff_initialization_failure_after_idle_marks_session_failed(self) -> None:
+    def test_initialization_failure_after_idle_marks_session_failed(self) -> None:
         repo = InMemorySessions()
         user = self.make_user()
         session = CreateSession(repo).execute(user)
         repo.sessions[session.id] = replace(
             session,
             status="initializing",
-            handoff_id=uuid4(),
         )
         status = RecordSessionStatus(repo)
         status.execute(user.tenant_id, session.id, "running", run_id="run-init")
@@ -880,14 +856,15 @@ class TestConcurrencyUseCases:
         assert duplicate is not None
         assert duplicate.status == "initializing_failed"
 
-    def test_redelivered_handoff_failure_cannot_demote_a_retried_session(self) -> None:
+    def test_redelivered_initialization_failure_cannot_demote_a_reinitialized_session(
+        self,
+    ) -> None:
         repo = InMemorySessions()
         user = self.make_user()
         session = CreateSession(repo).execute(user)
         repo.sessions[session.id] = replace(
             session,
             status="initializing",
-            handoff_id=uuid4(),
         )
         status = RecordSessionStatus(repo)
         status.execute(user.tenant_id, session.id, "running", run_id="run-init")
@@ -898,8 +875,10 @@ class TestConcurrencyUseCases:
         assert failed is not None
         assert failed.status == "initializing_failed"
 
-        reopened = repo.reopen_handoff_initialization(user.tenant_id, session.id, NOW)
-        assert reopened is not None
+        reopened = replace(
+            repo.sessions[session.id], status="initializing", last_run_id=None, updated_at=NOW
+        )
+        repo.sessions[session.id] = reopened
         assert reopened.status == "initializing"
         assert reopened.last_run_id is None
 
@@ -939,14 +918,13 @@ class TestConcurrencyUseCases:
         assert current.active_run_id is None
         assert current.last_run_id == "run-retry"
 
-    def test_handoff_initialization_failure_cannot_overwrite_a_running_turn(self) -> None:
+    def test_initialization_failure_cannot_overwrite_a_running_turn(self) -> None:
         repo = InMemorySessions()
         user = self.make_user()
         session = CreateSession(repo).execute(user)
         repo.sessions[session.id] = replace(
             session,
             status="initializing",
-            handoff_id=uuid4(),
         )
         status = RecordSessionStatus(repo)
         status.execute(user.tenant_id, session.id, "running", run_id="run-init")

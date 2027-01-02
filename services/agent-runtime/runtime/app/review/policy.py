@@ -63,7 +63,7 @@ class ReviewPolicy:
             "submit_experiment_planning_report",
         }:
             reason = (
-                "提交实验规划报告会生成正式候选产物，自动核验不能替代独立人工确认，请核对报告依据与数值后再决定。"
+                "提交实验规划报告会发布正式产物卡片，请核对报告内容与数值后再决定。"
                 if request.tool_name == "submit_experiment_planning_report"
                 else "发布正式候选具有后果；确定性核验不能替代独立人工确认"
             )

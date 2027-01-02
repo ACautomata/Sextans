@@ -20,7 +20,6 @@ function session(overrides: Partial<Session>): Session {
     tenant_id: "t1",
     user_id: "u1",
     kind: "research_task",
-    stage: null,
     title: "高镍三元电解液添加剂筛查",
     status: "active",
     depth: 0,
@@ -47,24 +46,14 @@ function message(overrides: Partial<Message>): Message {
 }
 
 describe("TopBar", () => {
-  it("shows wordmark, stage badge, session title, handoff button and user", () => {
+  it("shows wordmark, task badge, session title and user without a handoff entry", () => {
     render(<TopBar session={session({})} user={user} />);
     expect(screen.getByText("LISHEN")).toBeInTheDocument();
     expect(screen.getByText("电池化工智能工作台")).toBeInTheDocument();
-    expect(screen.getByText("研发任务")).toBeInTheDocument();
+    expect(screen.getByText("研发任务", { selector: ".stage-badge" })).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "高镍三元电解液添加剂筛查" })).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: /交接/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /交接|阶段/ })).not.toBeInTheDocument();
     expect(screen.getByText("林工")).toBeInTheDocument();
-  });
-
-  it("never offers a handoff for historical or archived sessions", () => {
-    const { rerender } = render(
-      <TopBar session={session({ kind: "legacy_stage", stage: "material", depth: 2 })} user={user} />,
-    );
-    expect(screen.queryByRole("button", { name: /交接/ })).not.toBeInTheDocument();
-
-    rerender(<TopBar session={session({ status: "archived" })} user={user} />);
-    expect(screen.queryByRole("button", { name: /交接/ })).not.toBeInTheDocument();
   });
 
   it("disables the review mode toggle for read-only sessions", () => {
@@ -101,14 +90,12 @@ describe("LineagePane", () => {
   const child = session({
     id: "s2",
     parent_session_id: "s1",
-    stage: "formulation",
     depth: 1,
     title: "NCM811 电解液配方筛查（PS 路线）",
   });
   const archived = session({
     id: "s3",
     parent_session_id: "s1",
-    stage: "formulation",
     depth: 1,
     title: "NCM811 电解液配方筛查（DTD 路线）",
     status: "archived",
@@ -174,19 +161,11 @@ describe("LineagePane", () => {
 
 describe("ContextPanel", () => {
   const root = session({ id: "s1" });
-  const child = session({
-    id: "s2",
-    parent_session_id: "s1",
-    stage: "formulation",
-    depth: 1,
-    title: "NCM811 电解液配方筛查（PS 路线）",
-  });
 
-  it("shows enabled capabilities, artifacts and handoff records from available data", () => {
+  it("shows enabled capabilities and artifacts from available data without handoff records", () => {
     render(
       <ContextPanel
         session={root}
-        sessions={[root, child]}
         messages={[
           message({
             id: "m1",
@@ -203,20 +182,15 @@ describe("ContextPanel", () => {
     expect(within(pane).getByText("文献检索")).toBeInTheDocument();
     expect(within(pane).getByText("产物")).toBeInTheDocument();
     expect(within(pane).getByText("产物 1")).toBeInTheDocument();
-    expect(within(pane).getByText("交接记录")).toBeInTheDocument();
-    expect(within(pane).getByText("下游会话「NCM811 电解液配方筛查（PS 路线）」")).toBeInTheDocument();
+    expect(within(pane).queryByText("交接记录")).not.toBeInTheDocument();
+    expect(within(pane).queryByText("暂无交接记录")).not.toBeInTheDocument();
   });
 
   it("shows empty states when there is no data", () => {
-    render(<ContextPanel session={root} sessions={[root]} messages={[]} />);
+    render(<ContextPanel session={root} messages={[]} />);
     expect(screen.getByText("暂无已启用能力")).toBeInTheDocument();
     expect(screen.getByText("暂无产物")).toBeInTheDocument();
-    expect(screen.getByText("暂无交接记录")).toBeInTheDocument();
-  });
-
-  it("shows the parent session in handoff records for a downstream session", () => {
-    render(<ContextPanel session={child} sessions={[root, child]} messages={[]} />);
-    expect(screen.getByText("来自上级会话「高镍三元电解液添加剂筛查」")).toBeInTheDocument();
+    expect(screen.queryByText("暂无交接记录")).not.toBeInTheDocument();
   });
 });
 
@@ -287,7 +261,6 @@ describe("archive status rendering", () => {
     render(
       <ContextPanel
         session={root}
-        sessions={[root]}
         messages={[]}
         rawArchiveStatus={{
           record_count: 3,

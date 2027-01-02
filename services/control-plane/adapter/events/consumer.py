@@ -15,7 +15,6 @@ from application.artifact.validation import AuthoritativeArtifactValidation
 from application.audit.model import AuditAction, AuditError, AuditOutcome
 from application.audit.repository import AuditSink
 from application.audit.use_case import AuditRecorder
-from application.handoff.model import HandoffError
 from application.identity.model import IdentityError
 from application.session.confirmation import ConfirmationRepository
 from application.session.model import SessionError
@@ -106,7 +105,6 @@ class EventStreamRegistry:
 PERMANENT_ERRORS = (
     ValidationError,
     SessionError,
-    HandoffError,
     ArtifactError,
     AuditError,
     IdentityError,
@@ -488,10 +486,10 @@ class EventConsumer:
             SSEEventType.OPERATION_STARTED,
             SSEEventType.OPERATION_WAITING,
             SSEEventType.OPERATION_COMPLETED,
-            SSEEventType.MEMORY_INDEX_CREATED,
-            SSEEventType.MEMORY_INDEX_REVISED,
-            SSEEventType.MEMORY_INDEX_SUGGESTED,
-            SSEEventType.MEMORY_INDEX_DECIDED,
+            SSEEventType.MEMORY_CARD_WRITTEN,
+            SSEEventType.MEMORY_CARD_TOMBSTONED,
+            SSEEventType.MEMORY_CARD_SUGGESTED,
+            SSEEventType.MEMORY_CARD_DECIDED,
             SSEEventType.MCP_DECLARATION,
         }:
             self._task_events.handle(event)

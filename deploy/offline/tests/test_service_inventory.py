@@ -59,7 +59,6 @@ class TestServiceInventory:
             "knowledge",
             "formulation-rules",
             "experiment-templates",
-            "memory",
             "numerics",
             "planning",
             "solver-worker",
@@ -69,7 +68,6 @@ class TestServiceInventory:
             "control-plane-celery-worker",
             "control-plane-celery-beat",
             "control-plane-consumer",
-            "control-plane-outbox-relay",
             "web",
             "operations-exporter",
         }
@@ -147,6 +145,16 @@ class TestServiceInventory:
         migration_loop = install_text.index('for service in "${MCP_MIGRATION_SERVICES[@]}"')
         least_privilege = install_text.index("02-runtime-least-privilege.sql")
         assert migration_loop < least_privilege
+        for relative in (
+            "deploy/offline/install.sh",
+            "deploy/backup/restore.sh",
+            "deploy/upgrade/upgrade.sh",
+        ):
+            text = (root / relative).read_text(encoding="utf-8")
+            assert "04-mcp-databases.sql" in text, relative
+            assert text.index("04-mcp-databases.sql") < text.index("alembic upgrade head"), (
+                relative
+            )
 
     def test_healthcheck_covers_every_default_running_service(self) -> None:
         assert len(DEFAULT_SERVICES) == len(set(DEFAULT_SERVICES))

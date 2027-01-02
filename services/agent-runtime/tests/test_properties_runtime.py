@@ -59,7 +59,6 @@ class TestPropertiesRuntime:
         monkeypatch.setenv("MCP_KNOWLEDGE_URL", "")
         monkeypatch.setenv("MCP_FORMULATION_URL", "")
         monkeypatch.setenv("MCP_TEMPLATES_URL", "")
-        monkeypatch.setenv("MCP_MEMORY_URL", "")
         monkeypatch.setenv("MCP_COLLABORATION_URL", "")
         monkeypatch.setenv("MCP_NUMERICS_URL", "")
         monkeypatch.setenv("MCP_PLANNING_URL", "")
@@ -175,7 +174,6 @@ class TestPropertiesRuntime:
                 session_id=uuid4(),
                 tenant_id=uuid4(),
                 user_id=uuid4(),
-                stage="molecule",
                 message=RuntimeMessage(
                     id=uuid4(), seq=1, content=[{"type": "text", "text": "筛选成膜添加剂"}]
                 ),
@@ -276,7 +274,6 @@ class TestPropertiesRuntime:
             session_id=uuid4(),
             tenant_id=uuid4(),
             user_id=uuid4(),
-            stage="molecule",
             message=RuntimeMessage(
                 id=uuid4(), seq=1, content=[{"type": "text", "text": "计算物性"}]
             ),

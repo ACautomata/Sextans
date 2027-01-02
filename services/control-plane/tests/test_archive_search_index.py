@@ -24,11 +24,8 @@ from django.core.management import call_command
 from django.db import IntegrityError, connections, transaction
 from test_rbac_api import create_session_row, create_tenant, create_user
 
-_migration_0031 = importlib.import_module(
-    "adapter.db.session.migrations.0031_raw_archive_search"
-)
-_migration_0032 = importlib.import_module(
-    "adapter.db.session.migrations.0032_raw_archive_search_trgm"
+_baseline_migration = importlib.import_module(
+    "adapter.db.session.migrations.0001_initial"
 )
 
 
@@ -46,10 +43,10 @@ class TestArchiveSearchIndex:
         return store
 
     @pytest.mark.django_db(databases=["default", "session"], transaction=True)
-    def test_migration_builds_bigram_gin_and_is_repeatable(self) -> None:
+    def test_baseline_builds_bigram_gin_and_search_sql_is_repeatable(self) -> None:
         with connections["session"].cursor() as cursor:
-            cursor.execute(_migration_0031.FORWARD_SQL)
-            cursor.execute(_migration_0031.FORWARD_SQL)
+            cursor.execute(_baseline_migration.RAW_ARCHIVE_SEARCH_SQL)
+            cursor.execute(_baseline_migration.RAW_ARCHIVE_SEARCH_SQL)
             cursor.execute(
                 "SELECT indexname, indexdef FROM pg_indexes "
                 "WHERE schemaname='session' AND tablename='raw_archive_search_entry'"
@@ -60,18 +57,15 @@ class TestArchiveSearchIndex:
         assert "raw_archive_search_session_seq_idx" in indexes
 
     @pytest.mark.django_db(databases=["default", "session"], transaction=True)
-    def test_trgm_migration_creates_extension_and_gin_index_repeatable(self) -> None:
-        assert _migration_0032.Migration.dependencies == [
-            ("session_db", "0031_raw_archive_search")
-        ]
+    def test_baseline_creates_trgm_extension_and_gin_index_repeatable(self) -> None:
         with connections["session"].cursor() as cursor:
             cursor.execute(
                 "SELECT count(*) FROM django_migrations "
-                "WHERE app='session_db' AND name='0032_raw_archive_search_trgm'"
+                "WHERE app='session_db' AND name='0001_initial'"
             )
             assert cursor.fetchone()[0] == 1
-            cursor.execute(_migration_0032.FORWARD_SQL)
-            cursor.execute(_migration_0032.FORWARD_SQL)
+            cursor.execute(_baseline_migration.RAW_ARCHIVE_SEARCH_TRGM_SQL)
+            cursor.execute(_baseline_migration.RAW_ARCHIVE_SEARCH_TRGM_SQL)
             cursor.execute(
                 "SELECT count(*) FROM pg_extension WHERE extname = 'pg_trgm'"
             )
@@ -132,12 +126,6 @@ class TestArchiveSearchIndex:
             hit_count = cursor.fetchone()[0]
         assert entries == [(record.id, record.sequence, "tool.result")]
         assert snapshot.kind == "model.request" and hit_count == 1
-        with connections["session"].cursor() as cursor:
-            cursor.execute(
-                "SELECT count(*) FROM mcp_memory.memory_index_revision WHERE session_id=%s",
-                [str(session.id)],
-            )
-            assert cursor.fetchone()[0] == 0
 
     @pytest.mark.django_db(databases=["default", "session"], transaction=True)
     def test_backfill_is_idempotent_and_skips_snapshot_and_pending(
@@ -246,11 +234,11 @@ class TestArchiveSearchIndex:
             )
 
     @pytest.mark.django_db(databases=["default", "session"], transaction=True)
-    def test_runtime_and_memory_role_grants_on_search_table(self) -> None:
+    def test_runtime_role_grants_on_search_table(self) -> None:
         tenant = create_tenant()
         user = create_user("member", tenant)
         session = create_session_row(user)
-        record = DjangoRawArchiveRepository().append(
+        DjangoRawArchiveRepository().append(
             RawArchiveDraft.create(
                 tenant_id=tenant.id,
                 user_id=user.id,
@@ -282,32 +270,6 @@ class TestArchiveSearchIndex:
                 (str(uuid4()), str(tenant.id), str(user.id), str(session.id), "b" * 64),
             )
             assert cursor.rowcount == 1
-            conn.execute("ROLLBACK")
-
-            conn.execute("BEGIN")
-            conn.execute("SET LOCAL ROLE mcp_memory")
-            count = conn.execute(
-                "SELECT count(*) FROM session.raw_archive_search_entry WHERE record_id=%s",
-                (str(record.id),),
-            ).fetchone()[0]
-            assert count == 1
-            with pytest.raises(psycopg.errors.InsufficientPrivilege):
-                conn.execute(
-                    "INSERT INTO session.raw_archive_search_entry ("
-                    "record_id,tenant_id,user_id,session_id,actor_kind,actor_id,role,kind,"
-                    "sequence,content_text,tsv_bigram,sha256,byte_length,created_at) "
-                    "VALUES (gen_random_uuid(),gen_random_uuid(),gen_random_uuid(),"
-                    "gen_random_uuid(),'main_assistant','main','member','tool.result',"
-                    "998,'x',to_tsvector('simple','x'),'c',1,now())"
-                )
-            conn.execute("ROLLBACK")
-
-            conn.execute("BEGIN")
-            conn.execute("SET LOCAL ROLE mcp_memory_read")
-            with pytest.raises(psycopg.errors.InsufficientPrivilege):
-                conn.execute(
-                    "SELECT count(*) FROM session.raw_archive_search_entry"
-                )
             conn.execute("ROLLBACK")
 
         with connections["session"].cursor() as cursor:
@@ -568,7 +530,7 @@ class TestControlPlaneRoleProvisioning:
             "from django.db import connections; "
             "from services.control_plane_test_database import "
             "ControlPlaneTestDatabasePreparer; "
-            "ControlPlaneTestDatabasePreparer().prepare(include_memory=True); "
+            "ControlPlaneTestDatabasePreparer().prepare(); "
             "connections.close_all()"
         )
         try:
@@ -582,10 +544,10 @@ class TestControlPlaneRoleProvisioning:
                     row[0]
                     for row in conn.execute(
                         "SELECT rolname FROM pg_roles WHERE rolname = ANY(%s)",
-                        (["agent_runtime", "mcp_memory", "mcp_memory_read"],),
+                        (["agent_runtime"],),
                     ).fetchall()
                 }
-                assert roles == {"agent_runtime", "mcp_memory", "mcp_memory_read"}
+                assert roles == {"agent_runtime"}
 
                 conn.execute("BEGIN")
                 conn.execute("SET LOCAL ROLE agent_runtime")
@@ -600,21 +562,6 @@ class TestControlPlaneRoleProvisioning:
                 )
                 with pytest.raises(psycopg.errors.InsufficientPrivilege):
                     conn.execute("DELETE FROM session.raw_archive_search_entry")
-                conn.execute("ROLLBACK")
-
-                conn.execute("BEGIN")
-                conn.execute("SET LOCAL ROLE mcp_memory")
-                conn.execute("SELECT count(*) FROM session.raw_archive_search_entry").fetchone()
-                with pytest.raises(psycopg.errors.InsufficientPrivilege):
-                    conn.execute(
-                        "INSERT INTO session.raw_archive_search_entry DEFAULT VALUES"
-                    )
-                conn.execute("ROLLBACK")
-
-                conn.execute("BEGIN")
-                conn.execute("SET LOCAL ROLE mcp_memory_read")
-                with pytest.raises(psycopg.errors.InsufficientPrivilege):
-                    conn.execute("SELECT count(*) FROM session.raw_archive_search_entry")
                 conn.execute("ROLLBACK")
         finally:
             with psycopg.connect(admin_dsn, autocommit=True) as admin:

@@ -27,9 +27,7 @@ from sextans.contracts.artifacts import (
     ObjectiveConstraint,
     PlanningSection,
     QuotedMetric,
-    RunReference,
     SubmitExperimentPlanningReportOutput,
-    ValidateExperimentPlanningReportOutput,
 )
 from sextans.contracts.collaboration import (
     CreateTeammateInput,
@@ -92,24 +90,6 @@ from sextans.contracts.generative_ui import (
     PresentationRecord,
 )
 from sextans.contracts.goals import GoalSnapshot
-from sextans.contracts.handoff import (
-    MAX_HANDOFF_DEPTH,
-    STAGE_ORDER,
-    FormulationComponent,
-    FormulationMaterialPayload,
-    FormulationSpec,
-    HandoffCandidate,
-    HandoffConfirmedEvent,
-    HandoffDocument,
-    HandoffDraft,
-    HandoffDraftContextReport,
-    HandoffDraftOutput,
-    HandoffDraftRequest,
-    HandoffPayloadValidator,
-    HandoffStatus,
-    MoleculeFormulationPayload,
-    StageChain,
-)
 from sextans.contracts.knowledge import (
     CorpusRecord,
     CorpusVisibility,
@@ -138,33 +118,13 @@ from sextans.contracts.mcp import (
     SearchCompoundsInput,
     SearchCompoundsOutput,
 )
-from sextans.contracts.memory import (
-    ArchiveReadInput,
-    ArchiveReadOutput,
-    ArchiveRecordHit,
-    ArchiveSearchInput,
-    ArchiveSearchOutput,
-    ArchiveSqlQueryInput,
-    ArchiveSqlQueryOutput,
-    ArchiveWindowInput,
-    ArchiveWindowOutput,
-    DeclarativeMemoryEvent,
-    HotNoteContent,
-    HotNoteHistoryInput,
-    HotNoteHistoryOutput,
-    HotNoteReadInput,
-    HotNoteReadOutput,
-    HotNoteRevision,
-    HotNoteUpdateInput,
-    HotNoteUpdateOutput,
-    MemoryIndexCreateInput,
-    MemoryIndexListOutput,
-    MemoryIndexOutput,
-    MemoryIndexQueryInput,
-    MemoryIndexQueryOutput,
-    MemoryIndexReference,
-    MemoryIndexReviseInput,
-    MemoryIndexRevision,
+from sextans.contracts.memory_cards import (
+    MemoryCardKind,
+    MemoryCardListOutput,
+    MemoryCardState,
+    MemoryCardTombstonedData,
+    MemoryCardView,
+    MemoryCardWrittenData,
 )
 from sextans.contracts.properties import (
     SUPPORTED_PROPERTIES,
@@ -198,7 +158,7 @@ from sextans.contracts.templates import (
 from sextans.contracts.tool_results import (
     DeclarativeToolEvent,
     DomainDeclarations,
-    MemoryIndexSuggestion,
+    MemoryCardSuggestion,
     ToolResultEnvelope,
     ValidationCompleted,
 )
@@ -241,11 +201,10 @@ class SSEEventType(StrEnum):
     SESSION_STATUS = "session.status"
     ERROR = "error"
     RUN_COMPLETED = "run.completed"
-    MEMORY_HOT_NOTE_UPDATED = "memory.hot_note.updated"
-    MEMORY_INDEX_CREATED = "memory.index.created"
-    MEMORY_INDEX_REVISED = "memory.index.revised"
-    MEMORY_INDEX_SUGGESTED = "memory.index.suggested"
-    MEMORY_INDEX_DECIDED = "memory.index.decided"
+    MEMORY_CARD_WRITTEN = "memory.card.written"
+    MEMORY_CARD_TOMBSTONED = "memory.card.tombstoned"
+    MEMORY_CARD_SUGGESTED = "memory.card.suggested"
+    MEMORY_CARD_DECIDED = "memory.card.decided"
     MCP_DECLARATION = "mcp.declaration"
     OPERATION_STARTED = "operation.started"
     OPERATION_WAITING = "operation.waiting"
@@ -325,8 +284,7 @@ class RuntimeRunRequest(BaseModel):
     session_id: UUID
     tenant_id: UUID
     user_id: UUID
-    stage: Literal["molecule", "formulation", "material"] | None = None
-    session_kind: Literal["research_task", "legacy_stage"] = "legacy_stage"
+    session_kind: Literal["research_task"] = "research_task"
     message: RuntimeMessage | None = None
     preceding_messages: list[RuntimeMessage] = Field(default_factory=list)
     wakeups: list[OperationWakeup] = Field(default_factory=list)
@@ -527,29 +485,14 @@ class ContractSchemaExporter:
             "artifact_card.schema.json": ArtifactCard.model_json_schema(),
             "mcp_error_envelope.schema.json": MCPErrorEnvelope.model_json_schema(),
             "tool_result_envelope.schema.json": ToolResultEnvelope.model_json_schema(),
-            "memory_index_suggestion.schema.json": MemoryIndexSuggestion.model_json_schema(),
+            "memory_card_suggestion.schema.json": MemoryCardSuggestion.model_json_schema(),
+            "memory_card_view.schema.json": MemoryCardView.model_json_schema(),
+            "memory_card_list_output.schema.json": MemoryCardListOutput.model_json_schema(),
+            "memory_card_written_data.schema.json": MemoryCardWrittenData.model_json_schema(),
+            "memory_card_tombstoned_data.schema.json": (
+                MemoryCardTombstonedData.model_json_schema()
+            ),
             "validation_completed.schema.json": ValidationCompleted.model_json_schema(),
-            "hot_note_read_input.schema.json": HotNoteReadInput.model_json_schema(),
-            "hot_note_update_input.schema.json": HotNoteUpdateInput.model_json_schema(),
-            "hot_note_revision.schema.json": HotNoteRevision.model_json_schema(),
-            "hot_note_read_output.schema.json": HotNoteReadOutput.model_json_schema(),
-            "hot_note_update_output.schema.json": HotNoteUpdateOutput.model_json_schema(),
-            "hot_note_history_output.schema.json": HotNoteHistoryOutput.model_json_schema(),
-            "memory_index_create_input.schema.json": MemoryIndexCreateInput.model_json_schema(),
-            "memory_index_revise_input.schema.json": MemoryIndexReviseInput.model_json_schema(),
-            "memory_index_revision.schema.json": MemoryIndexRevision.model_json_schema(),
-            "memory_index_output.schema.json": MemoryIndexOutput.model_json_schema(),
-            "memory_index_query_input.schema.json": MemoryIndexQueryInput.model_json_schema(),
-            "memory_index_query_output.schema.json": MemoryIndexQueryOutput.model_json_schema(),
-            "declarative_memory_event.schema.json": DeclarativeMemoryEvent.model_json_schema(),
-            "archive_search_input.schema.json": ArchiveSearchInput.model_json_schema(),
-            "archive_search_output.schema.json": ArchiveSearchOutput.model_json_schema(),
-            "archive_read_input.schema.json": ArchiveReadInput.model_json_schema(),
-            "archive_read_output.schema.json": ArchiveReadOutput.model_json_schema(),
-            "archive_window_input.schema.json": ArchiveWindowInput.model_json_schema(),
-            "archive_window_output.schema.json": ArchiveWindowOutput.model_json_schema(),
-            "archive_sql_query_input.schema.json": ArchiveSqlQueryInput.model_json_schema(),
-            "archive_sql_query_output.schema.json": ArchiveSqlQueryOutput.model_json_schema(),
             "team_task.schema.json": TeamTaskView.model_json_schema(),
             "team_message.schema.json": TeamMessageView.model_json_schema(),
             "team_board.schema.json": TeamBoardView.model_json_schema(),
@@ -579,16 +522,6 @@ class ContractSchemaExporter:
             "fetch_passage_input.schema.json": FetchPassageInput.model_json_schema(),
             "passage_detail.schema.json": PassageDetail.model_json_schema(),
             "fetch_passage_output.schema.json": FetchPassageOutput.model_json_schema(),
-            "handoff_document.schema.json": HandoffDocument.model_json_schema(),
-            "handoff_draft.schema.json": HandoffDraft.model_json_schema(),
-            "handoff_draft_request.schema.json": HandoffDraftRequest.model_json_schema(),
-            "handoff_confirmed_event.schema.json": HandoffConfirmedEvent.model_json_schema(),
-            "molecule_formulation_payload.schema.json": (
-                MoleculeFormulationPayload.model_json_schema()
-            ),
-            "formulation_material_payload.schema.json": (
-                FormulationMaterialPayload.model_json_schema()
-            ),
             "validate_formulation_input.schema.json": (
                 ValidateFormulationInput.model_json_schema()
             ),
@@ -632,35 +565,15 @@ __all__ = [
     "ActorKind",
     "DeclarativeToolEvent",
     "DomainDeclarations",
-    "MemoryIndexSuggestion",
+    "MemoryCardSuggestion",
     "ToolResultEnvelope",
     "ValidationCompleted",
-    "DeclarativeMemoryEvent",
-    "ArchiveReadInput",
-    "ArchiveReadOutput",
-    "ArchiveRecordHit",
-    "ArchiveSearchInput",
-    "ArchiveSearchOutput",
-    "ArchiveSqlQueryInput",
-    "ArchiveSqlQueryOutput",
-    "ArchiveWindowInput",
-    "ArchiveWindowOutput",
-    "MemoryIndexCreateInput",
-    "MemoryIndexListOutput",
-    "MemoryIndexOutput",
-    "MemoryIndexQueryInput",
-    "MemoryIndexQueryOutput",
-    "MemoryIndexReference",
-    "MemoryIndexReviseInput",
-    "MemoryIndexRevision",
-    "HotNoteContent",
-    "HotNoteHistoryInput",
-    "HotNoteHistoryOutput",
-    "HotNoteReadInput",
-    "HotNoteReadOutput",
-    "HotNoteRevision",
-    "HotNoteUpdateInput",
-    "HotNoteUpdateOutput",
+    "MemoryCardKind",
+    "MemoryCardListOutput",
+    "MemoryCardState",
+    "MemoryCardTombstonedData",
+    "MemoryCardView",
+    "MemoryCardWrittenData",
     "SCHEMA_VERSION",
     "SUPPORTED_PROPERTIES",
     "ValidateAndPublishFormulationOutput",
@@ -694,9 +607,7 @@ __all__ = [
     "ObjectiveConstraint",
     "PlanningSection",
     "QuotedMetric",
-    "RunReference",
     "SubmitExperimentPlanningReportOutput",
-    "ValidateExperimentPlanningReportOutput",
     "AMOUNT_MIN",
     "CANDIDATE_RANK_MIN",
     "DURATION_MIN_FLOOR",
@@ -720,14 +631,9 @@ __all__ = [
     "RankedCandidate",
     "PropertySource",
     "SkillActivationData",
-    "MAX_HANDOFF_DEPTH",
-    "STAGE_ORDER",
     "FormulationCandidateRecord",
     "FormulationCandidatesPayload",
-    "FormulationComponent",
     "FormulationComponentInput",
-    "FormulationMaterialPayload",
-    "FormulationSpec",
     "FormulationSpecQuery",
     "FormulationValidationReport",
     "FindSimilarFormulationsInput",
@@ -737,17 +643,6 @@ __all__ = [
     "ValidateFormulationInput",
     "ValidateFormulationOutput",
     "ValidationFinding",
-    "HandoffCandidate",
-    "HandoffConfirmedEvent",
-    "HandoffDocument",
-    "HandoffDraft",
-    "HandoffDraftContextReport",
-    "HandoffDraftOutput",
-    "HandoffDraftRequest",
-    "HandoffPayloadValidator",
-    "HandoffStatus",
-    "MoleculeFormulationPayload",
-    "StageChain",
     "CompoundFilters",
     "CompoundRecord",
     "ContentBlock",

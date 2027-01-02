@@ -288,8 +288,9 @@ MCP_FORMULATION_SCOPE = os.environ.get("MCP_FORMULATION_SCOPE", "mcp:formulation
 MCP_PLANNING_URL = os.environ.get("MCP_PLANNING_URL", "http://planning:8015/mcp")
 MCP_PLANNING_SCOPE = os.environ.get("MCP_PLANNING_SCOPE", "mcp:planning")
 REDIS_URL = os.environ.get("REDIS_URL", "redis://localhost:6379/0")
-# Celery (Redis broker) runs handoff/background tasks: audit retention purge and
-# periodic outbox flushing. Workers are started with `celery -A config worker`.
+# Celery (Redis broker) runs background tasks: audit retention purge, task-event
+# outbox flushing and research-task event dispatch. Workers are started with
+# `celery -A config worker`.
 CELERY_BROKER_URL = os.environ.get("CELERY_BROKER_URL", REDIS_URL)
 CELERY_RESULT_BACKEND = os.environ.get("CELERY_RESULT_BACKEND", REDIS_URL)
 CELERY_TASK_ALWAYS_EAGER = os.environ.get("CELERY_TASK_ALWAYS_EAGER", "false").lower() == "true"
@@ -307,16 +308,11 @@ CELERY_BEAT_SCHEDULE = {
         "task": "adapter.tasks.dispatch_research_task_events_once",
         "schedule": 1.0,
     },
-    "relay-outbox-periodic": {
-        "task": "adapter.tasks.relay_outbox_once",
-        "schedule": 60.0,
-    },
 }
 EVENT_CONSUMER_GROUP = os.environ.get("EVENT_CONSUMER_GROUP", "control-plane")
 EVENT_CLAIM_IDLE_MS = int(os.environ.get("EVENT_CLAIM_IDLE_MS", "60000"))
 EVENT_MAX_DELIVERIES = int(os.environ.get("EVENT_MAX_DELIVERIES", "5"))
 EVENT_DEAD_LETTER_STREAM = os.environ.get("EVENT_DEAD_LETTER_STREAM", "events:dead-letter")
-HANDOFF_STREAM = os.environ.get("HANDOFF_STREAM", "handoff:events")
 
 # MinIO object storage for exported artifact files (Word/PDF experiment plans).
 MINIO_ENDPOINT = os.environ.get("MINIO_ENDPOINT", "localhost:9000")

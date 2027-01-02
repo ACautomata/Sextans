@@ -62,10 +62,10 @@ class TaskEventProjection:
             SSEEventType.OPERATION_STARTED: "mcp.operation.started",
             SSEEventType.OPERATION_WAITING: "main.wait_requested",
             SSEEventType.OPERATION_COMPLETED: "mcp.operation.completed",
-            SSEEventType.MEMORY_INDEX_CREATED: "memory.index.created",
-            SSEEventType.MEMORY_INDEX_REVISED: "memory.index.revised",
-            SSEEventType.MEMORY_INDEX_SUGGESTED: "memory.index.suggested",
-            SSEEventType.MEMORY_INDEX_DECIDED: "memory.index.decided",
+            SSEEventType.MEMORY_CARD_WRITTEN: "memory.card.written",
+            SSEEventType.MEMORY_CARD_TOMBSTONED: "memory.card.tombstoned",
+            SSEEventType.MEMORY_CARD_SUGGESTED: "memory.card.suggested",
+            SSEEventType.MEMORY_CARD_DECIDED: "memory.card.decided",
             SSEEventType.MCP_DECLARATION: "mcp.declaration",
         }
         if event.type not in mapping:
@@ -80,7 +80,10 @@ class TaskEventProjection:
             event_id=event.id,
             payload=event.data,
         )
-        if event.type in {SSEEventType.MEMORY_INDEX_CREATED, SSEEventType.MEMORY_INDEX_REVISED}:
+        if event.type in {
+            SSEEventType.MEMORY_CARD_WRITTEN,
+            SSEEventType.MEMORY_CARD_TOMBSTONED,
+        }:
             self._events.receive_notification(source)
             return
         if event.type == SSEEventType.OPERATION_WAITING:

@@ -101,7 +101,7 @@ export async function loadProjections(api: ApiClient, id: string, includeContext
   const context = includeContext ? api : undefined;
   let historyError: unknown;
   const [
-    messages, pending, artifacts, teammates, board, hotNote, indexes,
+    messages, pending, artifacts, teammates, board, memoryCards,
   ] = await Promise.all([
     api.listMessages(id).catch((error: unknown) => {
       historyError = error;
@@ -111,10 +111,9 @@ export async function loadProjections(api: ApiClient, id: string, includeContext
     context?.listArtifacts?.(id).catch(() => null),
     context?.listTeammates?.(id).catch(() => null),
     context?.getTeamBoard?.(id).catch(() => null),
-    context?.getHotNote?.(id).catch(() => null),
-    context?.listMemoryIndexes?.(id).catch(() => null),
+    context?.listMemoryCards?.(id).catch(() => null),
   ]);
-  return { messages, historyError, pending, artifacts, teammates, board, hotNote, indexes };
+  return { messages, historyError, pending, artifacts, teammates, board, memoryCards };
 }
 
 function reconcileMessages(current: Message[], persisted: Message[]): Message[] {
@@ -164,8 +163,7 @@ export function hydrateStream(
     messages,
     activeSkills: data.messages ? collectCapabilities(data.messages) : current.activeSkills,
     artifacts: data.artifacts ?? current.artifacts,
-    hotNote: data.hotNote ?? current.hotNote,
-    memoryIndexes: data.indexes ?? current.memoryIndexes,
+    memoryCards: data.memoryCards ?? current.memoryCards,
     streamingText: streaming ? current.streamingText : null,
     collaboration: {
       ...current.collaboration,

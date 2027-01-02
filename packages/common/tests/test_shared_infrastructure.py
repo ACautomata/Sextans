@@ -10,40 +10,31 @@ from starlette.testclient import TestClient
 
 
 class TestSharedInfrastructure:
-    def test_database_url_builds_schema_scoped_conninfo(self) -> None:
+    def test_database_url_builds_conninfo_for_its_own_database(self) -> None:
         conninfo = DatabaseUrl.conninfo(
-            "postgresql://mcp_compound:secret@db.internal:5433/sextans", "mcp_compound"
+            "postgresql://mcp_compound:secret@db.internal:5433/sextans_mcp_compound"
         )
         assert "host=db.internal" in conninfo
         assert "port=5433" in conninfo
-        assert "dbname=sextans" in conninfo
+        assert "dbname=sextans_mcp_compound" in conninfo
         assert "user=mcp_compound" in conninfo
         assert "password=secret" in conninfo
-        assert "options='-c search_path=mcp_compound'" in conninfo
-
-        with_public = DatabaseUrl.conninfo(
-            "postgresql://mcp_knowledge:pw@localhost/sextans",
-            "mcp_knowledge",
-            include_public=True,
-        )
-        assert "options='-c search_path=mcp_knowledge,public'" in with_public
+        assert "options='-c search_path=public'" in conninfo
 
     def test_database_url_decodes_percent_encoded_credentials_and_quotes_values(self) -> None:
         conninfo = DatabaseUrl.conninfo(
-            "postgresql://user%20name:p%27a%40ss%3Bword@db.internal:5433/sextans",
-            "mcp_compound",
+            "postgresql://user%20name:p%27a%40ss%3Bword@db.internal:5433/sextans_mcp_compound"
         )
         assert "host=db.internal" in conninfo
         assert "port=5433" in conninfo
-        assert "dbname=sextans" in conninfo
+        assert "dbname=sextans_mcp_compound" in conninfo
         assert "user='user name'" in conninfo
         assert "password='p\\'a@ss;word'" in conninfo
-        assert "options='-c search_path=mcp_compound'" in conninfo
+        assert "options='-c search_path=public'" in conninfo
 
     def test_database_url_keeps_url_safe_password_unquoted(self) -> None:
         conninfo = DatabaseUrl.conninfo(
-            "postgresql://mcp_compound:Sextans-Db_2026~acme@postgres:5432/sextans",
-            "mcp_compound",
+            "postgresql://mcp_compound:Sextans-Db_2026~acme@postgres:5432/sextans_mcp_compound"
         )
         assert "password=Sextans-Db_2026~acme" in conninfo
 

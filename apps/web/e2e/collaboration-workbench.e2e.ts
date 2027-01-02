@@ -129,7 +129,7 @@ test.describe("统一研发工作台 #125", () => {
     await reset(request);
   });
 
-  test("创建研发任务、异步团队、热点笔记、SQL 索引、调整冲突与刷新恢复", async ({ page }) => {
+  test("创建研发任务、异步团队、记忆卡片、调整冲突与刷新恢复", async ({ page }) => {
     await login(page);
     await page.getByRole("button", { name: "新建研发任务" }).click();
     await expect(page.getByRole("heading", { name: "新会话" })).toBeVisible();
@@ -145,7 +145,7 @@ test.describe("统一研发工作台 #125", () => {
 
     await expect(page.getByText("已分派独立调查并同步团队看板。")).toBeVisible();
     await expect(page.getByText("协作者正在核对独立依据…")).toBeVisible();
-    await expect(page.getByText("团队已返回独立结论，已更新热点笔记与语义索引。")).toBeVisible();
+    await expect(page.getByText("团队已返回独立结论，已更新记忆卡片。")).toBeVisible();
     await expect(page.locator(".activity-card", { hasText: "协作者回复" })).toContainText(
       "协作者结论：含硫添加剂 A 的成膜稳定性更高。",
     );
@@ -161,16 +161,19 @@ test.describe("统一研发工作台 #125", () => {
     await expect(team.getByText("负责：teammate:tm1").first()).toBeVisible();
     await expect(team.getByText(/teammate:tm1 发给 主助手：独立结论已写入共享任务/)).toBeVisible();
 
-    await expect(page.getByRole("region", { name: "热点笔记" }).getByText("版本 2")).toBeVisible();
+    const pinned = page.getByRole("region", { name: "置顶记忆卡片", exact: true });
+    await expect(pinned.getByText("goal/collaboration")).toBeVisible();
+    await expect(pinned.getByText("版本 2")).toBeVisible();
+    await expect(pinned.getByText("核对含硫成膜添加剂与配方相容性")).toBeVisible();
     await expect(
-      page.getByRole("region", { name: "热点笔记" }).getByRole("link", { name: "原始事实 #1" }),
+      pinned.locator("li", { hasText: "goal/collaboration" }).getByRole("link", { name: "原始事实 #1" }),
     ).toHaveAttribute("href", "/api/sessions/s1/raw-records/r1");
-    const memory = page.getByRole("region", { name: "语义记忆索引" });
-    await expect(memory.getByText("版本 1")).toBeVisible();
-    await expect(memory.getByRole("link", { name: "原始事实 #1" })).toHaveAttribute(
-      "href",
-      "/api/sessions/s1/raw-records/r1",
-    );
+    const unpinned = page.getByRole("region", { name: "未置顶记忆卡片", exact: true });
+    await expect(unpinned.getByText("note/team-summary")).toBeVisible();
+    await expect(unpinned.getByText("版本 1")).toBeVisible();
+    await expect(
+      unpinned.locator("li", { hasText: "note/team-summary" }).getByRole("link", { name: "原始事实 #1" }),
+    ).toHaveAttribute("href", "/api/sessions/s1/raw-records/r1");
 
     // Human can request an adjustment with the observed version, but a conflict keeps the draft.
     await team.getByLabel("调整目标").selectOption("team-task-1");
@@ -187,9 +190,9 @@ test.describe("统一研发工作台 #125", () => {
     await expect(team.getByRole("button", { name: /领取|推进|认领/ })).toHaveCount(0);
 
     await page.reload();
-    await expect(page.getByText("团队已返回独立结论，已更新热点笔记与语义索引。")).toBeVisible();
-    await expect(page.getByRole("region", { name: "热点笔记" }).getByText("版本 2")).toBeVisible();
-    await expect(page.getByRole("region", { name: "语义记忆索引" }).getByText("版本 1")).toBeVisible();
+    await expect(page.getByText("团队已返回独立结论，已更新记忆卡片。")).toBeVisible();
+    await expect(page.getByRole("region", { name: "置顶记忆卡片", exact: true }).getByText("版本 2")).toBeVisible();
+    await expect(page.getByRole("region", { name: "未置顶记忆卡片", exact: true }).getByText("版本 1")).toBeVisible();
     const archive = page.getByRole("region", { name: "原始档案状态" });
     await expect(archive.getByText("原始档案完整（3 条）")).toBeVisible();
     await archive.getByText("原始事实记录（3 条）").click();
@@ -359,29 +362,6 @@ test.describe("统一研发工作台 #125", () => {
     await expect(page.getByText("已根据新增约束修订同一研发任务的计划。")).toBeVisible();
   });
 
-  test("左侧区分研发任务与历史阶段会话，历史会话只读浏览", async ({ page }) => {
-    await login(page);
-    const lineage = page.getByRole("complementary", { name: "会话脉络" });
-    const research = lineage.getByRole("region", { name: "研发任务与会话" });
-    const historical = lineage.getByRole("region", { name: "历史阶段会话（只读）" });
-    await expect(research.getByText("高镍三元电解液添加剂筛查")).toBeVisible();
-    await expect(historical.getByText("历史高镍三元电解液添加剂筛查：配方筛查")).toBeVisible();
-    await historical
-      .getByRole("button", { name: /历史高镍三元电解液添加剂筛查：配方筛查/ })
-      .click();
-    await expect(
-      page.getByRole("heading", { name: "历史高镍三元电解液添加剂筛查：配方筛查" }),
-    ).toBeVisible();
-    await expect(page.getByText("来自「历史高镍三元电解液添加剂筛查」的交接文档")).toBeVisible();
-    await expect(page.getByText("已根据交接文档开始配方筛查。")).toBeVisible();
-    await expect(page.getByText("来自上级会话，只读").first()).toBeVisible();
-    await expect(
-      page.getByPlaceholder("历史阶段会话只读，可浏览消息、脉络、交接与产物"),
-    ).toBeDisabled();
-    await expect(page.getByRole("button", { name: /交接/ })).toHaveCount(0);
-    await expect(page.getByRole("banner").getByText("只读", { exact: true })).toBeVisible();
-  });
-
   test("工作台无障碍语义、键盘操作、对比度与三栏视觉布局", async ({ page }) => {
     await login(page);
     await expect(page.getByRole("heading", { name: "高镍三元电解液添加剂筛查" })).toBeVisible();
@@ -418,7 +398,7 @@ test.describe("统一研发工作台 #125", () => {
     await expect(page.getByText("已根据新增约束修订同一研发任务的计划。")).toBeVisible();
 
     await send(page, "执行团队异步调查");
-    await expect(page.getByText("团队已返回独立结论，已更新热点笔记与语义索引。")).toBeVisible();
+    await expect(page.getByText("团队已返回独立结论，已更新记忆卡片。")).toBeVisible();
     expect(await scanAccessibility(page)).toEqual([]);
     await expect(page.locator("[role='status']").first()).toBeAttached();
     const rawDetails = page.locator(".activity-evidence").first();

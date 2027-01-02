@@ -8,14 +8,10 @@ from uuid import UUID, uuid4
 import pytest
 from adapter.db.artifact_repository import DjangoArtifactRepository
 from adapter.db.repositories import DjangoSessionRepository
-from adapter.db.session.models import Artifact as ArtifactRow
 from adapter.db.session.models import Session as SessionRow
-from adapter.db.session.models import ToolCall as ToolCallRow
-from adapter.events.consumer import EventConsumer
 from application.artifact.use_case import RecordArtifact
-from application.session.model import HistoricalSessionReadOnly, Session, SessionBusy
+from application.session.model import Session
 from django.test import Client
-from sextans.contracts import SSEEvent, SSEEventType
 from testsupport.rbac_fixtures import tenants, users
 
 
@@ -37,7 +33,8 @@ class TestResearchTaskApi:
         assert created.status_code == 201, created.content
         session = created.json()["session"]
         assert session["kind"] == "research_task"
-        assert session["stage"] is None
+        assert "stage" not in session
+        assert "handoff_id" not in session
         assert session["read_only"] is False
         assert session["history_completeness"] == "not_declared"
 
@@ -51,7 +48,7 @@ class TestResearchTaskApi:
             assert first.status_code == 202, first.content
             request = gateway.return_value.start_run.call_args.args[0]
             assert request.session_kind == "research_task"
-            assert request.stage is None
+            assert "stage" not in request.model_dump(mode="json")
 
             released = DjangoSessionRepository().release_run(
                 member.tenant_id, UUID(session["id"]), datetime.now(UTC), run_id=request.run_id
@@ -67,66 +64,37 @@ class TestResearchTaskApi:
 
         row = SessionRow.objects.using("session").get(id=session["id"])
         assert row.kind == "research_task"
-        assert row.stage is None
         messages = client.get(f"/api/sessions/{session['id']}/messages")
         assert messages.status_code == 200
         assert [message["seq"] for message in messages.json()["messages"]] == [1, 2]
         assert client.get(f"/api/sessions/{session['id']}/goals").json()["goals"] == []
 
     @pytest.mark.django_db(databases=["default", "session"])
-    def test_legacy_stage_sessions_are_browsable_but_all_writes_and_new_handoffs_are_rejected(
-        self,
-    ) -> None:
+    def test_handoff_routes_are_removed(self) -> None:
         member = users.create(tenant=tenants.create())
         client = Client()
         users.login(client, member)
-        session = Session(
-            id=uuid4(),
-            tenant_id=member.tenant_id,
-            user_id=member.id,
-            stage="molecule",
-            title="历史分子筛查",
-            status="active",
-            depth=0,
-            created_at=datetime.now(UTC),
-            updated_at=datetime.now(UTC),
+        created = client.post(
+            "/api/sessions",
+            data=json.dumps({"title": "统一研发任务"}),
+            content_type="application/json",
         )
-        repo = DjangoSessionRepository()
-        repo.add(session)
-        with pytest.raises(SessionBusy):
-            repo.claim_run(member.tenant_id, session.id, datetime.now(UTC), run_id="forbidden")
-
-        detail = client.get(f"/api/sessions/{session.id}")
-        assert detail.status_code == 200
-        assert detail.json()["session"]["kind"] == "legacy_stage"
-        assert detail.json()["session"]["stage"] == "molecule"
-        assert detail.json()["session"]["read_only"] is True
-        assert detail.json()["session"]["history_completeness"] == "not_declared"
-
-        for method, path, payload in (
-            (
-                "post",
-                f"/api/sessions/{session.id}/goals",
-                {"objective": "检索", "request_id": str(uuid4())},
-            ),
-            ("post", f"/api/sessions/{session.id}/goals/{uuid4()}/cancel", None),
-            ("post", f"/api/sessions/{session.id}/messages", {"content": "继续对话"}),
-            ("post", f"/api/sessions/{session.id}/handoff/drafts", {"instruction": "新交接"}),
-            ("post", f"/api/sessions/{session.id}/archive", None),
-            ("post", f"/api/sessions/{session.id}/stop", None),
+        session_id = created.json()["session"]["id"]
+        handoff_id = uuid4()
+        for method, path in (
+            ("post", f"/api/sessions/{session_id}/handoff/drafts"),
+            ("post", f"/api/sessions/{session_id}/handoff/retry"),
+            ("get", f"/api/sessions/{session_id}/handoffs"),
+            ("post", f"/api/sessions/{session_id}/handoffs/{handoff_id}/confirm"),
+            ("get", f"/api/sessions/{session_id}/handoff-context"),
+            ("get", f"/api/sessions/{session_id}/referenced-artifacts/{uuid4()}"),
         ):
             response = getattr(client, method)(
                 path,
-                data=json.dumps(payload) if payload is not None else None,
-                content_type="application/json" if payload is not None else "",
+                data=json.dumps({}) if method == "post" else None,
+                content_type="application/json",
             )
-            assert response.status_code == 409, response.content
-            assert response.json()["code"] == "CONFLICT"
-            assert "historical" in response.json()["message"]
-
-        assert SessionRow.objects.using("session").count() == 1
-        assert client.get(f"/api/sessions/{session.id}/messages").status_code == 200
-        assert client.get(f"/api/sessions/{session.id}/artifacts").status_code == 200
+            assert response.status_code == 404, (path, response.content)
 
     @pytest.mark.django_db(databases=["default", "session"])
     def test_research_task_revision_preserves_the_superseded_artifact_and_its_provenance(
@@ -169,137 +137,52 @@ class TestResearchTaskApi:
         assert artifacts.get(task.tenant_id, task.id, original.id).summary == "原始校验"
 
     @pytest.mark.django_db(databases=["default", "session"])
-    def test_legacy_stage_creation_and_research_task_handoff_confirmation_are_rejected(
-        self,
-    ) -> None:
-        member = users.create(tenant=tenants.create())
+    def test_lineage_api_returns_recursive_tree_with_forks(self) -> None:
+        tenant = tenants.create()
+        member = users.create(tenant=tenant)
+        other = users.create(tenant=tenant)
+        repo = DjangoSessionRepository()
+        now = datetime.now(UTC)
+        root = Session.create(
+            tenant_id=member.tenant_id, user_id=member.id, now=now, title="根任务"
+        )
+        repo.add(root)
+
+        def child(parent: Session, depth: int, title: str, status: str = "active") -> Session:
+            session = Session(
+                id=uuid4(),
+                tenant_id=member.tenant_id,
+                user_id=member.id,
+                title=title,
+                status=status,
+                depth=depth,
+                parent_session_id=parent.id,
+                created_at=now,
+                updated_at=now,
+                kind="research_task",
+            )
+            repo.add(session)
+            return session
+
+        first = child(root, 1, "第一分支")
+        second = child(root, 1, "第二分支", status="archived")
+        grandchild = child(first, 2, "孙任务")
+        repo.add(
+            Session.create(tenant_id=other.tenant_id, user_id=other.id, now=now, title="他人任务")
+        )
+
         client = Client()
         users.login(client, member)
-
-        legacy = client.post(
-            "/api/sessions",
-            data=json.dumps({"stage": "molecule", "title": "不应创建的历史会话"}),
-            content_type="application/json",
-        )
-        assert legacy.status_code == 400, legacy.content
-        assert legacy.json()["code"] == "INVALID_INPUT"
-        assert "no longer" in legacy.json()["message"]
-        assert SessionRow.objects.using("session").count() == 0
-
-        created = client.post(
-            "/api/sessions",
-            data=json.dumps({"title": "统一研发任务"}),
-            content_type="application/json",
-        )
-        task_id = created.json()["session"]["id"]
-        draft = client.post(
-            f"/api/sessions/{task_id}/handoff/drafts",
-            data=json.dumps({"instruction": "进入配方阶段"}),
-            content_type="application/json",
-        )
-        assert draft.status_code == 409
-        assert "not available" in draft.json()["message"]
-        confirmed = client.post(
-            f"/api/sessions/{task_id}/handoffs/{uuid4()}/confirm",
-            data=json.dumps({}),
-            content_type="application/json",
-            HTTP_IDEMPOTENCY_KEY="new-handoff",
-        )
-        assert confirmed.status_code == 409, confirmed.content
-        assert "not available" in confirmed.json()["message"]
-        assert SessionRow.objects.using("session").count() == 1
-
-    @pytest.mark.django_db(databases=["default", "session"])
-    def test_late_artifact_event_cannot_write_to_a_legacy_stage_session(self) -> None:
-        member = users.create(tenant=tenants.create())
-        session = Session(
-            id=uuid4(),
-            tenant_id=member.tenant_id,
-            user_id=member.id,
-            stage="molecule",
-            title="历史分子筛查",
-            status="active",
-            depth=0,
-            created_at=datetime.now(UTC),
-            updated_at=datetime.now(UTC),
-        )
-        DjangoSessionRepository().add(session)
-        event = SSEEvent(
-            id="legacy-artifact-event",
-            type=SSEEventType.ARTIFACT_CREATED,
-            session_id=str(session.id),
-            data={
-                "schema_version": "1",
-                "tenant_id": str(member.tenant_id),
-                "artifact_id": str(uuid4()),
-                "artifact_type": "molecule_candidates",
-                "title": "迟到产物",
-                "summary": "不应写入",
-                "payload": {"candidates": []},
-                "refs": [],
-                "tool_call_id": "late-call",
-            },
-            created_at=datetime.now(UTC),
-        )
-
-        with pytest.raises(HistoricalSessionReadOnly):
-            EventConsumer(group="research-task-test").handle_event(event)
-        assert ArtifactRow.objects.using("session").count() == 0
-
-    @pytest.mark.django_db(databases=["default", "session"])
-    def test_late_runtime_events_cannot_mutate_a_legacy_stage_session(self) -> None:
-        member = users.create(tenant=tenants.create())
-        session = Session(
-            id=uuid4(),
-            tenant_id=member.tenant_id,
-            user_id=member.id,
-            stage="molecule",
-            title="保留的历史运行状态",
-            status="initializing",
-            run_state="running",
-            active_run_id="historical-run",
-            depth=0,
-            created_at=datetime.now(UTC),
-            updated_at=datetime.now(UTC),
-        )
-        DjangoSessionRepository().add(session)
-        consumer = EventConsumer(group="research-task-test")
-
-        for index, (event_type, data) in enumerate(
-            (
-                (
-                    SSEEventType.TOOL_CALL_STARTED,
-                    {
-                        "tenant_id": str(member.tenant_id),
-                        "tool_call_id": "late-call",
-                        "tool_name": "search_compounds",
-                        "mcp_server": "compound",
-                        "input": {},
-                        "review_result": "allow",
-                    },
-                ),
-                (
-                    SSEEventType.SESSION_STATUS,
-                    {
-                        "tenant_id": str(member.tenant_id),
-                        "status": "idle",
-                        "run_id": "historical-run",
-                    },
-                ),
-            )
-        ):
-            event = SSEEvent(
-                id=f"legacy-runtime-event-{index}",
-                type=event_type,
-                session_id=str(session.id),
-                data=data,
-                created_at=datetime.now(UTC),
-            )
-            with pytest.raises(HistoricalSessionReadOnly):
-                consumer.handle_event(event)
-
-        unchanged = SessionRow.objects.using("session").get(id=session.id)
-        assert unchanged.status == "initializing"
-        assert unchanged.run_state == "running"
-        assert unchanged.active_run_id == "historical-run"
-        assert ToolCallRow.objects.using("session").count() == 0
+        response = client.get("/api/sessions/lineage")
+        assert response.status_code == 200
+        roots = response.json()["roots"]
+        assert len(roots) == 1
+        root_node = roots[0]
+        assert root_node["id"] == str(root.id)
+        assert root_node["kind"] == "research_task"
+        assert root_node["read_only"] is False
+        assert "stage" not in root_node
+        children = {node["id"]: node for node in root_node["children"]}
+        assert set(children) == {str(first.id), str(second.id)}
+        assert children[str(first.id)]["children"][0]["id"] == str(grandchild.id)
+        assert children[str(second.id)]["status"] == "archived"

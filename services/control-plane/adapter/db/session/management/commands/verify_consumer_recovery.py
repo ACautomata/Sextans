@@ -23,12 +23,12 @@ class Command(BaseCommand):
         except TaskEvent.DoesNotExist as exc:
             raise CommandError("processed event not found") from exc
         payload = dict(stored.payload)
-        if stored.event_type == "memory.index.created":
-            event_type = SSEEventType.MEMORY_INDEX_CREATED
-        elif stored.event_type == "memory.index.revised":
-            event_type = SSEEventType.MEMORY_INDEX_REVISED
+        if stored.event_type == "memory.card.written":
+            event_type = SSEEventType.MEMORY_CARD_WRITTEN
+        elif stored.event_type == "memory.card.tombstoned":
+            event_type = SSEEventType.MEMORY_CARD_TOMBSTONED
         else:
-            raise CommandError("verification selects a side-effect-free memory index event")
+            raise CommandError("verification selects a side-effect-free memory card event")
         envelope = SSEEvent(
             id=stored.event_id,
             type=event_type,

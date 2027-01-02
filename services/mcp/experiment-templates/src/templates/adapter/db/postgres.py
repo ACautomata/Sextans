@@ -14,27 +14,27 @@ TEMPLATE_COLUMNS = "id, tenant_id, name, description, body, version, active, cre
 
 LIST_TEMPLATES_SQL = f"""
 SELECT {TEMPLATE_COLUMNS}
-FROM mcp_templates.template
+FROM template
 WHERE tenant_id = %s
 ORDER BY name, version
 """
 
 GET_ACTIVE_TEMPLATE_SQL = f"""
 SELECT {TEMPLATE_COLUMNS}
-FROM mcp_templates.template
+FROM template
 WHERE tenant_id = %s AND name = %s AND version = %s AND active
 """
 
 GET_LATEST_ACTIVE_TEMPLATE_SQL = f"""
 SELECT {TEMPLATE_COLUMNS}
-FROM mcp_templates.template
+FROM template
 WHERE tenant_id = %s AND name = %s AND active
 ORDER BY version DESC
 LIMIT 1
 """
 
 UPSERT_TEMPLATE_SQL = """
-INSERT INTO mcp_templates.template (
+INSERT INTO template (
     id, tenant_id, name, description, body, version, active, created_at
 ) VALUES (%s, %s, %s, %s, %s::jsonb, %s, %s, %s)
 ON CONFLICT (tenant_id, name, version) DO UPDATE
@@ -45,7 +45,7 @@ SET description = EXCLUDED.description,
 
 
 class PostgresTemplateRepository:
-    """PostgreSQL adapter owning the mcp_templates schema."""
+    """PostgreSQL adapter owning the experiment templates database."""
 
     def __init__(self, pool: AsyncConnectionPool) -> None:
         self._pool = pool

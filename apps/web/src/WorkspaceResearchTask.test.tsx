@@ -12,18 +12,14 @@ const user: User = {
 };
 const task: Session = {
   id: "task-1", tenant_id: "t1", user_id: "u1", kind: "research_task",
-  stage: null, title: "低阻抗电解液研发", status: "active", depth: 0,
+  title: "低阻抗电解液研发", status: "active", depth: 0,
   read_only: false, history_completeness: "not_declared", parent_session_id: null,
   created_at: "2026-01-01T00:00:00Z", updated_at: "2026-01-01T00:00:00Z", last_message_at: null,
-};
-const historical: Session = {
-  ...task, id: "legacy-1", kind: "legacy_stage", stage: "molecule",
-  title: "历史分子筛查", read_only: true,
 };
 
 function fakeApi(overrides: Partial<ApiClient> = {}): ApiClient {
   return {
-    listSessions: vi.fn().mockResolvedValue([task, historical]),
+    listSessions: vi.fn().mockResolvedValue([task]),
     getSession: vi.fn().mockResolvedValue(task),
     listMessages: vi.fn().mockResolvedValue([]),
     listArtifacts: vi.fn().mockResolvedValue([]),
@@ -34,7 +30,7 @@ function fakeApi(overrides: Partial<ApiClient> = {}): ApiClient {
   } as unknown as ApiClient;
 }
 
-describe("Workspace research task and historical sessions", () => {
+describe("Workspace research tasks", () => {
   it("restores durable waits even when no SSE events are available for replay", async () => {
     const waiting: Session = {
       ...task,
@@ -51,7 +47,7 @@ describe("Workspace research task and historical sessions", () => {
     expect(api.openEventStream).toHaveBeenCalled();
   });
 
-  it("creates a stage-free task without a stage switch or handoff entry", async () => {
+  it("creates a task without a stage switch or handoff entry", async () => {
     const api = fakeApi();
     render(<Workspace api={api} user={user} onLogout={vi.fn()} />);
     await screen.findByRole("heading", { name: "低阻抗电解液研发" });
@@ -62,23 +58,46 @@ describe("Workspace research task and historical sessions", () => {
     await waitFor(() => expect(api.createSession).toHaveBeenCalledWith({}));
   });
 
-  it("keeps the historical stage, lineage and handoff readable but disables writing", async () => {
+  it("loads a research task without requesting or rendering handoff data", async () => {
+    const listHandoffs = vi.fn().mockResolvedValue({ handoffs: [], incoming: null });
+    const getHandoffContext = vi.fn().mockResolvedValue({ handoff: null, artifacts: [] });
     const api = fakeApi({
-      getSession: vi.fn().mockImplementation((id: string) =>
-        Promise.resolve(id === historical.id ? historical : task)),
-      listHandoffs: vi.fn().mockResolvedValue({ handoffs: [], incoming: null }),
-      getHandoffContext: vi.fn().mockResolvedValue({ handoff: null, artifacts: [] }),
+      listHandoffs,
+      getHandoffContext,
+    } as unknown as Partial<ApiClient>);
+    render(<Workspace api={api} user={user} onLogout={vi.fn()} />);
+    await screen.findByRole("heading", { name: "低阻抗电解液研发" });
+    expect(listHandoffs).not.toHaveBeenCalled();
+    expect(getHandoffContext).not.toHaveBeenCalled();
+    expect(screen.queryByRole("button", { name: /交接/ })).not.toBeInTheDocument();
+    expect(screen.queryByText("交接记录")).not.toBeInTheDocument();
+    const context = screen.getByRole("complementary", { name: "上下文面板" });
+    expect(within(context).getByText("记忆卡片")).toBeInTheDocument();
+    expect(within(context).getByText("已启用能力")).toBeInTheDocument();
+    expect(within(context).queryByText("交接记录")).not.toBeInTheDocument();
+  });
+
+  it("does not show a downstream initialization banner or handoff retry for a failed session", async () => {
+    const failed: Session = { ...task, status: "initializing_failed", read_only: true };
+    const api = fakeApi({
+      listSessions: vi.fn().mockResolvedValue([failed]),
+      getSession: vi.fn().mockResolvedValue(failed),
     });
     render(<Workspace api={api} user={user} onLogout={vi.fn()} />);
-    const pane = await screen.findByRole("complementary", { name: "会话脉络" });
-    expect(within(pane).getByText("分子筛查")).toBeInTheDocument();
-    fireEvent.click(within(pane).getByRole("button", { name: /历史分子筛查/ }));
-    await screen.findByRole("heading", { name: "历史分子筛查" });
-    expect(screen.getByText("分子筛查", { selector: ".stage-badge span" })).toBeInTheDocument();
-    expect(screen.getByPlaceholderText("历史阶段会话只读，可浏览消息、脉络、交接与产物")).toBeDisabled();
-    expect(api.listHandoffs).toHaveBeenCalledWith(historical.id);
-    expect(api.getHandoffContext).toHaveBeenCalledWith(historical.id);
-    expect(screen.getByRole("button", { name: "发送" })).toBeDisabled();
+    await screen.findByRole("heading", { name: "低阻抗电解液研发" });
+    expect(screen.queryByText(/下游会话初始化失败/)).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "重试初始化" })).not.toBeInTheDocument();
+  });
+
+  it("does not show a downstream initialization note for a non-active session", async () => {
+    const initializing: Session = { ...task, status: "initializing", read_only: true };
+    const api = fakeApi({
+      listSessions: vi.fn().mockResolvedValue([initializing]),
+      getSession: vi.fn().mockResolvedValue(initializing),
+    });
+    render(<Workspace api={api} user={user} onLogout={vi.fn()} />);
+    await screen.findByRole("heading", { name: "低阻抗电解液研发" });
+    expect(screen.queryByText(/正在初始化下游会话/)).not.toBeInTheDocument();
   });
 });
 

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
@@ -34,77 +34,6 @@ class ReviewContext:
     window_seconds: int = 60
     max_tool_calls: int | None = None
     batch_tool_calls: tuple[Mapping[str, Any], ...] = ()
-    confirmed_solve_runs: tuple[Mapping[str, Any], ...] = ()
-    in_flight_solve_tool_call_ids: frozenset[str] = frozenset()
-    solve_records_loaded: bool = True
-    team_tasks: tuple[Mapping[str, Any], ...] = ()
-    team_tasks_loaded: bool = True
-    verified_planning_report_ids: frozenset[str] = frozenset()
-
-
-@dataclass(frozen=True)
-class SolveRunReference:
-    """Typed citation of one formal solve run in a planning report reference."""
-
-    tool_call_id: Any = None
-    run_id: str = ""
-
-    @classmethod
-    def from_raw(cls, raw: Any) -> SolveRunReference:
-        if not isinstance(raw, Mapping):
-            return cls()
-        return cls(
-            tool_call_id=raw.get("tool_call_id"),
-            run_id=str(raw.get("run_id") or ""),
-        )
-
-    @property
-    def has_tool_call_id(self) -> bool:
-        return bool(self.tool_call_id)
-
-    def in_flight(self, in_flight_ids: frozenset[str]) -> bool:
-        return self.tool_call_id is not None and str(self.tool_call_id) in in_flight_ids
-
-
-@dataclass(frozen=True)
-class SolveRunRecord:
-    """Confirmed formal solve record projected from authoritative session facts."""
-
-    tool_call_id: str
-    run_id: str
-
-    @classmethod
-    def from_raw(cls, raw: Any) -> SolveRunRecord | None:
-        if not isinstance(raw, Mapping) or raw.get("tool_call_id") is None:
-            return None
-        return cls(
-            tool_call_id=str(raw.get("tool_call_id")),
-            run_id=str(raw.get("run_id") or ""),
-        )
-
-    def matches_run(self, run_id: str) -> bool:
-        return self.run_id == run_id
-
-
-@dataclass(frozen=True)
-class ConfirmedSolveIndex:
-    """Lookup index of confirmed solve records keyed by tool_call_id."""
-
-    records_by_tool_call: Mapping[str, SolveRunRecord]
-
-    @classmethod
-    def from_rows(cls, rows: Iterable[Any]) -> ConfirmedSolveIndex:
-        indexed: dict[str, SolveRunRecord] = {}
-        for item in rows:
-            record = SolveRunRecord.from_raw(item)
-            if record is not None:
-                indexed[record.tool_call_id] = record
-        return cls(records_by_tool_call=indexed)
-
-    def resolve(self, ref: SolveRunReference) -> SolveRunRecord | None:
-        if not ref.has_tool_call_id:
-            return None
-        return self.records_by_tool_call.get(str(ref.tool_call_id))
 
 
 @dataclass(frozen=True)

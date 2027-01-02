@@ -26,8 +26,7 @@ class CompletedRecoveryEvidence:
     def capture(self, task_id: str) -> dict:
         return {
             "task_id": task_id,
-            "hot_note": {"note": {"version": 1}},
-            "memory_indexes": {"indexes": [{}]},
+            "memory_cards": {"cards": [{}]},
             "teammates": {"teammates": [{"status": "completed"}, {"status": "completed"}]},
             "team_board": {"tasks": [{}, {}], "messages": [{}, {}]},
             "declarations": {"declaration-1": {}},
@@ -53,8 +52,7 @@ class ConfirmationRecoveryEvidence:
     def capture(self, task_id: str) -> dict:
         return {
             "task_id": task_id,
-            "hot_note": {"note": {"version": 1}},
-            "memory_indexes": {"indexes": [{}]},
+            "memory_cards": {"cards": [{}]},
             "teammates": {"teammates": [{"status": "completed"}, {"status": "completed"}]},
             "team_board": {"tasks": [{}, {}], "messages": [{}, {}]},
             "declarations": {"declaration-1": {}},

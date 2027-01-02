@@ -68,13 +68,8 @@ urlpatterns = [
         "api/sessions/<uuid:session_id>/confirmations",
         views.SessionPendingConfirmationsView.as_view(),
     ),
-    path("api/sessions/<uuid:session_id>/hot-note", views.SessionHotNoteView.as_view()),
     path(
-        "api/sessions/<uuid:session_id>/hot-note/history",
-        views.SessionHotNoteHistoryView.as_view(),
-    ),
-    path(
-        "api/sessions/<uuid:session_id>/memory-indexes", views.SessionMemoryIndexListView.as_view()
+        "api/sessions/<uuid:session_id>/memory-cards", views.SessionMemoryCardsView.as_view()
     ),
     path(
         "internal/research-tasks/<uuid:session_id>/raw-records/<uuid:record_id>",
@@ -127,29 +122,5 @@ urlpatterns = [
         views.SessionArtifactExportDownloadView.as_view(),
     ),
     path("api/sessions/<uuid:session_id>/events", views.SessionEventsView.as_view()),
-    path(
-        "api/sessions/<uuid:session_id>/handoff/drafts",
-        views.SessionHandoffDraftView.as_view(),
-    ),
-    path(
-        "api/sessions/<uuid:session_id>/handoff/retry",
-        views.SessionHandoffRetryView.as_view(),
-    ),
-    path(
-        "api/sessions/<uuid:session_id>/handoffs",
-        views.SessionHandoffListView.as_view(),
-    ),
-    path(
-        "api/sessions/<uuid:session_id>/handoffs/<uuid:handoff_id>/confirm",
-        views.HandoffConfirmView.as_view(),
-    ),
-    path(
-        "api/sessions/<uuid:session_id>/handoff-context",
-        views.SessionHandoffContextView.as_view(),
-    ),
-    path(
-        "api/sessions/<uuid:session_id>/referenced-artifacts/<uuid:artifact_id>",
-        views.SessionReferencedArtifactView.as_view(),
-    ),
     path("api/admin/audit-logs", views.AdminAuditLogListView.as_view()),
 ]

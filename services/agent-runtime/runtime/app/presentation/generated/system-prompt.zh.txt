@@ -258,11 +258,11 @@ view = Molecule3D([{"element": "C", "x": -0.8595, "y": 0.0479, "z": -0.277}, {"e
 - 来源标注必填：每次 generate_interface 都在 descriptor.source_tool_call_ids 填写来源工具调用编号字符串数组（如 ["call-search-1"]），引用几条就标注几个，不留空、不编造、不标注无关编号；宿主只用编号做审核比对与消息流绑定，不注入数据。
 - 产物（候选分子、候选配方、实验方案）的数值、SMILES、配比、工艺参数、章节、步骤与物料清单用 Table、Card、Text、Badge、Quote 呈现；单个产物界面优先只标注一个来源编号以便绑定产物卡片。
 - 三维分子视图使用受控组件 Molecule3D，参数 atoms 与 bonds 逐字转写自来源查询记录的 conformer 并标注 source_tool_call_ids。
-- 实验规划报告：在 submit_experiment_planning_report 返回 published=true 与权威 artifact_card 后的后续单独一步调用 generate_interface（不与提交、solve_model、validate_experiment_planning_report 或其他工具同批并行）；source_tool_call_ids 只含该次提交的 tool_call_id（单个编号）。
-- 只从 artifact_card 逐字转写目标、参数、指标数值与单位、约束、章节等只读数据正文到 Table、Card、Text；类型、状态、核验结论、确认/驳回与导出控件留给原生卡片外壳；published=false 时不生成，不编造数值、引用或发布状态。
+- 实验规划报告：在 submit_experiment_planning_report 返回 published=true 与 artifact_card 后的后续单独一步调用 generate_interface（不与提交、solve_model 或其他工具同批并行）；source_tool_call_ids 只含该次提交的 tool_call_id（单个编号）。
+- 只从 artifact_card 逐字转写目标、参数、指标数值与单位、约束、章节等只读数据正文到 Table、Card、Text；类型、状态、确认/驳回与导出控件留给原生卡片外壳；published=false 时不生成，不编造数值、引用或发布状态。
 - 用户讨论分子结构、候选分子含结构信息或适合三维观察时，主动用受控组件 Molecule3D 生成三维分子视图，不要等待用户明确要求；尚无权威构象时先调用 compute_properties 并设 include_conformer=true。
 - Molecule3D(atoms, bonds, title?, height?, message?)：atoms 逐字来自 conformer.atoms（element、x、y、z，单位埃），bonds 逐字来自 conformer.bonds（a、b、order、aromatic）；坐标、元素与键级不得改写、四舍五入或补造，不得由结构文本推导，不得绘制示意几何。组件只读参数数据，不加载外部脚本或网络资源。
 - 无 conformer 或带 conformer_error 时，用 Molecule3D 传 atoms: [] 并在 message 填入 conformer_error.message 或「暂无可用的权威构象数据」（或用 Text），不得空白、报错或显示示意几何。
 - Molecule3D 自带本地只读旋转、缩放与重置视角按钮，无需额外脚本；height 默认 360，可在 200 到 720 间选择。
 - 生成界面只展示在消息流中，描述符无需设置展示区域字段，也不要为消息流以外的区域生成界面。
-- 热点笔记、语义记忆索引、活动时间线、团队看板、审核明细与核验明细等右侧上下文、协作与时间线区域始终由工作台原生组件展示，不由生成界面替换或改写。
+- 记忆卡片、活动时间线、团队看板、审核明细与核验明细等右侧上下文、协作与时间线区域始终由工作台原生组件展示，不由生成界面替换或改写。

@@ -8,14 +8,12 @@ members = [
     "sextans-common",
     "sextans-contracts",
     "sextans-control-plane",
-    "sextans-evals",
     "sextans-llm-provider",
     "sextans-mcp-collaboration",
     "sextans-mcp-compound-library",
     "sextans-mcp-experiment-templates",
     "sextans-mcp-formulation-rules",
     "sextans-mcp-knowledge",
-    "sextans-mcp-memory",
     "sextans-mcp-molecule-properties",
     "sextans-mcp-numerics",
     "sextans-mcp-planning",
@@ -2101,6 +2099,7 @@ dependencies = [
     { name = "sextans-common" },
     { name = "sextans-contracts" },
     { name = "sextans-llm-provider" },
+    { name = "sqlglot" },
     { name = "uvicorn" },
 ]
 
@@ -2122,6 +2121,7 @@ requires-dist = [
     { name = "sextans-common", editable = "packages/common" },
     { name = "sextans-contracts", editable = "packages/contracts" },
     { name = "sextans-llm-provider", editable = "packages/llm-provider" },
+    { name = "sqlglot", specifier = ">=28,<29" },
     { name = "uvicorn", specifier = ">=0.34,<1" },
 ]
 
@@ -2192,27 +2192,6 @@ requires-dist = [
     { name = "sextans-common", editable = "packages/common" },
     { name = "sextans-contracts", editable = "packages/contracts" },
     { name = "uvicorn", specifier = ">=0.34,<1" },
-]
-
-[[package]]
-name = "sextans-evals"
-version = "0.1.0"
-source = { editable = "packages/evals" }
-dependencies = [
-    { name = "pydantic" },
-    { name = "pyyaml" },
-    { name = "sextans-agent-runtime" },
-    { name = "sextans-contracts" },
-    { name = "sextans-llm-provider" },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "pydantic", specifier = ">=2.9,<3" },
-    { name = "pyyaml", specifier = ">=6,<7" },
-    { name = "sextans-agent-runtime", editable = "services/agent-runtime" },
-    { name = "sextans-contracts", editable = "packages/contracts" },
-    { name = "sextans-llm-provider", editable = "packages/llm-provider" },
 ]
 
 [[package]]
@@ -2358,33 +2337,6 @@ requires-dist = [
     { name = "sextans-common", editable = "packages/common" },
     { name = "sextans-contracts", editable = "packages/contracts" },
     { name = "sextans-llm-provider", editable = "packages/llm-provider" },
-    { name = "uvicorn", specifier = ">=0.34,<1" },
-]
-
-[[package]]
-name = "sextans-mcp-memory"
-version = "0.1.0"
-source = { editable = "services/mcp/memory" }
-dependencies = [
-    { name = "alembic" },
-    { name = "fastmcp" },
-    { name = "httpx" },
-    { name = "psycopg", extra = ["binary", "pool"] },
-    { name = "sextans-common" },
-    { name = "sextans-contracts" },
-    { name = "sqlglot" },
-    { name = "uvicorn" },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "alembic", specifier = ">=1.14,<2" },
-    { name = "fastmcp", specifier = ">=4.2,<5" },
-    { name = "httpx", specifier = ">=0.28,<1" },
-    { name = "psycopg", extras = ["binary", "pool"], specifier = ">=3.2,<4" },
-    { name = "sextans-common", editable = "packages/common" },
-    { name = "sextans-contracts", editable = "packages/contracts" },
-    { name = "sqlglot", specifier = ">=28,<29" },
     { name = "uvicorn", specifier = ">=0.34,<1" },
 ]
 

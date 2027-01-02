@@ -189,7 +189,6 @@ class TestDeployArtifacts:
             "knowledge",
             "formulation-rules",
             "experiment-templates",
-            "memory",
             "numerics",
             "planning",
             "collaboration",
@@ -293,7 +292,6 @@ class TestDeployArtifacts:
             "knowledge",
             "formulation-rules",
             "experiment-templates",
-            "memory",
             "numerics",
             "planning",
         ):
@@ -303,7 +301,7 @@ class TestDeployArtifacts:
             == "service_healthy"
         )
         assert services["web"]["depends_on"]["control-plane"]["condition"] == "service_healthy"
-        for worker in ("control-plane-consumer", "control-plane-outbox-relay"):
+        for worker in ("control-plane-consumer",):
             assert services[worker]["depends_on"]["control-plane"]["condition"] == "service_healthy"
             assert services[worker]["depends_on"]["redis"]["condition"] == "service_healthy"
 
@@ -312,12 +310,7 @@ class TestDeployArtifacts:
         services = compose["services"]
         assert services["knowledge-ingest"]["environment"]["WORKER_PORT"] == "8010"
         assert "8010/healthz" in " ".join(services["knowledge-ingest"]["healthcheck"]["test"])
-        assert services["control-plane-outbox-relay"]["environment"]["RELAY_PORT"] == "8011"
-        assert services["control-plane-outbox-relay"]["environment"]["DB_CONN_MAX_AGE"] == "0"
-        assert (
-            "8011/healthz"
-            in " ".join(services["control-plane-outbox-relay"]["healthcheck"]["test"])
-        )
+        assert "control-plane-outbox-relay" not in services
         assert services["control-plane-consumer"]["environment"]["CONSUMER_PORT"] == "8012"
         assert services["control-plane-consumer"]["environment"]["DB_CONN_MAX_AGE"] == "0"
         assert "8012/healthz" in " ".join(services["control-plane-consumer"]["healthcheck"]["test"])
@@ -365,7 +358,6 @@ class TestDeployArtifacts:
             "control-plane-celery-worker",
             "control-plane-celery-beat",
             "control-plane-consumer",
-            "control-plane-outbox-relay",
             "agent-runtime",
             "compound-library",
             "molecule-properties",
@@ -618,6 +610,7 @@ class TestDeployArtifacts:
         )
         for mount in (
             "/docker-entrypoint-initdb.d/01-schemas.sql",
+            "/docker-entrypoint-initdb.d/04-mcp-databases.sql",
             "/etc/pgbackrest/pgbackrest.conf",
         ):
             assert (
@@ -634,6 +627,10 @@ class TestDeployArtifacts:
             "< '${DEPLOY_DIR}/deploy/compose/initdb/03-existing-database-provisioning.sql'"
             in installer
         )
+        assert (
+            "< '${DEPLOY_DIR}/deploy/compose/initdb/04-mcp-databases.sql'" in installer
+        )
+        assert installer.index("04-mcp-databases.sql") < installer.index("alembic upgrade head")
         assert "< '${DEPLOY_DIR}/deploy/compose/initdb/02-runtime-least-privilege.sql'" in installer
 
     def test_reinstall_preserves_env_values_and_updates_version(self, tmp_path) -> None:
@@ -801,12 +798,10 @@ class TestDeployArtifacts:
             "knowledge:8004",
             "formulation-rules:8005",
             "experiment-templates:8006",
-            "memory:8007",
             "numerics:8014",
             "planning:8015",
             "collaboration:8008",
             "knowledge-ingest:8010",
-            "control-plane-outbox-relay:8011",
             "control-plane-consumer:8012",
             "operations-exporter:8013",
         }
@@ -830,7 +825,6 @@ class TestDeployArtifacts:
             "sextans_inbox_backlog",
             "sextans_outbox_backlog",
             "sextans_projection_lag",
-            'up{job="memory"}',
             'up{job="collaboration"}',
         ):
             assert metric in text
@@ -869,7 +863,7 @@ class TestDeployArtifacts:
 
     def test_version_file_matches_changelog(self) -> None:
         version = VersionFile(ROOT / "VERSION").read()
-        assert version == SemanticVersion.parse("0.5.0")
+        assert version == SemanticVersion.parse("0.6.0")
         assert Changelog(ROOT / "CHANGELOG.md").has_version(version)
 
     def test_deploy_docs_describe_persistent_tarball_install(self) -> None:
@@ -1039,5 +1033,6 @@ class TestDeployArtifacts:
         prefix = "sextans-offline-9.9.9-test/"
         assert prefix + "deploy/operations/verify_restore.py" in names
         assert prefix + "deploy/compose/initdb/03-existing-database-provisioning.sql" in names
+        assert prefix + "deploy/compose/initdb/04-mcp-databases.sql" in names
         assert not any("/deploy/deploy/" in name or "__pycache__" in name for name in names)
         assert not list((tmp_path / "dist").glob(".sextans-offline-*"))

@@ -59,8 +59,6 @@ class ConsumerRecoveryProbe:
             SELECT json_build_object(
                 'inbox_processed', (SELECT count(*) FROM session.event_inbox
                     WHERE status='processed'),
-                'outbox_published', (SELECT count(*) FROM session.outbox_event
-                    WHERE published_at IS NOT NULL),
                 'task_outbox_published', (SELECT count(*) FROM session.task_event_outbox
                     WHERE published_at IS NOT NULL),
                 'terminal_operations', (SELECT count(*) FROM runtime_checkpoint.mcp_operation
@@ -188,7 +186,7 @@ class ConsumerRecoveryProbe:
             "SELECT inbox.event_id FROM session.event_inbox inbox "
             "JOIN session.task_event event ON event.event_id = inbox.event_id "
             "WHERE inbox.status='processed' AND event.task_id = '" + task_id + "' "
-            "AND event.event_type = 'memory.index.created' "
+            "AND event.event_type = 'memory.card.written' "
             "ORDER BY inbox.processed_at DESC LIMIT 1"
         )
         if not event:
@@ -281,7 +279,7 @@ class RecoveryVerificationCommand:
                 ).replay_processed_event(args.task_id)
             if os.environ.get("VERIFY_CONTINUED_WORK") == "true":
                 continued = DeliverySmoke(client).run(
-                    "恢复后继续工作：完整原始档案、热点笔记、语义索引和协作者任务。",
+                    "恢复后继续工作：完整原始档案、记忆卡片和协作者任务。",
                     float(os.environ.get("SMOKE_TIMEOUT", "300")),
                 )
                 report["continued_work"] = continued
@@ -335,7 +333,7 @@ class DeliverySmokeCommand:
             evidence = DeliverySmoke(
                 ApiClient(args.api_url, args.username, args.password), durable
             ).run(
-                "执行离线交付恢复验收，保留完整原始结果、热点记忆和协作者任务。",
+                "执行离线交付恢复验收，保留完整原始结果、记忆卡片和协作者任务。",
                 args.timeout,
                 with_confirmation=args.with_confirmation,
             )

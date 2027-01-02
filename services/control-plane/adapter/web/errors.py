@@ -17,13 +17,6 @@ from application.artifact.model import (
     UnsupportedArtifactType,
 )
 from application.audit.model import AuditForbidden
-from application.handoff.model import (
-    HandoffDraftUnavailable,
-    HandoffImmutable,
-    HandoffNotAllowed,
-    HandoffNotFound,
-    InvalidHandoffInput,
-)
 from application.identity.model import AccountLocked, InvalidCredentials
 from application.session.confirmation import ConfirmationOutsideTask
 from application.session.model import (
@@ -135,21 +128,6 @@ class ApiExceptionHandler:
                 status.HTTP_503_SERVICE_UNAVAILABLE,
                 request,
             )
-        if isinstance(exc, HandoffNotFound):
-            return ApiErrorResponse.build(
-                ErrorCode.NOT_FOUND, "handoff not found", status.HTTP_404_NOT_FOUND, request
-            )
-        if isinstance(
-            exc,
-            (
-                HandoffNotAllowed,
-                HandoffImmutable,
-                            HandoffDraftUnavailable,
-            ),
-        ):
-            return ApiErrorResponse.build(
-                ErrorCode.CONFLICT, str(exc), status.HTTP_409_CONFLICT, request
-            )
         if isinstance(exc, InvalidArtifactInput):
             return ApiErrorResponse.build(
                 ErrorCode.INVALID_INPUT,
@@ -163,7 +141,6 @@ class ApiExceptionHandler:
             (
                 InvalidSessionInput,
                 UnsupportedArtifactType,
-                InvalidHandoffInput,
             ),
         ):
             return ApiErrorResponse.build(

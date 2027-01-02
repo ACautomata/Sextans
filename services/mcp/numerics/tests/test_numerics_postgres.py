@@ -82,23 +82,23 @@ class TestNumericalRunMigration:
         versions = []
         with psycopg.connect(migrated_db.superuser_url) as conn:
             versions = conn.execute(
-                "SELECT version_num FROM mcp_numerics.alembic_version"
+                "SELECT version_num FROM alembic_version"
             ).fetchall()
             columns = {
                 row[0]
                 for row in conn.execute(
                     "SELECT column_name FROM information_schema.columns "
-                    "WHERE table_schema='mcp_numerics' AND table_name='numerical_run'"
+                    "WHERE table_schema='public' AND table_name='numerical_run'"
                 ).fetchall()
             }
             fks = conn.execute(
                 "SELECT count(*) FROM pg_constraint WHERE conrelid = "
-                "'mcp_numerics.numerical_run'::regclass AND contype = 'f'"
+                "'public.numerical_run'::regclass AND contype = 'f'"
             ).fetchone()[0]
             indexes = {
                 row[0]
                 for row in conn.execute(
-                    "SELECT indexname FROM pg_indexes WHERE schemaname='mcp_numerics' "
+                    "SELECT indexname FROM pg_indexes WHERE schemaname='public' "
                     "AND tablename='numerical_run'"
                 ).fetchall()
             }
@@ -165,7 +165,7 @@ class TestNumericalRunMigration:
         for valid in ("queued", "running", "succeeded", "failed", "timeout"):
             with psycopg.connect(migrated_db.owner_url) as conn:
                 conn.execute(
-                    "INSERT INTO mcp_numerics.numerical_run "
+                    "INSERT INTO numerical_run "
                     "(id, operation_id, tenant_id, session_id, user_id, actor_kind, actor_id, "
                     "tool_call_id, code, code_sha256, params, params_sha256, request_hash, "
                     "walltime_seconds, run_status) VALUES "
@@ -187,7 +187,7 @@ class TestNumericalRunMigration:
         with psycopg.connect(migrated_db.owner_url) as conn:
             with pytest.raises(psycopg.errors.CheckViolation):
                 conn.execute(
-                    "INSERT INTO mcp_numerics.numerical_run "
+                    "INSERT INTO numerical_run "
                     "(id, operation_id, tenant_id, session_id, user_id, actor_kind, actor_id, "
                     "tool_call_id, code, code_sha256, params, params_sha256, request_hash, "
                     "walltime_seconds, run_status) VALUES "
@@ -196,58 +196,54 @@ class TestNumericalRunMigration:
                 )
             conn.rollback()
 
-    def test_numerics_role_cannot_select_session_tables_and_survives_session_delete(
+    def test_role_owns_public_schema_objects_and_only_reaches_its_own_database(
         self, migrated_db: TempDatabaseInfo
     ) -> None:
         with psycopg.connect(migrated_db.owner_url) as conn:
-            with pytest.raises(psycopg.errors.InsufficientPrivilege):
-                conn.execute("SELECT count(*) FROM session.tool_call").fetchall()
-            conn.rollback()
-            conn.execute("CREATE TEMP TABLE _probe_ok (x int)")
-            conn.execute("DROP TABLE _probe_ok")
-
-        with psycopg.connect(migrated_db.superuser_url, autocommit=True) as conn:
-            conn.execute(
-                "CREATE TABLE session.session (id uuid PRIMARY KEY, tenant_id text)"
-            )
-            session_id = str(uuid4())
-            conn.execute(
-                "INSERT INTO session.session (id, tenant_id) VALUES (%s, 't1')",
-                (session_id,),
-            )
-            conn.execute(
-                "INSERT INTO mcp_numerics.numerical_run "
-                "(id, operation_id, tenant_id, session_id, user_id, actor_kind, actor_id, "
-                "tool_call_id, code, code_sha256, params, params_sha256, request_hash, "
-                "walltime_seconds) VALUES "
-                "(%s, 'op-keep', 't1', %s, 'u1', 'main_assistant', 'main', 'tc-keep', "
-                "'print(1)', %s, '{}', %s, %s, 600)",
-                (str(uuid4()), session_id, "a" * 64, "b" * 64, "c" * 64),
-            )
-            conn.execute("DELETE FROM session.session WHERE id = %s", (session_id,))
-            remaining = conn.execute(
-                "SELECT count(*) FROM mcp_numerics.numerical_run "
-                "WHERE operation_id = 'op-keep'"
+            current_user, current_database = conn.execute(
+                "SELECT current_user, current_database()"
+            ).fetchone()
+            owner = conn.execute(
+                "SELECT tableowner FROM pg_tables "
+                "WHERE schemaname = 'public' AND tablename = 'numerical_run'"
             ).fetchone()[0]
-        assert remaining == 1
+        assert current_user == "mcp_numerics"
+        assert current_database == migrated_db.name
+        assert owner == "mcp_numerics"
 
-    def test_downgrade_base_removes_table_but_keeps_schema(
+        other_name = f"{migrated_db.name}_other"
+        with psycopg.connect(migrated_db.superuser_url, autocommit=True) as conn:
+            conn.execute(f'CREATE DATABASE "{other_name}"')
+            conn.execute(f'REVOKE ALL ON DATABASE "{other_name}" FROM PUBLIC')
+        try:
+            other_url = migrated_db.owner_url.rsplit("/", 1)[0] + f"/{other_name}"
+            with pytest.raises(psycopg.OperationalError):
+                psycopg.connect(other_url, connect_timeout=3)
+        finally:
+            with psycopg.connect(migrated_db.superuser_url, autocommit=True) as conn:
+                conn.execute(f'DROP DATABASE IF EXISTS "{other_name}" WITH (FORCE)')
+
+    def test_downgrade_base_removes_table_and_keeps_version_table(
         self, migrated_db: TempDatabaseInfo
     ) -> None:
         down = fixture_factory._alembic.run(migrated_db, "downgrade", "base")
         assert down.returncode == 0, down.stderr
         with psycopg.connect(migrated_db.superuser_url) as conn:
-            exists = conn.execute(
-                "SELECT to_regclass('mcp_numerics.numerical_run')"
-            ).fetchone()[0]
-            schema = conn.execute(
-                "SELECT count(*) FROM information_schema.schemata "
-                "WHERE schema_name = 'mcp_numerics'"
-            ).fetchone()[0]
+            exists = conn.execute("SELECT to_regclass('public.numerical_run')").fetchone()[0]
+            schemas = {
+                row[0]
+                for row in conn.execute(
+                    "SELECT nspname FROM pg_namespace "
+                    "WHERE nspname !~ '^pg_' AND nspname <> 'information_schema'"
+                ).fetchall()
+            }
         assert exists is None
-        assert schema == 1
+        assert schemas == {"public"}
         up = fixture_factory._alembic.run(migrated_db, "upgrade", "head")
         assert up.returncode == 0, up.stderr
+        with psycopg.connect(migrated_db.superuser_url) as conn:
+            restored = conn.execute("SELECT to_regclass('public.numerical_run')").fetchone()[0]
+        assert restored is not None
 
 
 class TestPostgresRunRepository:
@@ -411,7 +407,7 @@ class TestPostgresRunRepository:
         assert claimed_missing is not None and claimed_missing.id == no_lease_row.id
         with psycopg.connect(migrated_db.owner_url) as conn:
             conn.execute(
-                "UPDATE mcp_numerics.numerical_run SET lease_expires_at = NULL, lease_id = NULL "
+                "UPDATE numerical_run SET lease_expires_at = NULL, lease_id = NULL "
                 "WHERE id = %s",
                 (claimed_missing.id,),
             )

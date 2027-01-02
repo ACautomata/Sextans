@@ -1,5 +1,9 @@
 # Domain tools as MCP microservices with deterministic computation
 
+> **数据库说明（2027-01-02，ADR-0020）**：MCP 服务之间不互相调用、每个服务通过内部 JWT 的
+> Streamable HTTP 暴露工具这两点不变；每个有数据库的 MCP 服务各自拥有独立 database 与 login
+> role（`sextans_mcp_*` / `mcp_*`），不再共享库或跨 schema 读取其他服务的表。
+
 All domain tools are exposed as five MCP server microservices (`knowledge`, `compound-library`, `molecule-properties`, `formulation-rules`, `experiment-templates`) over MCP Streamable HTTP with internal JWTs, built on FastMCP. Each server exposes one to three coarse task-oriented tools and returns structured JSON plus a human-readable summary; numerical calculation, rule validation and retrieval are always deterministic tools, and the LLM only understands intent, orchestrates tools, explains results and writes documents. Servers never call each other — composition is the agent's job — and the first version is read-only. Tool schemas, the `ArtifactCard` envelope, the error-code enum and the SSE event envelope live in a shared contracts package with `schema_version`.
 
 ## Considered Options

@@ -80,7 +80,7 @@ class ImportDocumentsCommand:
                     ),
                     process_now=not args.defer,
                     conninfo=DatabaseUrl.conninfo(
-                        database_url, "mcp_knowledge", include_public=True
+                        database_url
                     ),
                 )
             )

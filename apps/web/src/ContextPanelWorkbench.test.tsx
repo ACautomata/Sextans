@@ -4,7 +4,7 @@ import type { Artifact, RawArchiveRecord, RawArchiveStatus, Session } from "@sex
 import { ContextPanel } from "./components/ContextPanel";
 
 const session: Session = {
-  id: "s1", tenant_id: "t1", user_id: "u1", kind: "research_task", stage: null,
+  id: "s1", tenant_id: "t1", user_id: "u1", kind: "research_task",
   title: "核验任务", status: "active", depth: 0, parent_session_id: null,
   created_at: "2026-01-01T00:00:00Z", updated_at: "2026-01-01T00:00:00Z", last_message_at: null,
 };
@@ -25,14 +25,13 @@ const rawRecord: RawArchiveRecord = {
 describe("ContextPanel archive diagnostics", () => {
   it("distinguishes unavailable status, object incompleteness and historical limited content", () => {
     const { rerender } = render(
-      <ContextPanel session={session} sessions={[session]} messages={[]} rawArchiveError="原始档案状态暂不可用" />,
+      <ContextPanel session={session} messages={[]} rawArchiveError="原始档案状态暂不可用" />,
     );
     expect(screen.getByText("原始档案状态暂不可用")).toBeInTheDocument();
 
     rerender(
       <ContextPanel
         session={session}
-        sessions={[session]}
         messages={[]}
         rawArchiveStatus={{
           ...baseStatus, archive: "incomplete", object_incomplete: true, historical_limited: false,
@@ -55,7 +54,6 @@ describe("ContextPanel archive diagnostics", () => {
     rerender(
       <ContextPanel
         session={session}
-        sessions={[session]}
         messages={[]}
         rawArchiveStatus={{
           ...baseStatus, archive: "incomplete", object_incomplete: false, historical_limited: true,
@@ -74,7 +72,6 @@ describe("ContextPanel archive diagnostics", () => {
     render(
       <ContextPanel
         session={session}
-        sessions={[session]}
         messages={[]}
         rawArchiveStatus={{
           record_count: 0, archive: "not_declared", prompt_trimmed: false, raw_missing: true,
@@ -88,34 +85,28 @@ describe("ContextPanel archive diagnostics", () => {
 });
 
 describe("ContextPanel provenance and ownership", () => {
-  it("shows hot note ownership, version, revision and original fact links", () => {
+  it("shows memory card ownership, version and original fact links", () => {
     render(
       <ContextPanel
         session={session}
-        sessions={[session]}
         messages={[]}
-        hotNote={{
-          schema_version: "1", ok: true, session_id: "s1", version: 2,
-          note: {
-            schema_version: "1", revision_id: "rev-2", tenant_id: "t1", session_id: "s1", version: 2,
-            content: {
-              goal: "目标", hotspots: ["热点"], hypotheses: [], unresolved_questions: [],
-              retrieval_manual: "SELECT 1", source_refs: ["r1"],
-            },
-            content_sha256: "a".repeat(64), previous_sha256: null, author_id: "main",
-            created_at: "2026-01-01T00:00:00Z", provenance: "agent_summary",
-          },
-        }}
+        memoryCards={[{
+          card_id: "c1", tenant_id: "t1", session_id: "s1", key: "goal/main", version: 2,
+          kind: "goal", value: "目标", refs: ["r1"], tags: [], pinned: true,
+          state: "active", superseded_by: null, valid_to: null, idempotency_key: null,
+          author_user_id: "u1", actor_kind: "main_assistant", actor_id: "main",
+          actor_role: "member", content_sha256: "a".repeat(64),
+          created_at: "2026-01-01T00:00:00Z", provenance: "agent_summary",
+        }]}
       />,
     );
     expect(screen.getByText("版本 2")).toBeInTheDocument();
-    expect(screen.getByText(/作者：main/)).toBeInTheDocument();
-    expect(screen.getByText(/修订 rev-2/)).toBeInTheDocument();
+    expect(screen.getByText("主助手 main")).toBeInTheDocument();
     const link = screen.getByRole("link", { name: "原始事实 #1" });
     expect(link).toHaveAttribute("href", "/api/sessions/s1/raw-records/r1");
   });
 
-  it("shows artifact validation state and handoff creator status in the right panel", () => {
+  it("shows artifact validation state in the right panel without handoff records", () => {
     const artifact: Artifact = {
       id: "art-1", tenant_id: "t1", session_id: "s1", artifact_type: "formulation_candidates",
       title: "候选配方", summary: "摘要", payload: {}, status: "pending_review",
@@ -125,23 +116,14 @@ describe("ContextPanel provenance and ownership", () => {
     render(
       <ContextPanel
         session={session}
-        sessions={[session]}
         messages={[]}
         artifacts={[artifact]}
-        handoffs={{
-          incoming: null,
-          handoffs: [{
-            id: "h1", handoff_id: "h1", tenant_id: "t1", from_session_id: "s1", to_session_id: null,
-            from_stage: "formulation", to_stage: "material", instruction: "编写材料", prompt: "交接内容",
-            payload: {}, artifact_refs: [], suggested_skills: [], redaction_notes: [], status: "confirmed",
-            created_by: "u1", created_at: "2026-01-01T00:00:00Z", confirmed_at: null, idempotency_key: null,
-          }],
-        }}
       />,
     );
     const panel = screen.getByRole("complementary", { name: "上下文面板" });
     expect(within(panel).getByText("带警告通过")).toBeInTheDocument();
-    expect(within(panel).getByText(/创建者：u1/)).toBeInTheDocument();
-    expect(within(panel).getAllByText(/已确认/).length).toBeGreaterThan(0);
+    expect(within(panel).getByText("待确认")).toBeInTheDocument();
+    expect(within(panel).queryByText("交接记录")).not.toBeInTheDocument();
+    expect(within(panel).queryByText("暂无交接记录")).not.toBeInTheDocument();
   });
 });

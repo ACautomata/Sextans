@@ -69,7 +69,7 @@ class TestAdminCredentialDocs:
         url = f"postgresql://agent_runtime:{password}@postgres:5432/sextans"
         for parsed in (
             conninfo_to_dict(url),
-            conninfo_to_dict(DatabaseUrl.conninfo(url, "mcp_compound")),
+            conninfo_to_dict(DatabaseUrl.conninfo(url)),
         ):
             assert parsed["user"] == "agent_runtime"
             assert parsed["password"] == password
@@ -80,7 +80,7 @@ class TestAdminCredentialDocs:
         url = "postgresql://agent_runtime:p%40ss%3Aword@postgres:5432/sextans"
         for parsed in (
             conninfo_to_dict(url),
-            conninfo_to_dict(DatabaseUrl.conninfo(url, "mcp_compound")),
+            conninfo_to_dict(DatabaseUrl.conninfo(url)),
         ):
             assert parsed["password"] == "p@ss:word"
             assert parsed["host"] == "postgres"

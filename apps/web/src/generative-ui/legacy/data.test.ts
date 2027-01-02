@@ -77,64 +77,10 @@ function sources(
         refs: [],
       },
     ],
-    hotNote: {
-      session_id: "s1",
-      ok: true,
-      version: 2,
-      note: {
-        revision_id: "rev-1",
-        tenant_id: "t1",
-        session_id: "s1",
-        version: 2,
-        content: { goal: "验证低温配方", hotspots: ["离子电导率"] },
-        content_sha256: "a".repeat(64),
-        created_at: "2026-01-01T00:00:00Z",
-      },
-    },
     teamBoard: {
       tasks: [{ id: "task-1", title: "核对证据", status: "completed" }],
       messages: [{ id: "msg-1", content: "已完成核对" }],
     },
-    memoryIndexes: [
-      {
-        index_id: "idx-1",
-        tenant_id: "t1",
-        session_id: "s1",
-        version: 2,
-        reason: "保存关键确定性核验",
-        summary: "主助手摘要",
-        tags: ["validation"],
-        record_refs: [
-          { record_id: "r1", kind: "domain.validation.completed", sequence: 8, sha256: "a".repeat(64), role: "member" },
-        ],
-        content_sha256: "b".repeat(64),
-        user_id: "u1",
-        idempotency_key: "key-1",
-        actor_kind: "main_assistant",
-        actor_id: "main",
-        created_at: "2026-01-01T00:00:00Z",
-      },
-      {
-        index_id: "idx-other-session",
-        tenant_id: "t1",
-        session_id: "s2",
-        version: 1,
-        reason: "其他任务",
-        summary: "不应泄露",
-        tags: [],
-        record_refs: [],
-      },
-      {
-        index_id: "idx-other-tenant",
-        tenant_id: "t2",
-        session_id: "s1",
-        version: 1,
-        reason: "其他租户",
-        summary: "不应泄露",
-        tags: [],
-        record_refs: [],
-      },
-    ],
     activities: [
       {
         id: "event:1:tool",
@@ -295,19 +241,8 @@ describe("authoritative task data resolver", () => {
     expect(JSON.stringify(resolution.data)).not.toContain("object_key");
   });
 
-  it("resolves the current hot note and team board of the task", () => {
-    const resolver = createFreeViewDataResolver(sources());
-    const note = resolver(["hot_note:s1"]);
-    expect(note.ok).toBe(true);
-    expect((note.data as { records: Array<{ data: unknown }> }).records[0].data).toEqual({
-      session_id: "s1",
-      version: 2,
-      revision_id: "rev-1",
-      content: { goal: "验证低温配方", hotspots: ["离子电导率"] },
-      content_sha256: "a".repeat(64),
-      created_at: "2026-01-01T00:00:00Z",
-    });
-    const board = resolver(["team_board:s1"]);
+  it("resolves the team board of the task", () => {
+    const board = createFreeViewDataResolver(sources())(["team_board:s1"]);
     expect(board.ok).toBe(true);
     expect((board.data as { records: Array<{ data: unknown }> }).records[0].data).toEqual({
       tasks: [{ id: "task-1", title: "核对证据", status: "completed" }],
@@ -315,38 +250,17 @@ describe("authoritative task data resolver", () => {
     });
   });
 
-  it("resolves the current task's memory indexes without internal fields or foreign rows", () => {
-    const resolution = createFreeViewDataResolver(sources())(["memory_index:s1"]);
-    expect(resolution.ok).toBe(true);
-    const data = (resolution.data as { records: Array<{ data: unknown }> }).records[0].data;
-    expect(data).toEqual({
-      session_id: "s1",
-      indexes: [
-        {
-          index_id: "idx-1",
-          version: 2,
-          reason: "保存关键确定性核验",
-          summary: "主助手摘要",
-          tags: ["validation"],
-          record_refs: [
-            {
-              record_id: "r1",
-              kind: "domain.validation.completed",
-              sequence: 8,
-              role: "member",
-            },
-          ],
-          content_sha256: "b".repeat(64),
-          actor_kind: "main_assistant",
-          actor_id: "main",
-          created_at: "2026-01-01T00:00:00Z",
-        },
-      ],
+  it("fails closed for the retired hot-note and memory-index references", () => {
+    const resolver = createFreeViewDataResolver(sources());
+    expect(FREE_VIEW_DATA_REF_KINDS).toContain("hot_note");
+    expect(FREE_VIEW_DATA_REF_KINDS).toContain("memory_index");
+    expect(parseDataRef("hot_note:s1")).toEqual({
+      ref: "hot_note:s1",
+      kind: "hot_note",
+      recordId: "s1",
     });
-    expect(JSON.stringify(resolution.data)).not.toContain("key-1");
-    expect(JSON.stringify(resolution.data)).not.toContain("u1");
-    expect(JSON.stringify(resolution.data)).not.toContain("其他任务");
-    expect(JSON.stringify(resolution.data)).not.toContain("其他租户");
+    expect(resolver(["hot_note:s1"])).toEqual({ ok: false, data: null });
+    expect(resolver(["memory_index:s1"])).toEqual({ ok: false, data: null });
   });
 
   it("resolves the current task's activity timeline without raw event payloads", () => {
@@ -537,7 +451,6 @@ describe("authoritative task data resolver", () => {
     const resolution = resolver([
       "query_record:call-1",
       "artifact:art-1",
-      "hot_note:s1",
       "team_board:s1",
     ]);
     expect(resolution.ok).toBe(true);
@@ -548,13 +461,11 @@ describe("authoritative task data resolver", () => {
     expect(data.refs).toEqual([
       "query_record:call-1",
       "artifact:art-1",
-      "hot_note:s1",
       "team_board:s1",
     ]);
     expect(data.records.map((record) => record.kind)).toEqual([
       "query_record",
       "artifact",
-      "hot_note",
       "team_board",
     ]);
   });
@@ -567,9 +478,9 @@ describe("authoritative task data resolver", () => {
     ["missing artifact", ["artifact:missing"]],
     ["artifact from another task", ["artifact:art-other-session"]],
     ["artifact from another tenant", ["artifact:art-other-tenant"]],
-    ["hot note of another task", ["hot_note:s2"]],
+    ["retired hot note reference", ["hot_note:s1"]],
     ["team board of another task", ["team_board:s2"]],
-    ["memory index of another task", ["memory_index:s2"]],
+    ["retired memory index reference", ["memory_index:s1"]],
     ["activity timeline of another task", ["activity_timeline:s2"]],
     ["review record of another task", ["review_record:s2"]],
     ["validation report of another task", ["validation_report:s2"]],
@@ -582,9 +493,6 @@ describe("authoritative task data resolver", () => {
   });
 
   it("fails closed when the new task-scoped sources are empty", () => {
-    expect(
-      createFreeViewDataResolver(sources({ memoryIndexes: [] }))(["memory_index:s1"]),
-    ).toEqual({ ok: false, data: null });
     expect(
       createFreeViewDataResolver(sources({ reviews: [], rawArchiveRecords: [] }))([
         "review_record:s1",
@@ -604,7 +512,7 @@ describe("authoritative task data resolver", () => {
     expect(
       createFreeViewDataResolver(sources({ tenantId: null }))(["query_record:call-1"]),
     ).toEqual({ ok: false, data: null });
-    expect(createFreeViewDataResolver(sources({ hotNote: null }))(["hot_note:s1"])).toEqual({
+    expect(createFreeViewDataResolver(sources({ teamBoard: null }))(["team_board:s1"])).toEqual({
       ok: false,
       data: null,
     });
@@ -664,7 +572,7 @@ describe("authoritative task data resolver", () => {
       data: ethanol,
       declarations: [
         {
-          type: "memory.index.suggested",
+          type: "memory.card.suggested",
           reason: "保留可复现的确定性物性计算依据",
           summary: ethanol.summary,
           tags: ["properties", "deterministic"],

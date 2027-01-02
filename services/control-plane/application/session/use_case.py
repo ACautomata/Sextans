@@ -69,7 +69,7 @@ class CreateSession:
         self._access = SessionAccessGuard(sessions, audit)
         self._max_title_length = max_title_length
 
-    def execute(self, user: User, *, stage: str | None = None, title: str | None = None) -> Session:
+    def execute(self, user: User, *, title: str | None = None) -> Session:
         if not user.can_create_session():
             self._access.record_denied(
                 user,
@@ -81,7 +81,6 @@ class CreateSession:
         session = Session.create(
             tenant_id=user.tenant_id,
             user_id=user.id,
-            stage=stage,
             title=title,
             now=datetime.now(UTC),
             max_title_length=self._max_title_length,
@@ -94,7 +93,7 @@ class CreateSession:
                 action=AuditAction.SESSION_CREATED,
                 resource_type="session",
                 resource_id=session.id,
-                detail={"kind": session.kind, "stage": session.stage, "depth": session.depth},
+                detail={"kind": session.kind, "depth": session.depth},
             )
         return session
 
@@ -234,7 +233,6 @@ class SendMessage:
                 session_id=session.id,
                 tenant_id=session.tenant_id,
                 user_id=user.id,
-                stage=session.stage,
                 session_kind=session.kind,
                 message=RuntimeMessage(id=message.id, seq=message.seq, content=blocks),
                 request_id=request_id,
@@ -323,7 +321,6 @@ class ArchiveSession:
                 action=AuditAction.SESSION_ARCHIVED,
                 resource_type="session",
                 resource_id=archived.id,
-                detail={"stage": archived.stage},
             )
         return archived
 
@@ -417,7 +414,7 @@ class RecordSessionStatus:
         claim records the new run id up front, so redelivered events from a superseded
         run are ignored; an idle session with no active run ignores them as well.
         Only a writable session still ``initializing`` may adopt its first run id.
-        ``initializing_failed`` is emitted after the failed first handoff turn has ended,
+        ``initializing_failed`` is emitted after the failed first turn has ended,
         so it applies only when the event names the run that last owned the session.
         Local updates without a run id compare the same observed owner and state.
         A missing session, stale event or lost race returns None.
@@ -427,8 +424,6 @@ class RecordSessionStatus:
         session = self._sessions.get(tenant_id, session_id)
         if session is None:
             return None
-        if session.kind == "legacy_stage":
-            session.require_writable()
         now = datetime.now(UTC)
         if run_state == "initializing_failed":
             if not session.accepts_initialization_failure(run_id):

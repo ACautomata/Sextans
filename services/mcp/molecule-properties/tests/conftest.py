@@ -45,7 +45,7 @@ class DatabaseHarness:
 
     def truncate(self) -> None:
         with psycopg.connect(TEST_DATABASE_URL, autocommit=True) as conn:
-            conn.execute("TRUNCATE TABLE mcp_properties.publication")
+            conn.execute("TRUNCATE TABLE publication")
 
     def drop(self) -> None:
         with psycopg.connect(ADMIN_DSN, autocommit=True) as conn:

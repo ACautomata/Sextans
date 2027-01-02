@@ -537,30 +537,10 @@
       "type": "string"
     },
     "session_kind": {
-      "default": "legacy_stage",
-      "enum": [
-        "research_task",
-        "legacy_stage"
-      ],
+      "const": "research_task",
+      "default": "research_task",
       "title": "Session Kind",
       "type": "string"
-    },
-    "stage": {
-      "anyOf": [
-        {
-          "enum": [
-            "molecule",
-            "formulation",
-            "material"
-          ],
-          "type": "string"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "default": null,
-      "title": "Stage"
     },
     "team_task_id": {
       "anyOf": [

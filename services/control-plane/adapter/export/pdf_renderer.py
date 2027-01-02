@@ -275,18 +275,6 @@ class PdfPlanRenderer:
             for line in section.content.splitlines() or [""]:
                 story.append(Paragraph(escape(line), styles["body"]))
 
-        story.append(Paragraph("核验结论与警告", styles["heading"]))
-        story.append(
-            Paragraph(
-                escape(f"确定性核验结论：{document.validation.status_label}"), styles["body"]
-            )
-        )
-        for warning in document.validation.warnings:
-            story.append(Paragraph(escape(f"警告：{warning}"), styles["body"]))
-        for issue in document.validation.issues:
-            story.append(Paragraph(escape(f"核验提示：{issue}"), styles["body"]))
-        for limitation in document.validation.limitations:
-            story.append(Paragraph(escape(f"适用范围说明：{limitation}"), styles["body"]))
         story.append(Spacer(1, 6))
         return story
 

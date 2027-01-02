@@ -18,10 +18,8 @@ from sextans.contracts import (
     ObjectiveConstraint,
     PlanningSection,
     QuotedMetric,
-    RunReference,
     SchemaExporter,
     SubmitExperimentPlanningReportOutput,
-    ValidateExperimentPlanningReportOutput,
     ValidationReport,
     ValidationScope,
     ValidationStatus,
@@ -42,15 +40,6 @@ class ExperimentPlanningFixtures:
                     "metric_key": "adsorption_gibbs_ev",
                     "value": 4.21,
                     "unit": "eV",
-                    "run_id": "run-001",
-                    "tool_call_id": "tc-001",
-                }
-            ],
-            "run_refs": [
-                {
-                    "tool_call_id": "tc-001",
-                    "run_id": "run-001",
-                    "purpose": "提供定稿模型的正式求解自由能结果",
                 }
             ],
             "objective_constraints": [
@@ -66,33 +55,10 @@ class ExperimentPlanningFixtures:
             ],
         }
 
-    def valid_report(self, payload: dict | None = None, *, passed: bool = True) -> ValidationReport:
-        body = payload if payload is not None else ExperimentPlanningReportPayload.model_validate(
-            self.sample_payload()
-        ).model_dump(mode="json")
-        report_id = str(uuid4())
-        base = ValidationReport(
-            validation_id=str(uuid4()),
-            domain="experiment_planning_report",
-            status=ValidationStatus.PASSED if passed else ValidationStatus.FAILED,
-            scope=ValidationScope(
-                domain="实验规划报告",
-                covered=["参数与引用指标一致性"],
-                limitations=["不证明物理模型假设本身正确"],
-                required_inputs=["正式求解运行记录"],
-            ),
-            input=body,
-            input_hash=ValidationReport.canonical_hash(body),
-            rule_set_version="experiment-planning.evaluator-v1",
-            implementation_version="experiment-planning.policy-v1",
-        )
-        return base.bind_artifact(report_id, body) if passed else base
-
     def sample_card(self) -> ArtifactCard:
         payload = ExperimentPlanningReportPayload.model_validate(
             self.sample_payload()
         ).model_dump(mode="json")
-        report = self.valid_report(payload)
         return ArtifactCard(
             artifact_type=ArtifactType.EXPERIMENT_PLANNING_REPORT,
             title="实验规划报告",
@@ -100,9 +66,6 @@ class ExperimentPlanningFixtures:
             payload=payload,
             refs=[],
             revision=1,
-            artifact_id=report.artifact_id,
-            validation=report,
-            validation_state=ArtifactValidationState.VERIFIED,
         )
 
 
@@ -121,7 +84,6 @@ class TestExperimentPlanningReportModels:
             "model_rationale",
             "parameters",
             "quoted_metrics",
-            "run_refs",
             "objective_constraints",
             "sections",
             "exploratory_notes",
@@ -132,7 +94,6 @@ class TestExperimentPlanningReportModels:
                 "goal": "验证目标",
                 "model_rationale": "模型假设说明",
                 "quoted_metrics": self.fixtures.sample_payload()["quoted_metrics"],
-                "run_refs": self.fixtures.sample_payload()["run_refs"],
             }
         )
         assert minimal.parameters == {}
@@ -140,6 +101,21 @@ class TestExperimentPlanningReportModels:
         assert minimal.sections == []
         assert "template_id" not in dumped
         assert "bill_of_materials" not in dumped
+
+    def test_removed_run_reference_fields_are_forbidden(self) -> None:
+        raw = self.fixtures.sample_payload()
+        raw["run_refs"] = [
+            {"tool_call_id": "tc-1", "run_id": "run-1", "purpose": "正式求解"}
+        ]
+        with pytest.raises(ValidationError):
+            ExperimentPlanningReportPayload.model_validate(raw)
+        for field in ("run_id", "tool_call_id"):
+            metric = self.fixtures.sample_payload()
+            metric["quoted_metrics"][0][field] = "x"
+            with pytest.raises(ValidationError):
+                ExperimentPlanningReportPayload.model_validate(metric)
+            violations = ArtifactPayloadRules().violations("experiment_planning_report", metric)
+            assert any(field in item.path for item in violations)
 
     @pytest.mark.parametrize("field", ["template_id", "bill_of_materials", "unexpected"])
     def test_payload_forbids_wet_lab_and_unknown_fields(self, field: str) -> None:
@@ -191,11 +167,6 @@ class TestExperimentPlanningReportModels:
             ("quoted_metrics", "name"),
             ("quoted_metrics", "metric_key"),
             ("quoted_metrics", "unit"),
-            ("quoted_metrics", "run_id"),
-            ("quoted_metrics", "tool_call_id"),
-            ("run_refs", "tool_call_id"),
-            ("run_refs", "run_id"),
-            ("run_refs", "purpose"),
             ("objective_constraints", "name"),
             ("objective_constraints", "metric_key"),
             ("sections", "key"),
@@ -220,21 +191,16 @@ class TestExperimentPlanningReportModels:
         rules = ArtifactPayloadRules().violations("experiment_planning_report", raw)
         assert rules
 
-    def test_quoted_metrics_and_run_refs_require_at_least_one(self) -> None:
-        for field in ("quoted_metrics", "run_refs"):
-            raw = self.fixtures.sample_payload()
-            raw[field] = []
-            with pytest.raises(ValidationError):
-                ExperimentPlanningReportPayload.model_validate(raw)
+    def test_quoted_metrics_require_at_least_one(self) -> None:
+        raw = self.fixtures.sample_payload()
+        raw["quoted_metrics"] = []
+        with pytest.raises(ValidationError):
+            ExperimentPlanningReportPayload.model_validate(raw)
 
     def test_submodels_forbid_extra_fields(self) -> None:
         with pytest.raises(ValidationError):
             QuotedMetric(
                 **self.fixtures.sample_payload()["quoted_metrics"][0], unknown="x"
-            )
-        with pytest.raises(ValidationError):
-            RunReference(
-                **self.fixtures.sample_payload()["run_refs"][0], unknown="x"
             )
         with pytest.raises(ValidationError):
             ObjectiveConstraint(
@@ -246,20 +212,16 @@ class TestExperimentPlanningReportModels:
 
 class TestPlanningToolOutputModels:
     fixtures = ExperimentPlanningFixtures()
-    def test_submit_output_passed_roundtrip(self) -> None:
-        payload = ExperimentPlanningReportPayload.model_validate(
-            self.fixtures.sample_payload()
-        ).model_dump(mode="json")
+    def test_submit_output_roundtrip_with_plain_artifact_card(self) -> None:
         card = self.fixtures.sample_card()
-        report_id = str(card.artifact_id)
+        report_id = str(uuid4())
         output = SubmitExperimentPlanningReportOutput(
             ok=True,
             published=True,
             submission_id=str(uuid4()),
             report_id=report_id,
-            validation=card.validation or self.fixtures.valid_report(payload),
             artifact_card=card,
-            reason="核验通过并已生成待确认产物。",
+            reason="预检通过并已发布实验规划报告产物卡片。",
         )
         restored = SubmitExperimentPlanningReportOutput.model_validate(
             json.loads(output.model_dump_json())
@@ -268,55 +230,41 @@ class TestPlanningToolOutputModels:
         assert restored.report_id == report_id
         assert restored.artifact_card is not None
         assert restored.artifact_card.artifact_type is ArtifactType.EXPERIMENT_PLANNING_REPORT
-        assert restored.artifact_card.validation is not None
-        assert restored.artifact_card.validation.binds_payload(payload)
+        assert restored.artifact_card.validation is None
+        assert restored.artifact_card.validation_state is ArtifactValidationState.UNVERIFIED
+        assert "validation" not in output.model_dump(mode="json")
 
-    def test_submit_output_failed_has_no_report_or_card(self) -> None:
-        payload = ExperimentPlanningReportPayload.model_validate(
-            self.fixtures.sample_payload()
-        ).model_dump(mode="json")
-        failed = self.fixtures.valid_report(payload, passed=False)
-        output = SubmitExperimentPlanningReportOutput(
-            ok=True,
-            published=False,
-            submission_id=str(uuid4()),
-            report_id=None,
-            validation=failed,
-            artifact_card=None,
-            reason="引用指标与实测结果不一致。",
-        )
-        assert output.report_id is None
-        assert output.artifact_card is None
-        assert output.validation.passed is False
-
-    def test_output_models_forbid_extra_fields(self) -> None:
-        failed = self.fixtures.valid_report(passed=False)
+    def test_output_model_forbids_extra_fields(self) -> None:
+        card = self.fixtures.sample_card()
         with pytest.raises(ValidationError):
             SubmitExperimentPlanningReportOutput(
                 ok=True,
-                published=False,
+                published=True,
                 submission_id="s-1",
-                report_id=None,
-                validation=failed,
-                artifact_card=None,
-                reason="未通过",
+                report_id=str(uuid4()),
+                artifact_card=card,
+                reason="预检通过",
                 extra="x",
             )
-        validate_output = ValidateExperimentPlanningReportOutput(
-            ok=True,
-            submission_id="s-2",
-            validation=failed,
-            reason="预检未通过",
+
+    def test_generic_validation_contract_remains_available(self) -> None:
+        payload = self.fixtures.sample_payload()
+        report = ValidationReport(
+            validation_id=str(uuid4()),
+            domain="molecule_candidates",
+            status=ValidationStatus.PASSED,
+            scope=ValidationScope(
+                domain="候选分子",
+                covered=["规则校验"],
+                limitations=["仅覆盖已编码规则"],
+                required_inputs=["候选分子载荷"],
+            ),
+            input=payload,
+            input_hash=ValidationReport.canonical_hash(payload),
+            rule_set_version="rules-v1",
+            implementation_version="impl-v1",
         )
-        assert validate_output.model_dump()["submission_id"] == "s-2"
-        with pytest.raises(ValidationError):
-            ValidateExperimentPlanningReportOutput(
-                ok=True,
-                submission_id="s-2",
-                validation=failed,
-                reason="预检未通过",
-                extra="x",
-            )
+        assert report.passed is True
 
 
 class TestExperimentPlanningPayloadRules:
@@ -335,7 +283,6 @@ class TestExperimentPlanningPayloadRules:
             lambda p: p["quoted_metrics"][0].update({"value": float("nan")}),
             lambda p: p["quoted_metrics"][0].update({"value": True}),
             lambda p: p.update({"quoted_metrics": []}),
-            lambda p: p.update({"run_refs": []}),
         ],
     )
     def test_schema_violations_return_chinese_messages(self, mutate) -> None:
@@ -349,22 +296,6 @@ class TestExperimentPlanningPayloadRules:
             ArtifactPayloadRules().validate("experiment_planning_report", payload)
         assert self.has_chinese(str(captured.value))
 
-    def test_duplicate_run_refs_rejected_with_chinese_message(self) -> None:
-        payload = self.fixtures.sample_payload()
-        payload["run_refs"].append(dict(payload["run_refs"][0]))
-        violations = ArtifactPayloadRules().violations("experiment_planning_report", payload)
-        assert violations
-        assert any("重复" in item.message for item in violations)
-        assert all(self.has_chinese(item.message) for item in violations)
-
-    def test_quoted_metric_source_must_be_declared_in_run_refs(self) -> None:
-        payload = self.fixtures.sample_payload()
-        payload["quoted_metrics"][0]["run_id"] = "run-unlisted"
-        violations = ArtifactPayloadRules().violations("experiment_planning_report", payload)
-        assert violations
-        assert any("run_refs" in item.path or "引用" in item.message for item in violations)
-        assert all(self.has_chinese(item.message) for item in violations)
-
     def test_objective_constraint_and_parameters_invariants_enforced(self) -> None:
         payload = self.fixtures.sample_payload()
         payload["parameters"][" "] = 1.0
@@ -373,16 +304,6 @@ class TestExperimentPlanningPayloadRules:
 
     def test_non_dict_payload_rejected(self) -> None:
         assert ArtifactPayloadRules().violations("experiment_planning_report", [1]) != []
-
-    def test_failed_validation_report_cannot_bind_artifact_identity(self) -> None:
-        failed = self.fixtures.valid_report(passed=False)
-        bound = failed.bind_artifact(str(uuid4()), failed.input)
-        with pytest.raises(ValidationError):
-            ValidationReport.model_validate(bound.model_dump())
-        with pytest.raises(ValidationError):
-            ValidationReport.model_validate(
-                {**failed.model_dump(), "artifact_id": str(uuid4())}
-            )
 
     def test_schema_snapshots_include_new_type_and_payload_schema(self) -> None:
         exported = SchemaExporter.export()

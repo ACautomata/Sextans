@@ -82,6 +82,19 @@ class TestAudit:
         assert redacted["tool"] == {"name": "compute_properties"}
         assert redacted["reason"] == "超出当前阶段允许的工具范围"
 
+    def test_redactor_keeps_phone_shaped_digit_runs_inside_digests(self) -> None:
+        digest = "7c22a77b878e" + "0" * 25 + "1f7be1d14843979357fafec08f0"
+        redacted = AuditRedactor.redact_detail(
+            {
+                "content_hash": digest,
+                "reason": f"digest {digest} phone 13800138000",
+            }
+        )
+        assert redacted["content_hash"] == digest
+        assert digest in redacted["reason"]
+        assert "13800138000" not in redacted["reason"]
+        assert "138****8000" in redacted["reason"]
+
     def test_redactor_masks_free_text_credentials_and_contacts(self) -> None:
         redacted = AuditRedactor.redact_detail(
             {"reason": "login failed for alice@example.com password=hunter2 Bearer abc.def"}
@@ -135,10 +148,9 @@ class TestAudit:
         assert "prompt" not in entry.detail
         assert "input" not in entry.detail
 
-    def test_audit_actions_cover_handoff_and_tool_review(self) -> None:
-        assert AuditAction.HANDOFF_DRAFT_CREATED == "handoff.draft_created"
-        assert AuditAction.HANDOFF_CONFIRMED == "handoff.confirmed"
+    def test_audit_actions_cover_tool_review_without_retired_handoff_actions(self) -> None:
         assert AuditAction.TOOL_CALL_REVIEWED == "tool_call.reviewed"
+        assert not any(action.name.startswith("HANDOFF_") for action in AuditAction)
 
     def test_list_audit_logs_requires_admin_role(self) -> None:
         repo = InMemoryAuditRepository()

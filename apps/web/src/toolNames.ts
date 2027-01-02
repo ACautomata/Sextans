@@ -15,7 +15,6 @@ const TOOL_LABELS: Record<string, string> = {
   solve_model: "数值计算求解",
   get_run_result: "数值计算结果查询",
   submit_experiment_planning_report: "提交实验规划报告",
-  validate_experiment_planning_report: "核验实验规划方案",
   search_experiment_planning_reports: "检索历史实验规划报告",
 };
 
@@ -41,7 +40,6 @@ const TOOL_SERVERS: Record<string, string> = {
   solve_model: "numerics",
   get_run_result: "numerics",
   submit_experiment_planning_report: "planning",
-  validate_experiment_planning_report: "planning",
   search_experiment_planning_reports: "planning",
 };
 

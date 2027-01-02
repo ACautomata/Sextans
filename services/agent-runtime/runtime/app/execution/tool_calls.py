@@ -18,6 +18,9 @@ from sextans.contracts import (
     ArtifactValidationState,
     InterfaceDescriptor,
     InterfaceGeneratedData,
+    MemoryCardTombstonedData,
+    MemoryCardView,
+    MemoryCardWrittenData,
     OperationAcceptedData,
     PresentationDecision,
     PresentationRecord,
@@ -38,7 +41,7 @@ from runtime.app.execution.emitter import SessionEventEmitter
 from runtime.app.execution.model import ToolExecution
 from runtime.app.execution.ports import TrajectoryRecorder
 from runtime.app.goal_budget import GoalAccount, current_account
-from runtime.app.memory import MemoryEventTranslator
+from runtime.app.memory import names
 from runtime.app.metrics import RuntimeMetrics
 from runtime.app.operations import Operation, OperationStore
 from runtime.app.skills.activation import SkillActivationCommands
@@ -621,6 +624,67 @@ class OperationLedger:
         return operation
 
 
+class MemoryCardEventPublisher:
+    """Publishes memory card mutation events from completed memory tool results."""
+
+    EVENT_TYPES = {
+        names.MEMORY_WRITE: SSEEventType.MEMORY_CARD_WRITTEN,
+        names.MEMORY_FORGET: SSEEventType.MEMORY_CARD_TOMBSTONED,
+    }
+
+    def __init__(self, emitter: SessionEventEmitter) -> None:
+        self._emitter = emitter
+
+    async def emit(
+        self,
+        state: dict[str, Any],
+        decision: dict[str, Any],
+        execution: ToolExecution,
+    ) -> None:
+        event_type = self.EVENT_TYPES.get(decision["tool_name"])
+        if event_type is None or execution.status is not ToolCallStatus.SUCCESS:
+            return
+        payload = execution.payload
+        if not isinstance(payload, dict) or payload.get("ok") is not True:
+            return
+        if not payload.get("events"):
+            return
+        raw_card = payload.get("card")
+        if not isinstance(raw_card, dict):
+            return
+        tenant_id = str(state.get("tenant_id", ""))
+        try:
+            card = MemoryCardView.model_validate(
+                {
+                    **raw_card,
+                    "tenant_id": tenant_id,
+                    "session_id": str(state.get("session_id", "")),
+                }
+            )
+        except ValidationError:
+            logger.warning(
+                "skipping memory card event for malformed card payload",
+                extra={
+                    "tool_call_id": decision["tool_call_id"],
+                    "session_id": str(state.get("session_id", "")),
+                },
+            )
+            return
+        if event_type is SSEEventType.MEMORY_CARD_WRITTEN:
+            data = MemoryCardWrittenData(
+                tenant_id=tenant_id,
+                card=card,
+                superseded_card_id=payload.get("superseded_card_id"),
+            )
+        else:
+            data = MemoryCardTombstonedData(
+                tenant_id=tenant_id,
+                card=card,
+                forgotten_card_id=payload.get("forgotten_card_id"),
+            )
+        await self._emitter.emit(state, event_type, data.model_dump(mode="json"))
+
+
 class ToolCompletionReporter:
     """Emits tool lifecycle, declaration and memory events after durable capture."""
 
@@ -631,6 +695,7 @@ class ToolCompletionReporter:
     ) -> None:
         self._emitter = emitter
         self._declarations = declarations
+        self._memory_cards = MemoryCardEventPublisher(emitter)
 
     async def emit_skill_outcome(self, state: dict[str, Any], outcome: Any) -> None:
         if outcome.event is None or outcome.event_type is None:
@@ -702,47 +767,12 @@ class ToolCompletionReporter:
                 review_result=ReviewDecision(decision["review_result"]),
             ).model_dump(mode="json"),
         )
+        await self._memory_cards.emit(state, decision, execution)
         if (
-            decision["tool_name"] == "memory_index_create"
+            decision["tool_name"] == names.MEMORY_WRITE
             and execution.status == ToolCallStatus.SUCCESS
         ):
             await self._declarations.accepted(state, decision)
-        if decision["tool_name"] == "memory_hot_note_update":
-            declared = MemoryEventTranslator.update(execution.payload)
-            if declared is not None:
-                note = declared.note
-                for event in declared.events:
-                    await self._emitter.emit(
-                        state,
-                        SSEEventType.MEMORY_HOT_NOTE_UPDATED,
-                        {
-                            "event_id": str(event.event_id),
-                            "tenant_id": str(state.get("tenant_id", "")),
-                            "version": note.version,
-                            "revision_id": str(note.revision_id),
-                            "content_sha256": note.content_sha256,
-                            "note": note.model_dump(mode="json"),
-                            "provenance": "agent_summary",
-                        },
-                    )
-        if decision["tool_name"] in {"memory_index_create", "memory_index_revise"}:
-            declared = MemoryEventTranslator.index_update(execution.payload)
-            if declared is not None:
-                index = declared.index
-                for event in declared.events:
-                    await self._emitter.emit(
-                        state,
-                        SSEEventType(event.type),
-                        {
-                            "event_id": str(event.event_id),
-                            "tenant_id": str(state.get("tenant_id", "")),
-                            "version": index.version,
-                            "index_id": str(index.index_id),
-                            "content_sha256": index.content_sha256,
-                            "index": index.model_dump(mode="json"),
-                            "provenance": "agent_summary",
-                        },
-                    )
         if (
             decision["tool_name"] == INTERFACE_TOOL_NAME
             and execution.status == ToolCallStatus.SUCCESS

@@ -102,50 +102,25 @@ class TestRuntimeConfig:
         with pytest.raises(McpCallBudgetConfigError, match="timeout_seconds"):
             Settings.from_env({**base, "MCP_TIMEOUT_SECONDS": "0"})
 
-class TestHandoffDraftBudgetConfig:
-    def make_settings(self, environ: dict[str, str]) -> Settings:
-        return Settings.from_env(
+class TestRemovedHandoffConfiguration:
+    def test_settings_no_longer_define_handoff_configuration(self) -> None:
+        settings = Settings.from_env(
             {
                 "INTERNAL_JWT_SECRET": "injected-secret",
                 "ALLOW_DEV_DEFAULTS": "true",
                 "LLM_PROVIDER": "scripted",
-                **environ,
+                "HANDOFF_CONSUMER_ENABLED": "true",
+                "HANDOFF_DRAFT_MAX_TOKENS": "12000",
             }
         )
-
-    def test_draft_budget_defaults_to_window_minus_output_reserve(self) -> None:
-        settings = self.make_settings({})
-        assert settings.handoff_draft_max_tokens is None
-        assert settings.resolved_handoff_draft_max_tokens == 24000
-        assert settings.resolved_handoff_draft_max_tokens == (
-            settings.context_window_tokens - settings.llm.max_output_tokens
-        )
-
-    def test_draft_budget_stays_wider_than_a_lowered_chat_budget(self) -> None:
-        settings = self.make_settings({"CONTEXT_MAX_TOKENS": "8000"})
-        assert settings.context_max_tokens == 8000
-        assert settings.resolved_handoff_draft_max_tokens == 24000
-
-    def test_draft_budget_is_configurable(self) -> None:
-        settings = self.make_settings({"HANDOFF_DRAFT_MAX_TOKENS": "12000"})
-        assert settings.handoff_draft_max_tokens == 12000
-        assert settings.resolved_handoff_draft_max_tokens == 12000
-
-    @pytest.mark.parametrize(
-        ("environ", "expected"),
-        [
-            ({"HANDOFF_DRAFT_MAX_TOKENS": "30000"}, "HANDOFF_DRAFT_MAX_TOKENS"),
-            ({"HANDOFF_DRAFT_MAX_TOKENS": "0"}, "HANDOFF_DRAFT_MAX_TOKENS"),
-            ({"HANDOFF_DRAFT_MAX_TOKENS": "-1"}, "HANDOFF_DRAFT_MAX_TOKENS"),
-            ({"HANDOFF_DRAFT_MAX_TOKENS": "many"}, "HANDOFF_DRAFT_MAX_TOKENS"),
-        ],
-    )
-    def test_invalid_draft_budget_fails_fast(
-        self, environ: dict[str, str], expected: str
-    ) -> None:
-        with pytest.raises(ContextBudgetConfigError) as raised:
-            self.make_settings(environ)
-        assert expected in str(raised.value)
+        for name in (
+            "handoff_consumer_enabled",
+            "handoff_consumer_group",
+            "handoff_claim_idle_ms",
+            "handoff_draft_max_tokens",
+            "resolved_handoff_draft_max_tokens",
+        ):
+            assert not hasattr(settings, name)
 
 
 class TestCompactionConfig:
@@ -218,3 +193,38 @@ class TestCompactionConfig:
             CompactionConfig(trigger_fraction=True, tail_fraction=0.2)  # type: ignore[arg-type]
         with pytest.raises(ContextBudgetConfigError):
             CompactionConfig(trigger_fraction=0.7, tail_fraction=0.2, sync_p95_target_ms=0)
+
+
+class TestMemoryL0Budget:
+    def make_settings(self, environ: dict[str, str]) -> Settings:
+        return Settings.from_env(
+            {
+                "INTERNAL_JWT_SECRET": "injected-secret",
+                "ALLOW_DEV_DEFAULTS": "true",
+                "LLM_PROVIDER": "scripted",
+                **environ,
+            }
+        )
+
+    def test_default_l0_budget_is_2000_tokens(self) -> None:
+        settings = self.make_settings({})
+        assert settings.memory_l0_max_tokens == 2000
+
+    def test_l0_budget_parses_from_env(self) -> None:
+        settings = self.make_settings({"MEMORY_L0_MAX_TOKENS": "1500"})
+        assert settings.memory_l0_max_tokens == 1500
+
+    @pytest.mark.parametrize(
+        ("environ", "expected"),
+        [
+            ({"MEMORY_L0_MAX_TOKENS": "0"}, "MEMORY_L0_MAX_TOKENS"),
+            ({"MEMORY_L0_MAX_TOKENS": "-1"}, "MEMORY_L0_MAX_TOKENS"),
+            ({"MEMORY_L0_MAX_TOKENS": "many"}, "MEMORY_L0_MAX_TOKENS"),
+        ],
+    )
+    def test_invalid_l0_budget_fails_fast(
+        self, environ: dict[str, str], expected: str
+    ) -> None:
+        with pytest.raises(ValueError) as raised:
+            self.make_settings(environ)
+        assert expected in str(raised.value)

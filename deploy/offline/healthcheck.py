@@ -17,7 +17,6 @@ DEFAULT_SERVICES = [
     "knowledge",
     "formulation-rules",
     "experiment-templates",
-    "memory",
     "numerics",
     "planning",
     "solver-worker",
@@ -27,7 +26,6 @@ DEFAULT_SERVICES = [
     "control-plane-celery-worker",
     "control-plane-celery-beat",
     "control-plane-consumer",
-    "control-plane-outbox-relay",
     "knowledge-ingest",
     "web",
 ]

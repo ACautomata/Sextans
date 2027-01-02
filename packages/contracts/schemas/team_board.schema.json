@@ -146,11 +146,6 @@
           "title": "Record Refs",
           "type": "array"
         },
-        "requires_numerical": {
-          "default": false,
-          "title": "Requires Numerical",
-          "type": "boolean"
-        },
         "research_task_id": {
           "format": "uuid",
           "title": "Research Task Id",

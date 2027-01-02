@@ -1,4 +1,4 @@
-# sagittarius-ai-review-asset-version: 3
+# sagittarius-ai-review-asset-version: 4
 name: claude-review
 
 on:
@@ -38,6 +38,8 @@ jobs:
       CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1"
     outputs:
       review_status: ${{ steps.preflight.outputs.review_status }}
+      review_verdict: ${{ steps.review.outputs.review_verdict }}
+      review_rate_limit: ${{ steps.review.outputs.review_rate_limit }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
@@ -84,7 +86,7 @@ jobs:
       - name: Run read-only AI review
         id: review
         if: ${{ env.ANTHROPIC_API_KEY != '' }}
-        uses: ACautomata/claude-code-action@1e09be844f3c33eb58c2c7262f10d8d6cc4b4937
+        uses: ACautomata/claude-code-action@fb9c25445318639cc4eb251e68a7f5ce141b6766
         with:
           anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
           github_token: ${{ secrets.GITHUB_TOKEN }}
@@ -94,6 +96,7 @@ jobs:
           review_max_rounds: "3"
           review_max_nits: "5"
           review_max_turns: "100"
+          review_rate_limit_max_wait_seconds: "300"
           review_subscription_label: "claude-review:auto"
           allow_fork_prs: "false"
           restrict_untrusted_prs: "true"
@@ -103,16 +106,20 @@ jobs:
         if: ${{ always() && env.ANTHROPIC_API_KEY != '' }}
         env:
           REVIEW_VERDICT: ${{ steps.review.outputs.review_verdict }}
+          REVIEW_RATE_LIMIT: ${{ steps.review.outputs.review_rate_limit }}
           REVIEW_CONCLUSION: ${{ steps.review.outputs.conclusion }}
           REVIEW_STEP_OUTCOME: ${{ steps.review.outcome }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
-          ACTION_DOC_URL: https://github.com/ACautomata/claude-code-action/blob/1e09be844f3c33eb58c2c7262f10d8d6cc4b4937/docs/code-review.md
+          ACTION_DOC_URL: https://github.com/ACautomata/claude-code-action/blob/fb9c25445318639cc4eb251e68a7f5ce141b6766/docs/code-review.md
         run: |
           verdict="${REVIEW_VERDICT:-unknown}"
           {
             echo "### Sagittarius AI Review Verdict"
             echo ""
             echo "review_verdict: $verdict"
+            if [ -n "${REVIEW_RATE_LIMIT:-}" ]; then
+              echo "review_rate_limit: $REVIEW_RATE_LIMIT"
+            fi
             echo ""
             echo 'Authoritative convergence is the sticky Review Ledger (claude-review-summary:v1), never a green workflow check alone.'
             echo ""
@@ -137,6 +144,17 @@ jobs:
               echo "GitHub executes issue_comment workflows from the repository default branch only. Default branch: $DEFAULT_BRANCH"
               echo "If .github/workflows/claude-review.yml has not yet reached the default branch from develop, @claude review always and @claude review stop comments will not run this updated workflow; use the claude-review:auto label or local review attach / review stop instead."
             } >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [ "$verdict" = "rate_limited" ]; then
+            echo "::error title=AI review rate limited (not a pass)::review_verdict=rate_limited review_rate_limit=${REVIEW_RATE_LIMIT:-unknown}: model provider rate limit (HTTP 429 / quota exhaustion) stopped the review; no Review Ledger, round or finding count changed; wait for the reset window, then re-run the review."
+            {
+              echo ''
+              echo '### AI Review Rate Limited (not a pass)'
+              echo ''
+              echo "review_verdict: $verdict ; review_rate_limit: ${REVIEW_RATE_LIMIT:-unknown}"
+              echo 'The model provider rate-limited this review run (HTTP 429 / quota exhaustion). This is not a review result: the Review Ledger, review round, finding counts and review threads are unchanged, and no review round was consumed. Wait for the provider reset window, then re-run the review (Sagittarius review loops: explicit review resume retries once). Never treat this run as converged or passed.'
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 1
           fi
           if [ "$verdict" = "error" ] || [ "${REVIEW_CONCLUSION:-}" = "failure" ] || [ "${REVIEW_STEP_OUTCOME:-}" = "failure" ]; then
             echo "::error title=AI review error (not a pass)::review_verdict=$verdict conclusion=${REVIEW_CONCLUSION:-unknown} outcome=${REVIEW_STEP_OUTCOME:-unknown}; AI review ended in error, not a clean review."

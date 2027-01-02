@@ -150,7 +150,7 @@ class TestTemplateDomain:
         assert payload.evidence_refs == ["P-1"]
         assert payload.params["batch_size_g"] == 100
 
-    def test_render_plan_accepts_handoff_formulation_payload_shape(self) -> None:
+    def test_render_plan_accepts_formulation_payload_shape(self) -> None:
         template = self.load_template("electrolyte_preparation", 2)
         payload = template.render(
             {

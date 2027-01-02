@@ -102,7 +102,7 @@ class TestIssue124Operations:
         with pytest.raises(ValueError):
             CapacityThresholds.from_values(0, 1)
 
-    def test_monitoring_has_metadata_only_alerts_for_archive_memory_and_team_lag(self) -> None:
+    def test_monitoring_has_metadata_only_alerts_for_archive_and_team_lag(self) -> None:
         rules = yaml.safe_load((ROOT / "deploy/monitoring/alerts.yml").read_text())
         alerts = {rule["alert"]: rule for group in rules["groups"] for rule in group["rules"]}
         required = {
@@ -114,7 +114,6 @@ class TestIssue124Operations:
             "SextansOutboxBacklog",
             "SextansProjectionLag",
             "SextansCollaborationUnavailable",
-            "SextansMemoryUnavailable",
             "SextansArchiveCapacityFailClosed",
         }
         assert required <= alerts.keys()
@@ -133,7 +132,7 @@ class TestIssue124Operations:
         assert service["entrypoint"][-1].endswith("preflight.py")
         assert "./deploy/operations:/workspace/operations:ro" in service["volumes"]
         assert service["networks"] == ["internal"]
-        for name in ("control-plane", "agent-runtime", "memory", "collaboration"):
+        for name in ("control-plane", "agent-runtime", "collaboration"):
             assert compose["services"][name]["networks"] == ["edge", "internal"]
         assert compose["services"]["postgres"]["networks"] == ["edge", "internal"]
         assert compose["services"]["redis"]["networks"] == ["edge", "internal"]
@@ -146,6 +145,7 @@ class TestIssue124Operations:
         upgrade = (ROOT / "deploy/upgrade/upgrade.sh").read_text()
         package = (ROOT / "deploy/offline/build_package.sh").read_text()
         assert "02-runtime-least-privilege.sql" in upgrade
+        assert "04-mcp-databases.sql" in upgrade
         assert "--profile operations" in upgrade and "--no-deps" in upgrade
         assert '"sextans-operations:${VERSION}"' in package
 
@@ -162,18 +162,15 @@ class TestIssue124Operations:
             assert script.index("for service in") < grants
             assert script.index("alembic upgrade head") < grants
         sql = (ROOT / "deploy/compose/initdb/02-runtime-least-privilege.sql").read_text()
-        assert "GRANT SELECT ON identity.user, session.session TO mcp_memory" in sql
-        assert "GRANT SELECT ON mcp_memory.hot_note_current TO control_plane" in sql
-        assert "GRANT SELECT ON mcp_memory.hot_note_revision TO control_plane" in sql
+        assert "GRANT SELECT ON identity.user" not in sql
+        assert "GRANT SELECT, INSERT ON session.raw_archive_search_entry TO agent_runtime" in sql
 
     def test_domain_migrations_grant_cross_schema_privileges_without_install_scripts(self) -> None:
         control_plane_grants = (
             ROOT
             / "services/control-plane/adapter/db/session/migrations"
-            / "0029_runtime_least_privilege_grants.py"
+            / "0001_initial.py"
         ).read_text()
-        assert "EXECUTE 'GRANT SELECT ON identity.user TO mcp_memory'" in control_plane_grants
-        assert "EXECUTE 'GRANT SELECT ON session.session TO mcp_memory'" in control_plane_grants
         assert (
             "GRANT SELECT, INSERT ON session.raw_archive_record TO agent_runtime"
             in control_plane_grants
@@ -182,15 +179,6 @@ class TestIssue124Operations:
             "GRANT UPDATE ON session.raw_archive_record TO control_plane"
             in control_plane_grants
         )
-        assert (
-            "REVOKE ALL ON session.raw_archive_record FROM mcp_memory_read"
-            in control_plane_grants
-        )
-        memory_grants = (
-            ROOT / "services/mcp/memory/migrations/versions/0002_memory_index.py"
-        ).read_text()
-        assert "GRANT SELECT ON mcp_memory.hot_note_current TO control_plane" in memory_grants
-        assert "GRANT SELECT ON mcp_memory.hot_note_revision TO control_plane" in memory_grants
 
     def test_operational_compose_commands_explicitly_bind_the_isolated_project(self) -> None:
         for relative in (

@@ -24,14 +24,13 @@ EDGE_IP_RANGE=""
 EDGE_ADDRESS=""
 PREVIOUS_DEPLOY_DIR="${ROOT_DIR}/.sextans-previous-deploy"
 
-MCP_MIGRATION_SERVICES=(compound-library molecule-properties knowledge formulation-rules experiment-templates memory numerics planning)
+MCP_MIGRATION_SERVICES=(compound-library molecule-properties knowledge formulation-rules experiment-templates numerics planning)
 ROLLING_ORDER=(
   compound-library
   molecule-properties
   knowledge
   formulation-rules
   experiment-templates
-  memory
   numerics
   planning
   solver-worker
@@ -39,7 +38,6 @@ ROLLING_ORDER=(
   collaboration
   agent-runtime
   control-plane-consumer
-  control-plane-outbox-relay
   control-plane-celery-beat
   control-plane-celery-worker
   knowledge-ingest
@@ -297,10 +295,14 @@ fi
 # DB migrations run before application code switches over.
 if [ "$DRY_RUN" -eq 1 ]; then
   printf '[dry-run] apply 03-existing-database-provisioning.sql before migrations\n'
+  printf '[dry-run] apply 04-mcp-databases.sql before migrations\n'
 else
   docker compose -p "${COMPOSE_PROJECT_NAME}" -f "${COMPOSE_FILE}" exec -T postgres sh -c \
     'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1' \
     < "${ROOT_DIR}/deploy/compose/initdb/03-existing-database-provisioning.sql"
+  docker compose -p "${COMPOSE_PROJECT_NAME}" -f "${COMPOSE_FILE}" exec -T postgres sh -c \
+    'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1' \
+    < "${ROOT_DIR}/deploy/compose/initdb/04-mcp-databases.sql"
 fi
 run docker compose -p "${COMPOSE_PROJECT_NAME}" -f "${COMPOSE_FILE}" run --pull never --rm --no-deps --entrypoint sh control-plane \
   -c "python manage.py migrate --database=default --noinput && python manage.py migrate --database=session --noinput"
@@ -309,8 +311,8 @@ for service in "${MCP_MIGRATION_SERVICES[@]}"; do
     alembic upgrade head
 done
 
-# Owner grants depend on both raw archive and memory tables; legacy databases
-# do not have these objects until every migration above has completed.
+# Owner grants depend on raw archive tables; legacy databases do not have these
+# objects until every migration above has completed.
 if [ "$DRY_RUN" -eq 1 ]; then
   printf '[dry-run] apply 02-runtime-least-privilege.sql after all migrations\n'
 else

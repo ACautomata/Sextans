@@ -40,34 +40,6 @@ class WorkerHealthEndpoint:
         self._endpoint.stop()
 
 
-class OutboxRelayReadiness:
-    """Readiness checks for the outbox relay worker: PostgreSQL and Redis."""
-
-    def __init__(self, outbox: Any, redis_client: Any) -> None:
-        self._outbox = outbox
-        self._redis = redis_client
-
-    def checks(self) -> dict[str, str]:
-        return {
-            "postgres": self._postgres_status(),
-            "redis": self._redis_status(),
-        }
-
-    def _postgres_status(self) -> str:
-        try:
-            self._outbox.pending_count()
-        except Exception:
-            return "error"
-        return "ok"
-
-    def _redis_status(self) -> str:
-        try:
-            self._redis.ping()
-        except Exception:
-            return "error"
-        return "ok"
-
-
 class EventConsumerReadiness:
     """Readiness checks for the event consumer worker: PostgreSQL and Redis."""
 
