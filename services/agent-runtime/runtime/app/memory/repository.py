@@ -54,6 +54,10 @@ class MemoryCardRepository(Protocol):
         self, *, tenant_id: UUID, session_id: UUID
     ) -> AbstractAsyncContextManager[MemoryCardTransaction]: ...
 
+    async def pinned_cards(
+        self, *, tenant_id: UUID, session_id: UUID
+    ) -> list[MemoryCard]: ...
+
     async def search_cards(
         self,
         card_filter: ActorRecordFilter | None,

@@ -17,7 +17,7 @@ from runtime.app.compaction.repository import ProjectionRepository
 from runtime.app.context import ContextBudget, ToolResultRetention
 from runtime.app.events import EventWriter, NullEventWriter
 from runtime.app.execution.stack import ExecutionStack
-from runtime.app.hotnote.repository import HotNoteReader
+from runtime.app.memory.l0 import MemoryL0Source
 from runtime.app.operations import OperationStore
 from runtime.app.presentation import PresentationReviewer
 from runtime.app.review.policy import ReviewPolicy
@@ -88,7 +88,7 @@ class ReActGraph:
         projection_repository: ProjectionRepository | None = None,
         archive_sequence_lookup: ArchiveSequenceLookup | None = None,
         archive_content_reader: CanonicalContentReader | None = None,
-        hot_note_reader: HotNoteReader | None = None,
+        l0_source: MemoryL0Source | None = None,
     ) -> None:
         self._checkpointer = checkpointer
         if execution is None:
@@ -116,7 +116,7 @@ class ReActGraph:
                 projection_repository=projection_repository,
                 archive_sequence_lookup=archive_sequence_lookup,
                 archive_content_reader=archive_content_reader,
-                hot_note_reader=hot_note_reader,
+                l0_source=l0_source,
             )
         self._execution = execution
 

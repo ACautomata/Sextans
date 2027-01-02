@@ -55,8 +55,8 @@ class ManualCompactionService:
         values.setdefault("tenant_id", str(request.tenant_id))
         values.setdefault("user_id", str(request.user_id))
         schemas = self._prompts.schemas_for(values)
-        hot_note_section = await self._prompts.hot_note_section(values)
-        system_prompt = self._prompts.system_block(values, hot_note_section)
+        l0_section = await self._prompts.memory_l0_section(values)
+        system_prompt = self._prompts.system_block(values, l0_section)
         view = await self._compactor.view_for(
             values,
             system_prompt,

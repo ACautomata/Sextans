@@ -38,7 +38,6 @@ from runtime.app.execution.emitter import SessionEventEmitter
 from runtime.app.execution.model import ToolExecution
 from runtime.app.execution.ports import TrajectoryRecorder
 from runtime.app.goal_budget import GoalAccount, current_account
-from runtime.app.memory import MemoryEventTranslator
 from runtime.app.metrics import RuntimeMetrics
 from runtime.app.operations import Operation, OperationStore
 from runtime.app.skills.activation import SkillActivationCommands
@@ -703,46 +702,10 @@ class ToolCompletionReporter:
             ).model_dump(mode="json"),
         )
         if (
-            decision["tool_name"] in {"memory_index_create", "memory_write"}
+            decision["tool_name"] == "memory_write"
             and execution.status == ToolCallStatus.SUCCESS
         ):
             await self._declarations.accepted(state, decision)
-        if decision["tool_name"] == "memory_hot_note_update":
-            declared = MemoryEventTranslator.update(execution.payload)
-            if declared is not None:
-                note = declared.note
-                for event in declared.events:
-                    await self._emitter.emit(
-                        state,
-                        SSEEventType.MEMORY_HOT_NOTE_UPDATED,
-                        {
-                            "event_id": str(event.event_id),
-                            "tenant_id": str(state.get("tenant_id", "")),
-                            "version": note.version,
-                            "revision_id": str(note.revision_id),
-                            "content_sha256": note.content_sha256,
-                            "note": note.model_dump(mode="json"),
-                            "provenance": "agent_summary",
-                        },
-                    )
-        if decision["tool_name"] in {"memory_index_create", "memory_index_revise"}:
-            declared = MemoryEventTranslator.index_update(execution.payload)
-            if declared is not None:
-                index = declared.index
-                for event in declared.events:
-                    await self._emitter.emit(
-                        state,
-                        SSEEventType(event.type),
-                        {
-                            "event_id": str(event.event_id),
-                            "tenant_id": str(state.get("tenant_id", "")),
-                            "version": index.version,
-                            "index_id": str(index.index_id),
-                            "content_sha256": index.content_sha256,
-                            "index": index.model_dump(mode="json"),
-                            "provenance": "agent_summary",
-                        },
-                    )
         if (
             decision["tool_name"] == INTERFACE_TOOL_NAME
             and execution.status == ToolCallStatus.SUCCESS

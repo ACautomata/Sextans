@@ -39,7 +39,7 @@ from runtime.app.execution.tool_calls import (
     ToolExecutionCoordinator,
     ToolMessageBuilder,
 )
-from runtime.app.hotnote.repository import HotNoteReader
+from runtime.app.memory.l0 import MemoryL0Source
 from runtime.app.operations import InMemoryOperationStore, OperationStore
 from runtime.app.presentation import PresentationReviewer
 from runtime.app.review.policy import ReviewPolicy
@@ -73,7 +73,7 @@ class ExecutionStack:
         projection_repository: ProjectionRepository | None = None,
         archive_sequence_lookup: ArchiveSequenceLookup | None = None,
         archive_content_reader: CanonicalContentReader | None = None,
-        hot_note_reader: HotNoteReader | None = None,
+        l0_source: MemoryL0Source | None = None,
         algorithm_registry: ProjectionAlgorithmRegistry | None = None,
         overflow_policy: OverflowDetector | None = None,
     ) -> None:
@@ -104,7 +104,7 @@ class ExecutionStack:
             budget,
             capture,
             compaction=compactor,
-            hot_note_reader=hot_note_reader,
+            l0_source=l0_source,
         )
         registry = dict(tools or {})
         registry["memory_index_ignore"] = SuggestionDecisionTool(publisher)

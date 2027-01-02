@@ -60,7 +60,6 @@ from runtime.app.gate.postgres_idempotency import OperationResumeReceiptStore
 from runtime.app.goal import GoalCommandTool
 from runtime.app.goal_budget import GoalMeter
 from runtime.app.graph import ReActGraph
-from runtime.app.hotnote.postgres import PostgresHotNoteReader
 from runtime.app.interface_library import InterfaceLibrary
 from runtime.app.llm import LangChainChatModel, ScriptedToolModel
 from runtime.app.mcp import McpToolClient, McpToolRegistry
@@ -647,7 +646,7 @@ class RuntimeApplication:
                 projection_repository=projection_repository,
                 archive_sequence_lookup=archive_sequence_lookup,
                 archive_content_reader=archive_content_reader,
-                hot_note_reader=PostgresHotNoteReader(archive_pool),
+                l0_source=memory.l0_source,
             )
             graph = ReActGraph(llm, checkpointer=checkpointer, execution=execution).compile()
             self._projection_rebuilder = ProjectionRebuilder(

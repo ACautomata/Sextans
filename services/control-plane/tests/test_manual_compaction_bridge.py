@@ -57,10 +57,10 @@ class BridgePromptSource:
     def schemas_for(self, state: dict[str, Any]) -> list[dict[str, Any]]:
         return []
 
-    async def hot_note_section(self, state: dict[str, Any]) -> str:
+    async def memory_l0_section(self, state: dict[str, Any]) -> str:
         return ""
 
-    def system_block(self, state: dict[str, Any], hot_note_section: str = "") -> str:
+    def system_block(self, state: dict[str, Any], l0_section: str = "") -> str:
         return "系统提示"
 
 

@@ -10,7 +10,12 @@ from runtime.app.memory.authorization import MemoryAccess, MemoryAccessPolicy
 from runtime.app.memory.card_store import PostgresMemoryCardRepository
 from runtime.app.memory.clock import Clock, SystemClock
 from runtime.app.memory.errors import MemoryError
-from runtime.app.memory.l0 import DEFAULT_L0_TOKEN_BUDGET, MemoryL0Layout
+from runtime.app.memory.l0 import (
+    DEFAULT_L0_TOKEN_BUDGET,
+    MemoryL0Layout,
+    MemoryL0Reader,
+    MemoryL0Source,
+)
 from runtime.app.memory.service import (
     MemoryLedgerService,
     MemoryQueryService,
@@ -29,10 +34,16 @@ class RuntimeMemory:
         retrieval: MemoryRetrievalService,
         ledger: MemoryLedgerService,
         query: MemoryQueryService,
+        l0_source: MemoryL0Source,
     ) -> None:
         self._retrieval = retrieval
         self._ledger = ledger
         self._query = query
+        self._l0_source = l0_source
+
+    @property
+    def l0_source(self) -> MemoryL0Source:
+        return self._l0_source
 
     @classmethod
     def from_pools(
@@ -55,7 +66,7 @@ class RuntimeMemory:
             cards, access, l0, clock if clock is not None else SystemClock(), tokenizer
         )
         query = MemoryQueryService(PostgresMemorySqlQuery(pool), access)
-        return cls(retrieval, ledger, query)
+        return cls(retrieval, ledger, query, MemoryL0Reader(cards, l0))
 
     async def search(self, context: ToolContext, args: dict[str, Any]) -> dict[str, Any]:
         try:
