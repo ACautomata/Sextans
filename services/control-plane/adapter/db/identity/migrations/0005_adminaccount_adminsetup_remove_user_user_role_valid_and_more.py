@@ -5,15 +5,10 @@ import sextans.common
 from django.db import migrations, models
 
 
-def contract_admin_role(apps, schema_editor):
-    user = apps.get_model("identity_db", "User")
-    user.objects.using(schema_editor.connection.alias).filter(role="admin").update(role="member")
-
-
 class Migration(migrations.Migration):
 
     dependencies = [
-        ('identity_db', '0003_user_username_lower_unique'),
+        ('identity_db', '0004_usercompactionsetting'),
     ]
 
     operations = [
@@ -53,7 +48,10 @@ class Migration(migrations.Migration):
             model_name='user',
             name='user_role_valid',
         ),
-        migrations.RunPython(contract_admin_role, migrations.RunPython.noop),
+        migrations.RunSQL(
+            "UPDATE \"user\" SET role = 'member' WHERE role = 'admin'",
+            reverse_sql=migrations.RunSQL.noop,
+        ),
         migrations.AddConstraint(
             model_name='user',
             constraint=models.CheckConstraint(condition=models.Q(('role__in', ['member', 'viewer'])), name='user_role_valid'),

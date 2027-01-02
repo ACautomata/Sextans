@@ -12,6 +12,7 @@ from adapter.web.collaboration import (
     UserTeammateCancelView,
     UserTeammateCollectionView,
 )
+from adapter.web.compaction import CompactionSettingsView, InternalCompactionSettingsView
 from adapter.web.goal_budget import GoalBudgetView
 from adapter.web.goal_commands import GoalCommandsView
 from adapter.web.goals import GoalControlView, GoalsView
@@ -60,6 +61,11 @@ urlpatterns = [
         InternalTeamTaskDetailView.as_view(),
     ),
     path("api/sessions", views.SessionListCreateView.as_view()),
+    path("api/compaction-settings", CompactionSettingsView.as_view()),
+    path(
+        "internal/users/<uuid:user_id>/compaction-settings",
+        InternalCompactionSettingsView.as_view(),
+    ),
     path("api/sessions/lineage", views.SessionLineageView.as_view()),
     path("api/sessions/<uuid:session_id>", views.SessionDetailView.as_view()),
     path("api/sessions/<uuid:session_id>/archive", views.SessionArchiveView.as_view()),

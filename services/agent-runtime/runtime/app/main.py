@@ -49,6 +49,7 @@ from runtime.app.compaction.model import (
 )
 from runtime.app.compaction.rebuild import ProjectionRebuilder
 from runtime.app.compaction.registry import AlgorithmRegistry
+from runtime.app.compaction.settings import HttpCompactionSettingsClient
 from runtime.app.config import Settings
 from runtime.app.context import ContextBudget, ToolResultRetention
 from runtime.app.declaration_store import PostgresDeclarationReceiptStore
@@ -636,6 +637,10 @@ class RuntimeApplication:
                 source_reader=PostgresSourceToolResultReader(archive_pool, objects, catalog),
                 rules_config=rules_config,
             )
+            compaction_settings = HttpCompactionSettingsClient(
+                self._settings.control_plane_url,
+                self._settings.internal_jwt_secret,
+            )
             execution = ExecutionStack(
                 llm=llm,
                 tools=tools,
@@ -660,6 +665,7 @@ class RuntimeApplication:
                 archive_sequence_lookup=archive_sequence_lookup,
                 archive_content_reader=archive_content_reader,
                 l0_source=memory.l0_source,
+                compaction_settings=compaction_settings,
             )
             graph = ReActGraph(llm, checkpointer=checkpointer, execution=execution).compile()
             self._projection_rebuilder = ProjectionRebuilder(

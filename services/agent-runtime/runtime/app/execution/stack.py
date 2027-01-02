@@ -12,6 +12,7 @@ from runtime.app.compaction.overflow import ProviderOverflowPolicy
 from runtime.app.compaction.ports import (
     ArchiveSequenceLookup,
     CanonicalContentReader,
+    CompactionSettingsReader,
     ProjectionAlgorithmRegistry,
 )
 from runtime.app.compaction.registry import AlgorithmRegistry
@@ -77,6 +78,7 @@ class ExecutionStack:
         l0_source: MemoryL0Source | None = None,
         algorithm_registry: ProjectionAlgorithmRegistry | None = None,
         overflow_policy: OverflowDetector | None = None,
+        compaction_settings: CompactionSettingsReader | None = None,
     ) -> None:
         skill_tools = SkillActivationCommands(skills)
         emitter = SessionEventEmitter(events)
@@ -96,6 +98,7 @@ class ExecutionStack:
                 context_budget=budget,
                 content_reader=archive_content_reader or TrajectoryContentReader(capture),
                 algorithm_registry=algorithm_registry or AlgorithmRegistry.default(budget),
+                settings_reader=compaction_settings,
             )
         self.compactor = compactor
         self.context_assembly = PromptAssembler(
