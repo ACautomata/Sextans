@@ -12,6 +12,7 @@ from runtime.app.compaction.model import CompactionConfig
 from runtime.app.compaction.ports import (
     ArchiveSequenceLookup,
     CanonicalContentReader,
+    CompactionSettingsReader,
 )
 from runtime.app.compaction.repository import ProjectionRepository
 from runtime.app.context import ContextBudget, ToolResultRetention
@@ -89,6 +90,7 @@ class ReActGraph:
         archive_sequence_lookup: ArchiveSequenceLookup | None = None,
         archive_content_reader: CanonicalContentReader | None = None,
         l0_source: MemoryL0Source | None = None,
+        compaction_settings: CompactionSettingsReader | None = None,
     ) -> None:
         self._checkpointer = checkpointer
         if execution is None:
@@ -117,6 +119,7 @@ class ReActGraph:
                 archive_sequence_lookup=archive_sequence_lookup,
                 archive_content_reader=archive_content_reader,
                 l0_source=l0_source,
+                compaction_settings=compaction_settings,
             )
         self._execution = execution
 
