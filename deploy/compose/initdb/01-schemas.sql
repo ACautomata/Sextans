@@ -57,27 +57,6 @@ GRANT CONNECT ON DATABASE sextans TO :"control_plane_user", :"agent_runtime_user
 GRANT CREATE ON DATABASE sextans TO :"agent_runtime_user", :"mcp_compound_user", :"mcp_properties_user", :"mcp_knowledge_user", :"mcp_formulation_user", :"mcp_templates_user";
 GRANT USAGE ON SCHEMA public TO :"control_plane_user", :"agent_runtime_user", :"mcp_compound_user", :"mcp_properties_user", :"mcp_knowledge_user", :"mcp_formulation_user", :"mcp_templates_user";
 
-\set mcp_memory_user mcp_memory
-\getenv mcp_memory_user MCP_MEMORY_DB_USER
-\set mcp_memory_password mcp_memory
-\getenv mcp_memory_password MCP_MEMORY_DB_PASSWORD
-CREATE ROLE :"mcp_memory_user" LOGIN PASSWORD :'mcp_memory_password';
-\set mcp_memory_read mcp_memory_read
-\getenv mcp_memory_read MCP_MEMORY_READ_ROLE
-CREATE ROLE :"mcp_memory_read" NOLOGIN;
--- The login may SET ROLE for scoped SQL; it inherits no write grants from the read role.
-GRANT :"mcp_memory_read" TO :"mcp_memory_user";
-ALTER ROLE :"mcp_memory_user" NOINHERIT;
-CREATE SCHEMA mcp_memory AUTHORIZATION :"mcp_memory_user";
-GRANT CONNECT ON DATABASE sextans TO :"mcp_memory_user";
-GRANT CREATE ON DATABASE sextans TO :"mcp_memory_user";
--- Only authoritative identity/task reads cross the memory schema boundary.
-GRANT USAGE ON SCHEMA identity, session TO :"mcp_memory_user";
--- Table grants are applied after migrations by 02-runtime-least-privilege.sql;
--- identity.user and session.session do not exist yet during initdb.
--- Control-plane receives a projection grant after the memory migration creates the table.
-GRANT USAGE ON SCHEMA mcp_memory TO :"control_plane_user";
-
 -- Numerical compute and experiment planning owner roles (NOINHERIT).
 \set mcp_numerics_user mcp_numerics
 \getenv mcp_numerics_user MCP_NUMERICS_DB_USER

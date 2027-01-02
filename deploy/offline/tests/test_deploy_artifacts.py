@@ -189,7 +189,6 @@ class TestDeployArtifacts:
             "knowledge",
             "formulation-rules",
             "experiment-templates",
-            "memory",
             "numerics",
             "planning",
             "collaboration",
@@ -293,7 +292,6 @@ class TestDeployArtifacts:
             "knowledge",
             "formulation-rules",
             "experiment-templates",
-            "memory",
             "numerics",
             "planning",
         ):
@@ -795,7 +793,6 @@ class TestDeployArtifacts:
             "knowledge:8004",
             "formulation-rules:8005",
             "experiment-templates:8006",
-            "memory:8007",
             "numerics:8014",
             "planning:8015",
             "collaboration:8008",
@@ -823,7 +820,6 @@ class TestDeployArtifacts:
             "sextans_inbox_backlog",
             "sextans_outbox_backlog",
             "sextans_projection_lag",
-            'up{job="memory"}',
             'up{job="collaboration"}',
         ):
             assert metric in text

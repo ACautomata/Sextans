@@ -34,7 +34,6 @@ ROLE_DEFAULTS = {
     "MCP_KNOWLEDGE": "mcp_knowledge",
     "MCP_FORMULATION": "mcp_formulation",
     "MCP_TEMPLATES": "mcp_templates",
-    "MCP_MEMORY": "mcp_memory",
     "MCP_NUMERICS": "mcp_numerics",
     "MCP_PLANNING": "mcp_planning",
 }
@@ -45,7 +44,6 @@ DATABASE_URL_SERVICES = {
     "molecule-properties": "MCP_PROPERTIES",
     "formulation-rules": "MCP_FORMULATION",
     "experiment-templates": "MCP_TEMPLATES",
-    "memory": "MCP_MEMORY",
     "numerics": "MCP_NUMERICS",
     "planning": "MCP_PLANNING",
     "knowledge": "MCP_KNOWLEDGE",
@@ -300,7 +298,10 @@ class TestComposeConfigConsistency:
         delivery = (
             ROOT / "deploy/compose/initdb/02-runtime-least-privilege.sql"
         ).read_text(encoding="utf-8")
-        assert "GRANT SELECT ON identity.user, session.session TO mcp_memory" in delivery
+        assert (
+            "GRANT SELECT, INSERT ON session.raw_archive_search_entry TO agent_runtime"
+            in delivery
+        )
 
     def test_env_example_documents_compose_credentials(self) -> None:
         env_example = (ROOT / ".env.example").read_text(encoding="utf-8")

@@ -25,7 +25,7 @@ REDIS_READY_TIMEOUT="${REDIS_READY_TIMEOUT:-60}"
 REDIS_READY_INTERVAL="${REDIS_READY_INTERVAL:-2}"
 export COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-sextans}"
 
-MCP_MIGRATION_SERVICES=(compound-library molecule-properties knowledge formulation-rules experiment-templates memory numerics planning)
+MCP_MIGRATION_SERVICES=(compound-library molecule-properties knowledge formulation-rules experiment-templates numerics planning)
 
 APP_SERVICES=(
   web
@@ -41,7 +41,6 @@ APP_SERVICES=(
   molecule-properties
   formulation-rules
   experiment-templates
-  memory
   numerics
   planning
   solver-worker

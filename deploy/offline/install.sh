@@ -162,7 +162,7 @@ else
     --install-dir "${DEPLOY_DIR}"
 fi
 export SEXTANS_VERSION="${VERSION}"
-MCP_MIGRATION_SERVICES=(compound-library molecule-properties knowledge formulation-rules experiment-templates memory numerics planning)
+MCP_MIGRATION_SERVICES=(compound-library molecule-properties knowledge formulation-rules experiment-templates numerics planning)
 # Docker assigns dynamic container addresses from the lowest free address in the
 # edge subnet. Pre-create the Compose-owned edge network with an ip-range that
 # excludes the static WEB_EDGE_IP so every infrastructure and application
@@ -234,7 +234,7 @@ reserve_edge_network() {
     "${network_name}"
 }
 reserve_edge_network
-# Raw archive tables must exist before memory indexes. Owner grants are applied
+# Raw archive tables must exist before derived search indexes. Owner grants are applied
 # only after every schema exists, on both empty and already-provisioned hosts.
 # minio-init needs a healthy minio, so it starts after the infrastructure health
 # check below.

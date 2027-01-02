@@ -37,7 +37,6 @@ ROLLBACK_ORDER=(
   solver-worker
   planning
   numerics
-  memory
   experiment-templates
   formulation-rules
   knowledge

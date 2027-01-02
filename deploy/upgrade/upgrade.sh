@@ -24,14 +24,13 @@ EDGE_IP_RANGE=""
 EDGE_ADDRESS=""
 PREVIOUS_DEPLOY_DIR="${ROOT_DIR}/.sextans-previous-deploy"
 
-MCP_MIGRATION_SERVICES=(compound-library molecule-properties knowledge formulation-rules experiment-templates memory numerics planning)
+MCP_MIGRATION_SERVICES=(compound-library molecule-properties knowledge formulation-rules experiment-templates numerics planning)
 ROLLING_ORDER=(
   compound-library
   molecule-properties
   knowledge
   formulation-rules
   experiment-templates
-  memory
   numerics
   planning
   solver-worker
@@ -308,8 +307,8 @@ for service in "${MCP_MIGRATION_SERVICES[@]}"; do
     alembic upgrade head
 done
 
-# Owner grants depend on both raw archive and memory tables; legacy databases
-# do not have these objects until every migration above has completed.
+# Owner grants depend on raw archive tables; legacy databases do not have these
+# objects until every migration above has completed.
 if [ "$DRY_RUN" -eq 1 ]; then
   printf '[dry-run] apply 02-runtime-least-privilege.sql after all migrations\n'
 else
