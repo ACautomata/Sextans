@@ -12,4 +12,6 @@ export type AdminApi = Pick<
   | "listCorpora"
   | "listDocuments"
   | "uploadDocument"
+  | "retryDocument"
+  | "unpublishDocument"
 >;

@@ -67,6 +67,8 @@ function createApi(overrides: Partial<AdminApi> = {}): AdminApi {
     listCorpora: vi.fn().mockResolvedValue([CORPUS]),
     listDocuments: vi.fn().mockResolvedValue([FAILED_DOCUMENT]),
     uploadDocument: vi.fn(),
+    retryDocument: vi.fn(),
+    unpublishDocument: vi.fn(),
     ...overrides,
   };
 }
@@ -237,5 +239,61 @@ describe("admin document ingestion panel", () => {
       "不支持的文件格式：.txt（支持 PDF、Word（.docx）、Excel（.xlsx/.xlsm）、Markdown、HTML）",
     );
     expect(screen.getByText("report.pdf")).toBeInTheDocument();
+  });
+
+  it("retries a failed document and refreshes its status", async () => {
+    const retriedDocument: AdminDocument = {
+      ...FAILED_DOCUMENT,
+      status: "pending",
+      error: null,
+      updated_at: "2027-01-02T08:05:00+00:00",
+    };
+    const retryDocument = vi.fn().mockResolvedValue(retriedDocument);
+    const listDocuments = vi
+      .fn()
+      .mockResolvedValueOnce([FAILED_DOCUMENT])
+      .mockResolvedValueOnce([retriedDocument]);
+    const api = createApi({ retryDocument, listDocuments });
+    render(<App api={api} />);
+
+    await screen.findByText("report.pdf");
+    fireEvent.click(screen.getByRole("button", { name: "重试 report.pdf" }));
+
+    expect(await screen.findByText("已重新入队「中试报告」，状态：待解析")).toBeInTheDocument();
+    expect(retryDocument).toHaveBeenCalledWith(TENANT.id, FAILED_DOCUMENT.document_id);
+    expect(await screen.findByText("待解析")).toBeInTheDocument();
+    expect(listDocuments).toHaveBeenLastCalledWith(TENANT.id, CORPUS.corpus_id);
+  });
+
+  it("unpublishes an indexed document and shows it as archived", async () => {
+    const archivedDocument: AdminDocument = { ...INDEXED_DOCUMENT, status: "archived" };
+    const unpublishDocument = vi.fn().mockResolvedValue(archivedDocument);
+    const listDocuments = vi
+      .fn()
+      .mockResolvedValueOnce([INDEXED_DOCUMENT])
+      .mockResolvedValueOnce([archivedDocument]);
+    const api = createApi({ unpublishDocument, listDocuments });
+    render(<App api={api} />);
+
+    await screen.findByText("report.md");
+    fireEvent.click(screen.getByRole("button", { name: "下架 report.md" }));
+
+    expect(await screen.findByText("已下架「企业研发报告」")).toBeInTheDocument();
+    expect(unpublishDocument).toHaveBeenCalledWith(TENANT.id, INDEXED_DOCUMENT.document_id);
+    expect(await screen.findByText("已下架")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "下架 report.md" })).not.toBeInTheDocument();
+  });
+
+  it("shows the reason when retrying a document fails", async () => {
+    const retryDocument = vi
+      .fn()
+      .mockRejectedValue(new AdminApiError(409, "CONFLICT", "只有失败的文档可以重试"));
+    const api = createApi({ retryDocument });
+    render(<App api={api} />);
+
+    await screen.findByText("report.pdf");
+    fireEvent.click(screen.getByRole("button", { name: "重试 report.pdf" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("只有失败的文档可以重试");
   });
 });

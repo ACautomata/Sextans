@@ -32,6 +32,8 @@ function createApi(overrides: Partial<AdminApi> = {}): AdminApi {
       },
       documents: [],
     }),
+    retryDocument: vi.fn(),
+    unpublishDocument: vi.fn(),
     ...overrides,
   };
 }

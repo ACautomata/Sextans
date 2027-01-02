@@ -37,3 +37,35 @@ describe("AdminApiClient audit log queries", () => {
     }
   });
 });
+
+describe("AdminApiClient document management", () => {
+  it("posts retry and unpublish actions with the tenant id", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        response(200, { document: { document_id: "doc-1", status: "pending" } }),
+      )
+      .mockResolvedValueOnce(
+        response(200, { document: { document_id: "doc-1", status: "archived" } }),
+      );
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      const client = new AdminApiClient();
+      const retried = await client.retryDocument("tenant-1", "doc-1");
+      const unpublished = await client.unpublishDocument("tenant-1", "doc-1");
+      expect(retried.status).toBe("pending");
+      expect(unpublished.status).toBe("archived");
+
+      const [retryUrl, retryInit] = fetchMock.mock.calls[0];
+      expect(retryUrl).toBe("/api/admin/documents/doc-1/retry");
+      expect(retryInit.method).toBe("POST");
+      expect(retryInit.body).toBe(JSON.stringify({ tenant_id: "tenant-1" }));
+      const [unpublishUrl, unpublishInit] = fetchMock.mock.calls[1];
+      expect(unpublishUrl).toBe("/api/admin/documents/doc-1/unpublish");
+      expect(unpublishInit.method).toBe("POST");
+      expect(unpublishInit.body).toBe(JSON.stringify({ tenant_id: "tenant-1" }));
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});
