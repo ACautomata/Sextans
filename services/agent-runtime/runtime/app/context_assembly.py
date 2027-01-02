@@ -140,11 +140,25 @@ class PromptAssembler:
         """Token estimate of the fully assembled prompt before one model call.
 
         Covers the system block (including the read-only ``<memory_l0>`` block),
-        the tool schemas bound to the call and every message sent to the model.
+        the tool schemas bound to the call and every message sent to the model,
+        including the read-only goal instruction prefix assembled next to the
+        system prompt.
         """
-        return self._context.estimate_prompt_tokens(
-            assembly.system_prompt, schemas, assembly.input_messages
+        system_tokens = self._context.message_overhead_tokens + self._context.estimate_text(
+            assembly.system_prompt
         )
+        schema_tokens = self._context.estimate_text(
+            json.dumps(list(schemas), ensure_ascii=False, default=str)
+        )
+        body_tokens = sum(
+            self._context.estimate_message(message)
+            for message in assembly.input_messages
+            if not (
+                isinstance(message, SystemMessage)
+                and message.content == assembly.system_prompt
+            )
+        )
+        return system_tokens + schema_tokens + body_tokens
 
     def tool_schemas(self) -> list[dict[str, Any]]:
         return [*self._catalog.tool_schemas(), *self._skill_tools.tool_schemas()]

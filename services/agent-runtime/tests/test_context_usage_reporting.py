@@ -361,6 +361,50 @@ class TestModelCallContextUsageReporting:
         long_usage = long_reporter.calls[0]["tokens"]
         assert short_usage < long_usage
 
+    async def test_usage_counts_the_goal_instruction_prefix_assembled_into_the_prompt(
+        self,
+    ) -> None:
+        reporter = RecordingUsageReporter()
+        harness = UsageReportingHarness(reporter=reporter, catalog=ToolCatalog.default())
+        state = harness.state(
+            goal={
+                "id": str(uuid4()),
+                "status": "running",
+                "objective": "检索候选配方",
+                "revision": 1,
+            }
+        )
+        schemas = harness.assembler.schemas_for(state)
+
+        await harness.call.execute(state)
+
+        sent = harness.model.seen[0]
+        assert any(
+            isinstance(message, SystemMessage)
+            and "你是当前研发任务的主助手" in str(message.content)
+            for message in sent
+        )
+        system_prompt = next(
+            str(message.content)
+            for message in sent
+            if isinstance(message, SystemMessage) and "<memory_l0" in str(message.content)
+        )
+        expected = (
+            harness.budget.message_overhead_tokens
+            + harness.budget.estimate_text(system_prompt)
+            + harness.budget.estimate_text(
+                json.dumps(schemas, ensure_ascii=False, default=str)
+            )
+            + sum(
+                harness.budget.estimate_message(message)
+                for message in sent
+                if not (
+                    isinstance(message, SystemMessage) and message.content == system_prompt
+                )
+            )
+        )
+        assert reporter.calls[0]["tokens"] == expected
+
     async def test_reporting_failure_warns_and_model_call_still_completes(
         self, caplog: pytest.LogCaptureFixture
     ) -> None:
