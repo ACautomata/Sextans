@@ -116,12 +116,25 @@ class DatabaseBoundaryScanner:
     def _relative(self, path: Path) -> str:
         return path.relative_to(self._root).as_posix()
 
+    def _migration_sources(self, service_dir: Path) -> list[Path]:
+        migrations = service_dir / "migrations"
+        if not migrations.is_dir():
+            return []
+        return sorted(
+            path
+            for path in migrations.rglob("*.py")
+            if path.is_file() and "__pycache__" not in path.relative_to(migrations).parts
+        )
+
     def _scan_migrations(self, violations: list[DatabaseBoundaryViolation]) -> None:
         mcp_root = self._root / "services" / "mcp"
         if not mcp_root.is_dir():
             return
         for service_dir in sorted(mcp_root.iterdir()):
-            if not service_dir.is_dir() or not (service_dir / "migrations").is_dir():
+            if not service_dir.is_dir():
+                continue
+            sources = self._migration_sources(service_dir)
+            if not sources:
                 continue
             service = service_dir.name
             ownership = MCP_OWNERSHIP.get(service)
@@ -139,7 +152,7 @@ class DatabaseBoundaryScanner:
                 continue
             role = ownership[0]
             foreign_roles = (MCP_ROLES - {role}) | frozenset(SHARED_ROLES)
-            for path in sorted((service_dir / "migrations").rglob("*.py")):
+            for path in sources:
                 for number, line in self._stripper.lines(path):
                     self._scan_migration_line(path, number, line, foreign_roles, violations)
 
@@ -653,6 +666,32 @@ class DatabaseBoundaryGuardTest(unittest.TestCase):
         )
         messages = self.messages()
         self.assertTrue(any("mystery" in message for message in messages), messages)
+
+    def test_ignored_artifacts_under_migrations_do_not_report_violations(self) -> None:
+        cases = {
+            "pycache leftover in undeclared service": (
+                "services/mcp/memory/migrations/versions/__pycache__/0001_memory.pyc",
+                b"\x00\x00\x00\x00",
+            ),
+            "compiled bytecode beside sources in undeclared service": (
+                "services/mcp/retired/migrations/versions/0001_retired.pyc",
+                b"\x00\x00\x00\x00",
+            ),
+            "python file inside pycache in declared service": (
+                "services/mcp/planning/migrations/versions/__pycache__/0002_cached.py",
+                b'SQL = "SELECT count(*) FROM identity.user"\n',
+            ),
+            "empty migrations directory": (
+                "services/mcp/unconfigured/migrations/versions/.gitkeep",
+                b"",
+            ),
+        }
+        for name, (relative, payload) in cases.items():
+            with self.subTest(case=name):
+                path = self.root / relative
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(payload)
+        self.assertEqual([], self.messages())
 
     def test_repository_has_no_database_boundary_violations(self) -> None:
         messages = [violation.format() for violation in DatabaseBoundaryScanner(ROOT).scan()]
