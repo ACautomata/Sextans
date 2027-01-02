@@ -319,20 +319,6 @@ BEGIN
 END $$;
 """
 
-TEAM_TASK_READ_GRANT_SQL = """
-DO $$
-BEGIN
-    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'agent_runtime') THEN
-        IF to_regnamespace('session') IS NOT NULL
-           AND to_regclass('session.team_task') IS NOT NULL THEN
-            GRANT USAGE ON SCHEMA session TO agent_runtime;
-            GRANT SELECT ON session.team_task TO agent_runtime;
-        END IF;
-    END IF;
-END $$;
-"""
-
-
 class Migration(migrations.Migration):
 
     initial = True
@@ -565,7 +551,6 @@ class Migration(migrations.Migration):
                 ('parent_task_id', models.UUIDField(blank=True, null=True)),
                 ('title', models.TextField()),
                 ('detail', models.TextField(default='')),
-                ('requires_numerical', models.BooleanField(default=False)),
                 ('creator_actor_id', models.TextField()),
                 ('assignee_actor_id', models.TextField()),
                 ('status', models.TextField(default='pending')),
@@ -937,5 +922,4 @@ class Migration(migrations.Migration):
         migrations.RunSQL(RUNTIME_LEAST_PRIVILEGE_GRANTS_SQL, reverse_sql=migrations.RunSQL.noop),
         migrations.RunSQL(AUTHORITATIVE_READ_GRANTS_SQL, reverse_sql=migrations.RunSQL.noop),
         migrations.RunSQL(NUMERICAL_PLANNING_ROLES_SQL, reverse_sql=migrations.RunSQL.noop),
-        migrations.RunSQL(TEAM_TASK_READ_GRANT_SQL, reverse_sql=migrations.RunSQL.noop),
     ]

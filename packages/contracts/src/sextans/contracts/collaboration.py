@@ -121,7 +121,6 @@ class CreateTeamTaskInput(BaseModel):
 
     title: str = Field(min_length=1, max_length=200)
     detail: str = Field(default="", max_length=8000)
-    requires_numerical: bool = False
     assignee_actor_id: str = Field(min_length=1, max_length=100)
     parent_task_id: UUID | None = None
     dependency_ids: list[UUID] = Field(default_factory=list, max_length=50)
@@ -147,7 +146,6 @@ class TeamTaskView(BaseModel):
     parent_task_id: UUID | None = None
     title: str
     detail: str
-    requires_numerical: bool = False
     creator_actor_id: str
     assignee_actor_id: str
     status: TeamTaskStatus
