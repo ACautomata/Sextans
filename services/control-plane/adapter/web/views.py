@@ -14,8 +14,7 @@ from application.artifact.export import (
     PlanRendererRegistry,
 )
 from application.artifact.use_case import DecideArtifact, ListArtifacts
-from application.audit.model import AUDIT_OUTCOMES, AuditAction, AuditQuery
-from application.audit.use_case import ListAuditLogs
+from application.audit.model import AuditAction
 from application.events.model import EventInput
 from application.events.use_case import ReceiveEvent
 from application.identity.oidc import (
@@ -63,7 +62,6 @@ from adapter.db.artifact_repository import DjangoArtifactRepository
 from adapter.db.confirmation_repository import DjangoConfirmationRepository
 from adapter.db.event_repository import DjangoEventRepository
 from adapter.db.repositories import (
-    DjangoAuditRepository,
     DjangoPasswordHasher,
     DjangoSessionRepository,
     DjangoUserRepository,
@@ -88,7 +86,6 @@ from adapter.web.schemas import (
     ArtifactExportEnvelopeSerializer,
     ArtifactExportRequestSerializer,
     ArtifactsEnvelopeSerializer,
-    AuditEntriesEnvelopeSerializer,
     AuthMeEnvelopeSerializer,
     CancelledEnvelopeSerializer,
     CreateSessionRequestSerializer,
@@ -207,7 +204,7 @@ class LoginView(APIView):
 
 class LogoutView(APIView):
     permission_classes = [IsAuthenticated]
-    write_roles = ("admin", "member", "viewer")
+    write_roles = ("member", "viewer")
 
     @extend_schema(request=None, responses={204: None})
     def post(self, request):
@@ -875,53 +872,6 @@ class SessionArtifactExportDownloadView(APIView):
         response["Content-Disposition"] = f'attachment; filename="{export.filename}"'
         response["Content-Length"] = str(len(data))
         return response
-
-
-class AdminAuditLogListView(APIView):
-    permission_classes = [IsAuthenticated]
-    required_roles = ("admin",)
-
-    @extend_schema(responses=AuditEntriesEnvelopeSerializer)
-    def get(self, request):
-        params = request.query_params
-        resource_id_raw = params.get("resource_id")
-        resource_id = None
-        if resource_id_raw:
-            try:
-                resource_id = UUID(resource_id_raw)
-            except ValueError:
-                return ApiErrorResponse.build(
-                    ErrorCode.INVALID_INPUT, "invalid resource_id", 400, request
-                )
-        outcome = params.get("outcome")
-        if outcome is not None and outcome not in AUDIT_OUTCOMES:
-            return ApiErrorResponse.build(ErrorCode.INVALID_INPUT, "invalid outcome", 400, request)
-        try:
-            limit = int(params.get("limit", "50"))
-            offset = int(params.get("offset", "0"))
-        except ValueError:
-            return ApiErrorResponse.build(
-                ErrorCode.INVALID_INPUT, "invalid limit or offset", 400, request
-            )
-        query = AuditQuery(
-            action=params.get("action"),
-            resource_type=params.get("resource_type"),
-            resource_id=resource_id,
-            outcome=outcome,
-            limit=limit,
-            offset=offset,
-        )
-        entries = ListAuditLogs(DjangoAuditRepository()).execute(request.user, query)
-        request_audit = RequestAudit.of(request)
-        if request_audit is not None:
-            request_audit.record(
-                tenant_id=request.user.tenant_id,
-                actor_id=request.user.id,
-                action=AuditAction.ADMIN_AUDIT_VIEWED,
-                resource_type="audit_log",
-                detail={"filters": {k: v for k, v in params.items() if v}},
-            )
-        return Response({"entries": [ApiSerializer.audit_entry(e) for e in entries]})
 
 
 @extend_schema(exclude=True)

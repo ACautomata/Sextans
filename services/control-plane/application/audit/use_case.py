@@ -6,6 +6,7 @@ from uuid import UUID, uuid5
 
 from sextans.common import Uuid7
 
+from application.admin_identity.model import AdminAccount
 from application.audit.model import (
     AuditAction,
     AuditContext,
@@ -16,7 +17,6 @@ from application.audit.model import (
 )
 from application.audit.redaction import AuditRedactionPolicy, AuditRedactor
 from application.audit.repository import AuditRepository
-from application.identity.model import User
 
 
 class AuditRecorder:
@@ -103,19 +103,18 @@ class AuditRecorder:
 
 
 class ListAuditLogs:
-    """Admin-only audit inspection scoped to the admin's tenant."""
+    """Administrator-session audit inspection for the management portal."""
 
     def __init__(self, repository: AuditRepository) -> None:
         self._repository = repository
 
-    def execute(self, user: User, query: AuditQuery | None = None) -> list[AuditEntry]:
-        if user.role != "admin":
-            raise AuditForbidden("admin role required")
+    def execute(self, admin: AdminAccount, query: AuditQuery | None = None) -> list[AuditEntry]:
+        if not admin.is_active:
+            raise AuditForbidden("active administrator required")
         effective = query or AuditQuery()
         limit = max(1, min(effective.limit, 200))
         offset = max(0, effective.offset)
-        return self._repository.list_for_tenant(
-            user.tenant_id,
+        return self._repository.list_all(
             action=effective.action,
             resource_type=effective.resource_type,
             resource_id=effective.resource_id,

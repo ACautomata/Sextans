@@ -16,7 +16,43 @@ class UserSerializer(serializers.Serializer):
     tenant_id = serializers.CharField()
     username = serializers.CharField()
     display_name = serializers.CharField(allow_null=True)
-    role = serializers.ChoiceField(choices=["admin", "member", "viewer"])
+    role = serializers.ChoiceField(choices=["member", "viewer"])
+
+
+class AdminSerializer(serializers.Serializer):
+    id = serializers.CharField()
+    username = serializers.CharField()
+    email = serializers.CharField(allow_null=True)
+    display_name = serializers.CharField(allow_null=True)
+
+
+class AdminEnvelopeSerializer(serializers.Serializer):
+    admin = AdminSerializer()
+
+
+class AdminMeEnvelopeSerializer(serializers.Serializer):
+    admin = AdminSerializer(allow_null=True)
+
+
+class AdminLoginRequestSerializer(serializers.Serializer):
+    username = serializers.CharField()
+    password = serializers.CharField()
+
+
+class AdminBootstrapStatusSerializer(serializers.Serializer):
+    initialized = serializers.BooleanField()
+
+
+class AdminBootstrapRequestSerializer(serializers.Serializer):
+    setup_token = serializers.CharField()
+    username = serializers.CharField()
+    password = serializers.CharField()
+    email = serializers.CharField(required=False, allow_null=True, allow_blank=True)
+    display_name = serializers.CharField(required=False, allow_null=True, allow_blank=True)
+
+
+class AdminBootstrapEnvelopeSerializer(serializers.Serializer):
+    admin = AdminSerializer()
 
 
 class ResearchTaskEventRequestSerializer(serializers.Serializer):

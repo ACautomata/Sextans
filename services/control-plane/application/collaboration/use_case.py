@@ -25,7 +25,7 @@ class CreateTeammate:
         actor_kind: str,
         allowed_tools: tuple[str, ...] | None = None,
     ) -> Teammate:
-        if not ActorKind.is_main_assistant(actor_kind) or scope.role not in {"admin", "member"}:
+        if not ActorKind.is_main_assistant(actor_kind) or scope.role != "member":
             raise CollaborationForbidden("only the main assistant with write access may create")
         if len(request.context_refs) > request.budget.max_context_refs:
             raise CollaborationForbidden("context reference budget exceeded")
@@ -53,6 +53,6 @@ class CancelTeammate:
         self._teammates = teammates
 
     def execute(self, scope: CollaborationScope, teammate_id: UUID) -> Teammate | None:
-        if scope.role not in {"admin", "member"}:
+        if scope.role != "member":
             raise CollaborationForbidden("a viewer cannot cancel teammates")
         return self._teammates.cancel(scope, teammate_id, datetime.now(UTC))

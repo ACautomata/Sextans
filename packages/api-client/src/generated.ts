@@ -2,9 +2,6 @@
 // Do not edit by hand; run `make api-client` to regenerate.
 
 export interface paths {
-  "/api/admin/audit-logs": {
-    get: operations["api_admin_audit_logs_retrieve"];
-  };
   "/api/auth/login": {
     post: operations["api_auth_login_create"];
   };
@@ -192,23 +189,6 @@ export interface components {
     "ArtifactsEnvelope": {
       artifacts: components["schemas"]["Artifact"][];
     };
-    "AuditEntriesEnvelope": {
-      entries: components["schemas"]["AuditEntry"][];
-    };
-    "AuditEntry": {
-      action: string;
-      actor_id: string | null;
-      created_at: string;
-      detail: Record<string, unknown>;
-      id: string;
-      ip: string | null;
-      outcome: components["schemas"]["OutcomeEnum"];
-      request_id: string | null;
-      resource_id: string | null;
-      resource_type: string | null;
-      tenant_id: string;
-      user_agent: string | null;
-    };
     "AuthMeEnvelope": {
       user: components["schemas"]["User"] | null;
     };
@@ -378,7 +358,6 @@ export interface components {
       messages: components["schemas"]["Message"][];
     };
     "ModeEnum": "auto" | "manual";
-    "OutcomeEnum": "success" | "denied" | "error";
     "PatchedArtifactDecisionRequest": {
       action?: components["schemas"]["ActionEnum"];
       payload?: Record<string, unknown> | null;
@@ -578,21 +557,12 @@ export interface components {
       tenant_id: string;
       username: string;
     };
-    "UserRoleEnum": "admin" | "member" | "viewer";
+    "UserRoleEnum": "member" | "viewer";
     "ValidationStateEnum": "verified" | "failed" | "indeterminate" | "unverified";
   };
 }
 
 export interface operations {
-  "api_admin_audit_logs_retrieve": {
-    responses: {
-      200: {
-        content: {
-          "application/json": components["schemas"]["AuditEntriesEnvelope"];
-        };
-      };
-    };
-  };
   "api_auth_login_create": {
     requestBody: {
       content: {

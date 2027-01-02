@@ -8,7 +8,7 @@ const member: User = {
   id: "u1", tenant_id: "t1", username: "lin", display_name: "林工", role: "member",
 };
 const viewer: User = { ...member, id: "u2", username: "guest", display_name: "访客", role: "viewer" };
-const admin: User = { ...member, id: "u3", username: "admin", display_name: "管理账号", role: "admin" };
+const otherMember: User = { ...member, id: "u3", username: "chen", display_name: "陈工", role: "member" };
 
 function session(overrides: Partial<Session> = {}): Session {
   return {
@@ -99,14 +99,14 @@ describe("TopBar role-aware controls", () => {
     expect(toggle).toHaveAttribute("title", "查看者只读，可浏览任务与证据");
   });
 
-  it("keeps administrators read-only on tasks owned by another member", () => {
+  it("keeps members read-only on tasks owned by another member", () => {
     const onToggle = vi.fn();
-    render(<TopBar session={session({ user_id: "other" })} user={admin} onToggleReviewMode={onToggle} />);
-    expect(screen.getByText("管理员", { selector: ".role-badge" })).toBeInTheDocument();
+    render(<TopBar session={session({ user_id: "other" })} user={otherMember} onToggleReviewMode={onToggle} />);
+    expect(screen.getByText("成员", { selector: ".role-badge" })).toBeInTheDocument();
     expect(screen.getByText("只读")).toBeInTheDocument();
     const toggle = screen.getByRole("button", { name: "切换为手动审核" });
     expect(toggle).toBeDisabled();
-    expect(toggle).toHaveAttribute("title", "仅任务所有者可操作，管理员只读查看");
+    expect(toggle).toHaveAttribute("title", "仅任务所有者可操作");
     fireEvent.click(toggle);
     expect(onToggle).not.toHaveBeenCalled();
   });

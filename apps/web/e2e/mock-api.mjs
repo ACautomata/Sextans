@@ -52,8 +52,8 @@ const users = {
   viewer: {
     id: "v1", tenant_id: "t1", username: "viewer", display_name: "访客", role: "viewer",
   },
-  admin: {
-    id: "a1", tenant_id: "t1", username: "admin", display_name: "管理账号", role: "admin",
+  otherMember: {
+    id: "u2", tenant_id: "t1", username: "chen", display_name: "陈工", role: "member",
   },
 };
 let currentUser = null;
@@ -2037,8 +2037,8 @@ const server = http.createServer(async (req, res) => {
     const name = String(body.username || "").toLowerCase();
     currentUser = name.includes("viewer") || name.includes("guest")
       ? users.viewer
-      : name.includes("admin")
-        ? users.admin
+      : name.includes("chen")
+        ? users.otherMember
         : users.member;
     return sendJson(res, 200, { user: currentUser });
   }

@@ -46,6 +46,7 @@ MIDDLEWARE = [
     "adapter.web.middleware.TenantMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",
     "adapter.web.middleware.SessionAuthMiddleware",
+    "adapter.web.middleware.AdminSessionAuthMiddleware",
     "adapter.web.middleware.AuthorizationMiddleware",
     "adapter.web.middleware.AuditMiddleware",
     "adapter.web.middleware.RateLimitMiddleware",
@@ -392,6 +393,11 @@ SESSION_RUN_LEASE_SECONDS, RUN_TIMEOUT_SECONDS = RunTimingConfig().from_env(os.e
 
 # AuditLog retention is 180 days; purging is an operational partition task.
 AUDIT_RETENTION_DAYS = int(os.environ.get("AUDIT_RETENTION_DAYS", "180"))
+
+# One-time first-administrator setup token. When empty, the control plane generates
+# one from a secure RNG and persists it with the not-yet-initialised state; the
+# operator-supplied value is used verbatim and must meet the minimum strength.
+ADMIN_SETUP_TOKEN = os.environ.get("ADMIN_SETUP_TOKEN", "")
 
 # OIDC (Authorization Code + PKCE). Disabled unless issuer and client id are set.
 OIDC_ISSUER = os.environ.get("OIDC_ISSUER", "")

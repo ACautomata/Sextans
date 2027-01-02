@@ -19,7 +19,7 @@ const member: User = {
   id: "u1", tenant_id: "t1", username: "lin", display_name: "林工", role: "member",
 };
 const viewer: User = { ...member, id: "v1", username: "view", display_name: "访客", role: "viewer" };
-const admin: User = { ...member, id: "a1", username: "admin", display_name: "管理账号", role: "admin" };
+const otherMember: User = { ...member, id: "u2", username: "chen", display_name: "陈工", role: "member" };
 
 const task: Session = {
   id: "s1", tenant_id: "t1", user_id: "u1", kind: "research_task",
@@ -95,12 +95,12 @@ describe("Workspace permissions", () => {
     expect(screen.getByRole("button", { name: "发送" })).toBeDisabled();
   });
 
-  it("lets administrators browse but not write another member's task", async () => {
+  it("lets members browse but not write another member's task", async () => {
     const api = fakeApi();
-    render(<Workspace api={api} user={admin} onLogout={vi.fn()} />);
-    const input = await screen.findByPlaceholderText("仅任务所有者可操作，管理员只读查看");
+    render(<Workspace api={api} user={otherMember} onLogout={vi.fn()} />);
+    const input = await screen.findByPlaceholderText("仅任务所有者可操作");
     expect(input).toBeDisabled();
-    expect(screen.getByText("管理员", { selector: ".role-badge" })).toBeInTheDocument();
+    expect(screen.getByText("成员", { selector: ".role-badge" })).toBeInTheDocument();
     expect(screen.getByText("只读")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "新建研发任务" })).toBeInTheDocument();
   });

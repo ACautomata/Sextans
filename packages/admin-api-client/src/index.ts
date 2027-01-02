@@ -1,0 +1,142 @@
+import type { components } from "./generated";
+
+export * from "./generated";
+
+export type AdminApiSchemas = components["schemas"];
+export type AdminAccount = AdminApiSchemas["Admin"];
+export type AuditEntry = AdminApiSchemas["AuditEntry"];
+export type AdminErrorResponse = AdminApiSchemas["ErrorResponse"];
+
+export class AdminApiError extends Error {
+  constructor(
+    public status: number,
+    public code: string,
+    message: string,
+    public retryAfter: number | null = null,
+  ) {
+    super(message);
+  }
+}
+
+export interface AdminBootstrapInput {
+  setupToken: string;
+  username: string;
+  password: string;
+  email?: string;
+  displayName?: string;
+}
+
+export interface AdminAuditLogQuery {
+  action?: string;
+  resourceType?: string;
+  resourceId?: string;
+  outcome?: "success" | "denied" | "error";
+  limit?: number;
+  offset?: number;
+}
+
+function parseRetryAfter(value: string | null): number | null {
+  if (!value) return null;
+  const seconds = /^\d+$/.test(value)
+    ? Number(value)
+    : value.endsWith(" GMT")
+      ? Math.ceil((Date.parse(value) - Date.now()) / 1000)
+      : NaN;
+  return Number.isSafeInteger(seconds) && seconds > 0 ? seconds : null;
+}
+
+function readCookie(name: string): string | null {
+  if (typeof document === "undefined") return null;
+  const match = document.cookie.match(new RegExp(`(?:^|; )${name}=([^;]*)`));
+  return match ? decodeURIComponent(match[1]) : null;
+}
+
+async function responseError(response: Response): Promise<AdminApiError> {
+  const payload: Partial<AdminErrorResponse> | null = await response
+    .json()
+    .catch(() => null);
+  return new AdminApiError(
+    response.status,
+    typeof payload?.code === "string" ? payload.code : "INTERNAL",
+    typeof payload?.message === "string" ? payload.message : response.statusText,
+    parseRetryAfter(response.headers.get("Retry-After")),
+  );
+}
+
+/**
+ * Client for the control-plane management API. It authenticates with the
+ * independent `admin_sessionid` cookie, which the browser attaches to
+ * same-origin requests automatically.
+ */
+export class AdminApiClient {
+  constructor(private baseUrl = "") {}
+
+  private async request<T>(path: string, init: RequestInit = {}): Promise<T> {
+    const headers = new Headers(init.headers);
+    if (init.body) headers.set("Content-Type", "application/json");
+    const method = (init.method ?? "GET").toUpperCase();
+    if (!["GET", "HEAD", "OPTIONS"].includes(method)) {
+      const csrf = readCookie("csrftoken");
+      if (csrf) headers.set("X-CSRFToken", csrf);
+    }
+    const response = await fetch(`${this.baseUrl}${path}`, {
+      ...init,
+      headers,
+      credentials: "include",
+    });
+    if (response.status === 204) return undefined as T;
+    if (!response.ok) throw await responseError(response);
+    return response.json().catch(() => ({})) as Promise<T>;
+  }
+
+  async me(): Promise<AdminAccount | null> {
+    const data = await this.request<{ admin: AdminAccount | null }>("/api/admin/me");
+    return data.admin;
+  }
+
+  async login(username: string, password: string): Promise<AdminAccount> {
+    const data = await this.request<{ admin: AdminAccount }>("/api/admin/login", {
+      method: "POST",
+      body: JSON.stringify({ username, password }),
+    });
+    return data.admin;
+  }
+
+  async logout(): Promise<void> {
+    await this.request<void>("/api/admin/logout", { method: "POST" });
+  }
+
+  async bootstrapStatus(): Promise<boolean> {
+    const data = await this.request<{ initialized: boolean }>("/api/admin/bootstrap");
+    return data.initialized;
+  }
+
+  async bootstrap(input: AdminBootstrapInput): Promise<AdminAccount> {
+    const data = await this.request<{ admin: AdminAccount }>("/api/admin/bootstrap", {
+      method: "POST",
+      body: JSON.stringify({
+        setup_token: input.setupToken,
+        username: input.username,
+        password: input.password,
+        email: input.email ?? null,
+        display_name: input.displayName ?? null,
+      }),
+    });
+    return data.admin;
+  }
+
+  async listAuditLogs(query: AdminAuditLogQuery = {}): Promise<AuditEntry[]> {
+    const params = new URLSearchParams();
+    if (query.action) params.set("action", query.action);
+    if (query.resourceType) params.set("resource_type", query.resourceType);
+    if (query.resourceId) params.set("resource_id", query.resourceId);
+    if (query.outcome) params.set("outcome", query.outcome);
+    if (query.limit !== undefined) params.set("limit", String(query.limit));
+    if (query.offset !== undefined) params.set("offset", String(query.offset));
+    const suffix = params.toString() ? `?${params.toString()}` : "";
+    const data = await this.request<{ entries: AuditEntry[] }>(
+      `/api/admin/audit-logs${suffix}`,
+    );
+    return data.entries;
+  }
+}

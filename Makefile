@@ -34,8 +34,8 @@ help:
 	@echo "openui-check           - verify generated OpenUI artifacts are up to date"
 	@echo "openui-build-check     - build the web app and verify production excludes devtools"
 	@echo "openui-build-verify    - verify an existing web build excludes devtools"
-	@echo "api-client             - regenerate packages/api-client from control-plane OpenAPI"
-	@echo "api-client-check       - verify packages/api-client generated client is up to date"
+	@echo "api-client             - regenerate packages/api-client and packages/admin-api-client from control-plane OpenAPI"
+	@echo "api-client-check       - verify generated api clients are up to date"
 	@echo "e2e                    - full Playwright E2E suite (mock control-plane API)"
 	@echo "e2e-smoke              - Playwright smoke E2E subset"
 

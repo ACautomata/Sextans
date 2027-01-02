@@ -274,7 +274,7 @@ class TestIdentitySecurity:
         UserRow.objects.using("default").create(
             tenant=tenant,
             username="legacy",
-            role="admin",
+            role="member",
             password_hash=legacy_hash,
         )
 

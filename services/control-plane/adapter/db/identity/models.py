@@ -48,7 +48,7 @@ class User(models.Model):
         ]
         constraints = [
             models.CheckConstraint(
-                condition=models.Q(role__in=["admin", "member", "viewer"]),
+                condition=models.Q(role__in=["member", "viewer"]),
                 name="user_role_valid",
             ),
             models.UniqueConstraint(Lower("username"), name="user_username_lower_unique"),
@@ -75,3 +75,43 @@ class UserIdentity(models.Model):
                 fields=["provider", "subject"], name="user_identity_provider_subject_unique"
             )
         ]
+
+
+class AdminAccount(models.Model):
+    """Management-portal administrator account, separate from workbench users."""
+
+    id = models.UUIDField(primary_key=True, default=Uuid7.new, editable=False)
+    username = models.TextField()
+    email = models.TextField(null=True, blank=True)
+    password_hash = models.TextField()
+    display_name = models.TextField(null=True)
+    is_active = models.BooleanField(default=True)
+    last_login_at = models.DateTimeField(null=True)
+    failed_login_count = models.IntegerField(default=0)
+    locked_until = models.DateTimeField(null=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        app_label = "identity_db"
+        db_table = "admin_account"
+        indexes = [models.Index(fields=["locked_until"], name="admin_account_locked_until_idx")]
+        constraints = [
+            models.UniqueConstraint(
+                Lower("username"), name="admin_account_username_lower_unique"
+            )
+        ]
+
+
+class AdminSetup(models.Model):
+    """Singleton bootstrap state: setup token and failed-verification lockout."""
+
+    id = models.PositiveSmallIntegerField(primary_key=True, default=1)
+    setup_token = models.TextField(null=True)
+    failed_attempts = models.IntegerField(default=0)
+    locked_until = models.DateTimeField(null=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        app_label = "identity_db"
+        db_table = "admin_setup"

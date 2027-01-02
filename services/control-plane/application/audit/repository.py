@@ -22,6 +22,17 @@ class AuditRepository(Protocol):
         offset: int = 0,
     ) -> list[AuditEntry]: ...
 
+    def list_all(
+        self,
+        *,
+        action: str | None = None,
+        resource_type: str | None = None,
+        resource_id: UUID | None = None,
+        outcome: str | None = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> list[AuditEntry]: ...
+
     def purge_before(self, cutoff: datetime) -> int: ...
 
 

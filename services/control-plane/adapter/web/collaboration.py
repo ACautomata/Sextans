@@ -157,16 +157,11 @@ class InternalTeammateCollectionView(APIView):
         try:
             claims = guard.claims(request)
             scope = guard.scope(claims)
+            if not Session.objects.using("session").filter(
+                id=task_id, tenant_id=scope.tenant_id, user_id=scope.user_id
+            ).exists():
+                raise CollaborationForbidden("task is outside the user scope")
             data = CreateTeammateInput.model_validate(request.data)
-            if scope.role == "admin":
-                owner_id = (
-                    Session.objects.using("session")
-                    .filter(id=task_id)
-                    .values_list("user_id", flat=True)
-                    .first()
-                )
-                if owner_id != scope.user_id:
-                    raise CollaborationForbidden("admin cannot write another user's research task")
             teammate = CreateTeammate(DjangoTeammateRepository()).execute(
                 scope,
                 data,

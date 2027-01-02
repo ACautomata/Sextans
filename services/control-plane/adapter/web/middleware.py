@@ -19,6 +19,7 @@ from sextans.contracts import ErrorCode
 
 from adapter.db.repositories import DjangoAuditRepository, DjangoUserRepository
 from adapter.ratelimit.redis_window import RedisSlidingWindowLimiter
+from adapter.web.admin_session import AdminSessionManager
 from adapter.web.audit import RequestAudit, RequestMetadata
 
 logger = logging.getLogger(__name__)
@@ -157,6 +158,23 @@ class SessionAuthMiddleware:
             LogContext.reset(tokens)
 
 
+class AdminSessionAuthMiddleware:
+    """Layer 3b: resolve the administrator account from the admin_sessionid cookie."""
+
+    def __init__(self, get_response) -> None:
+        self.get_response = get_response
+        self._sessions = AdminSessionManager()
+
+    def __call__(self, request):
+        request.admin_account = None
+        if request.COOKIES.get("admin_sessionid"):
+            try:
+                request.admin_account = self._sessions.resolve(request)
+            except Exception:
+                logger.exception("failed to resolve admin session")
+        return self.get_response(request)
+
+
 class AuthorizationMiddleware:
     """Layer 4: RBAC checks driven by declarative attributes on views.
 
@@ -202,6 +220,19 @@ class AuthorizationMiddleware:
         view_class = self._view_class(match)
         if view_class is None or getattr(view_class, "anonymous_allowed", False):
             return None
+        if getattr(view_class, "admin_view", False):
+            if getattr(view_class, "admin_anonymous_allowed", False):
+                return None
+            if getattr(request, "admin_account", None) is None:
+                return JsonResponse(
+                    {
+                        "code": ErrorCode.UNAUTHENTICATED.value,
+                        "message": "admin authentication required",
+                        "request_id": getattr(request, "request_id", None),
+                    },
+                    status=401,
+                )
+            return None
         user = getattr(request, "user", None)
         if user is None:
             return JsonResponse(
@@ -216,7 +247,7 @@ class AuthorizationMiddleware:
         if required_roles is not None and user.role not in required_roles:
             return self._deny(request, user, "role_not_allowed")
         if request.method not in SAFE_METHODS:
-            write_roles = getattr(view_class, "write_roles", ("admin", "member"))
+            write_roles = getattr(view_class, "write_roles", ("member",))
             if user.role not in write_roles:
                 return self._deny(request, user, "read_only_role")
         return None
@@ -276,8 +307,8 @@ class AuditMiddleware:
 class RateLimitMiddleware:
     """Layer 6: Redis sliding-window limits (login per IP and username, reads/writes per user)."""
 
-    LOGIN_PATHS = ("/api/auth/login", "/api/auth/oidc/callback")
-    LOGIN_USERNAME_PATHS = ("/api/auth/login",)
+    LOGIN_PATHS = ("/api/auth/login", "/api/auth/oidc/callback", "/api/admin/login")
+    LOGIN_USERNAME_PATHS = ("/api/auth/login", "/api/admin/login")
 
     def __init__(self, get_response) -> None:
         self.get_response = get_response
@@ -318,14 +349,14 @@ class RateLimitMiddleware:
                 digest = hashlib.sha256(username.encode("utf-8")).hexdigest()
                 rules.append((RateLimitRule("login_username", limit, window), digest))
             return rules
-        user = getattr(request, "user", None)
-        if user is None:
+        actor = getattr(request, "user", None) or getattr(request, "admin_account", None)
+        if actor is None:
             return []
         if request.method in SAFE_METHODS:
             limit, window = settings.RATE_LIMIT_READ
-            return [(RateLimitRule("read", limit, window), str(user.id))]
+            return [(RateLimitRule("read", limit, window), str(actor.id))]
         limit, window = settings.RATE_LIMIT_WRITE
-        return [(RateLimitRule("write", limit, window), str(user.id))]
+        return [(RateLimitRule("write", limit, window), str(actor.id))]
 
     def __call__(self, request):
         for rule, key in self._rules(request):

@@ -23,7 +23,7 @@ export function TopBar({
   const readOnlyReason = access.reason === "viewer"
     ? "查看者只读，可浏览任务与证据"
     : access.reason === "not_owner"
-      ? "仅任务所有者可操作，管理员只读查看"
+      ? "仅任务所有者可操作"
       : writeAccessReason(access);
   return (
     <header className="topbar">
