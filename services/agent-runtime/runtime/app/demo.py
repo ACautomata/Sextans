@@ -7,6 +7,8 @@ from typing import Any
 from langchain_core.messages import AIMessage
 from langchain_core.runnables.config import var_child_runnable_config
 
+from runtime.app.memory import names
+
 ToolFn = Callable[[dict[str, Any]], Any]
 
 DEMO_SCRIPTS = (
@@ -369,7 +371,7 @@ class DemoScriptLibrary:
             if not session_id or reference is None:
                 raise ValueError("delivery demo requires a persisted current-session raw record")
             name, args, call_id = (
-                "memory_write",
+                names.MEMORY_WRITE,
                 {
                     "key": "goal/delivery-recovery",
                     "kind": "goal",
@@ -409,7 +411,7 @@ class DemoScriptLibrary:
             if not session_id or reference is None:
                 raise ValueError("delivery demo requires a persisted current-session raw record")
             name, args, call_id = (
-                "memory_write",
+                names.MEMORY_WRITE,
                 {
                     "key": "note/issue-124-input",
                     "kind": "note",
@@ -475,7 +477,7 @@ class DemoScriptLibrary:
             if suggestion_id is None:
                 raise ValueError("delivery demo requires a persisted memory suggestion identity")
             name, args, call_id = (
-                "memory_index_ignore",
+                names.MEMORY_INDEX_IGNORE,
                 {"suggestion_id": suggestion_id},
                 "declaration-decision",
             )

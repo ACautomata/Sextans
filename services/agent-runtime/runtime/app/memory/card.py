@@ -4,23 +4,25 @@ import hashlib
 import json
 from dataclasses import dataclass, field
 from datetime import datetime
-from enum import StrEnum
 from typing import Any
 from uuid import UUID
 
 from sextans.common import Uuid7
+from sextans.contracts import MemoryCardKind, MemoryCardState
 
 from runtime.app.memory.errors import MemoryInvalidInput
 
+# The card kind set and state enum come from the shared contracts; the L0
+# ordering is the runtime-owned presentation order over that single set.
 L0_KIND_ORDER: tuple[str, ...] = (
-    "goal",
-    "hotspot",
-    "hypothesis",
-    "question",
-    "retrieval_manual",
-    "sql_template",
-    "note",
-    "bookmark",
+    MemoryCardKind.GOAL.value,
+    MemoryCardKind.HOTSPOT.value,
+    MemoryCardKind.HYPOTHESIS.value,
+    MemoryCardKind.QUESTION.value,
+    MemoryCardKind.RETRIEVAL_MANUAL.value,
+    MemoryCardKind.SQL_TEMPLATE.value,
+    MemoryCardKind.NOTE.value,
+    MemoryCardKind.BOOKMARK.value,
 )
 
 CARD_EVENT_WRITTEN = "memory.card.written"
@@ -33,35 +35,6 @@ MAX_TAGS = 50
 MAX_TAG_CHARS = 64
 MAX_IDEMPOTENCY_KEY_CHARS = 200
 CARD_PROVENANCE = "agent_summary"
-
-
-class MemoryCardKind(StrEnum):
-    GOAL = "goal"
-    HOTSPOT = "hotspot"
-    HYPOTHESIS = "hypothesis"
-    QUESTION = "question"
-    RETRIEVAL_MANUAL = "retrieval_manual"
-    SQL_TEMPLATE = "sql_template"
-    NOTE = "note"
-    BOOKMARK = "bookmark"
-
-    @classmethod
-    def parse(cls, value: Any) -> MemoryCardKind:
-        if isinstance(value, cls):
-            return value
-        if not isinstance(value, str) or value not in L0_KIND_ORDER:
-            raise MemoryInvalidInput(
-                "kind 必须是 goal/hotspot/hypothesis/question/retrieval_manual/"
-                "sql_template/note/bookmark 之一",
-                details={"kind": str(value)},
-            )
-        return cls(value)
-
-
-class MemoryCardState(StrEnum):
-    ACTIVE = "active"
-    SUPERSEDED = "superseded"
-    TOMBSTONED = "tombstoned"
 
 
 @dataclass(frozen=True)
@@ -89,7 +62,7 @@ class MemoryCardDraft:
         idempotency_key: Any = None,
     ) -> MemoryCardDraft:
         normalized_key = cls._parse_key(key)
-        normalized_kind = MemoryCardKind.parse(kind)
+        normalized_kind = cls._parse_kind(kind)
         normalized_value = cls._parse_value(value)
         normalized_refs = cls._parse_refs(refs)
         normalized_tags = cls._parse_tags(tags)
@@ -115,6 +88,17 @@ class MemoryCardDraft:
         if len(key) > MAX_KEY_CHARS or "\x00" in key:
             raise MemoryInvalidInput(f"key 长度不能超过 {MAX_KEY_CHARS} 个字符")
         return key
+
+    @staticmethod
+    def _parse_kind(kind: Any) -> MemoryCardKind:
+        if isinstance(kind, MemoryCardKind):
+            return kind
+        if not isinstance(kind, str) or kind not in L0_KIND_ORDER:
+            raise MemoryInvalidInput(
+                "kind 必须是 " + "/".join(L0_KIND_ORDER) + " 之一",
+                details={"kind": str(kind)},
+            )
+        return MemoryCardKind(kind)
 
     @staticmethod
     def _parse_value(value: Any) -> str:
@@ -317,6 +301,11 @@ class MemoryCard:
     @property
     def is_tombstoned(self) -> bool:
         return self.state is MemoryCardState.TOMBSTONED
+
+    @property
+    def l0_order(self) -> tuple[int, str]:
+        """L0 injection order: fixed kind order first, then the card key."""
+        return (L0_KIND_ORDER.index(self.kind.value), self.key)
 
     def to_dict(self) -> dict[str, Any]:
         return {

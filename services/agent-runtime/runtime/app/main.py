@@ -64,6 +64,7 @@ from runtime.app.graph import ReActGraph
 from runtime.app.interface_library import InterfaceLibrary
 from runtime.app.llm import LangChainChatModel, ScriptedToolModel
 from runtime.app.mcp import McpToolClient, McpToolRegistry
+from runtime.app.memory import names
 from runtime.app.memory.errors import MemoryForbidden
 from runtime.app.memory.migrations import PostgresMemoryMigrator
 from runtime.app.memory.panel import MemoryCardPanel
@@ -590,11 +591,11 @@ class RuntimeApplication:
                     ) for name in GOAL_TOOLS if name != "get_goal"
                 },
                 **mcp_registry.invokers(),
-                "memory_search": MemorySearchTool(memory),
-                "memory_read": MemoryReadTool(memory),
-                "memory_query": MemoryQueryTool(memory),
-                "memory_write": MemoryWriteTool(memory),
-                "memory_forget": MemoryForgetTool(memory),
+                names.MEMORY_SEARCH: MemorySearchTool(memory),
+                names.MEMORY_READ: MemoryReadTool(memory),
+                names.MEMORY_QUERY: MemoryQueryTool(memory),
+                names.MEMORY_WRITE: MemoryWriteTool(memory),
+                names.MEMORY_FORGET: MemoryForgetTool(memory),
                 "generate_interface": GenerateInterfaceTool(),
                 "Bash": SandboxBashInvoker(sandbox_service),
                 **({"compute_properties": demo_operation} if script == "async_demo" else {}),

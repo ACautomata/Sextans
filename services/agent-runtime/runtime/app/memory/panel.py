@@ -7,7 +7,7 @@ from uuid import UUID
 from sextans.contracts import MemoryCardListOutput, MemoryCardView
 
 from runtime.app.memory.authorization import TaskAccessReader
-from runtime.app.memory.card import L0_KIND_ORDER, MemoryCard
+from runtime.app.memory.card import MemoryCard
 from runtime.app.memory.errors import MemoryForbidden
 from runtime.app.memory.repository import MemoryCardRepository
 
@@ -30,14 +30,7 @@ class MemoryCardPanel:
         cards = await self._cards.active_cards(
             tenant_id=tenant_id, session_id=session_id
         )
-        ordered = sorted(
-            cards,
-            key=lambda card: (
-                not card.pinned,
-                L0_KIND_ORDER.index(card.kind.value),
-                card.key,
-            ),
-        )
+        ordered = sorted(cards, key=lambda card: (not card.pinned, card.l0_order))
         return MemoryCardListOutput(
             session_id=session_id, cards=[self._view(card) for card in ordered]
         )

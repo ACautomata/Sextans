@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from psycopg_pool import AsyncConnectionPool
@@ -69,9 +70,14 @@ class RuntimeMemory:
         cards = PostgresMemoryCardRepository(pool, tokenizer)
         archive = PostgresMemoryArchiveRepository(archive_pool, tokenizer)
         l0 = MemoryL0Layout(max_tokens=l0_max_tokens)
-        retrieval = MemoryRetrievalService(archive, cards, access, tokenizer)
+        retrieval = MemoryRetrievalService(archive, cards, access, policy, tokenizer)
         ledger = MemoryLedgerService(
-            cards, access, l0, clock if clock is not None else SystemClock(), tokenizer
+            cards,
+            access,
+            policy,
+            l0,
+            clock if clock is not None else SystemClock(),
+            tokenizer,
         )
         query = MemoryQueryService(PostgresMemorySqlQuery(pool), access)
         return cls(
@@ -83,31 +89,29 @@ class RuntimeMemory:
         )
 
     async def search(self, context: ToolContext, args: dict[str, Any]) -> dict[str, Any]:
-        try:
-            return await self._retrieval.search(context, args)
-        except MemoryError as exc:
-            return exc.payload()
+        return await self._guard(self._retrieval.search, context, args)
 
     async def read(self, context: ToolContext, args: dict[str, Any]) -> dict[str, Any]:
-        try:
-            return await self._retrieval.read(context, args)
-        except MemoryError as exc:
-            return exc.payload()
+        return await self._guard(self._retrieval.read, context, args)
 
     async def query(self, context: ToolContext, args: dict[str, Any]) -> dict[str, Any]:
-        try:
-            return await self._query.query(context, args)
-        except MemoryError as exc:
-            return exc.payload()
+        return await self._guard(self._query.query, context, args)
 
     async def write(self, context: ToolContext, args: dict[str, Any]) -> dict[str, Any]:
-        try:
-            return await self._ledger.write(context, args)
-        except MemoryError as exc:
-            return exc.payload()
+        return await self._guard(self._ledger.write, context, args)
 
     async def forget(self, context: ToolContext, args: dict[str, Any]) -> dict[str, Any]:
+        return await self._guard(self._ledger.forget, context, args)
+
+    @staticmethod
+    async def _guard(
+        operation: Callable[
+            [ToolContext, dict[str, Any]], Awaitable[dict[str, Any]]
+        ],
+        context: ToolContext,
+        args: dict[str, Any],
+    ) -> dict[str, Any]:
         try:
-            return await self._ledger.forget(context, args)
+            return await operation(context, args)
         except MemoryError as exc:
             return exc.payload()

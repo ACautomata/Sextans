@@ -6,6 +6,7 @@ from uuid import UUID
 
 from sextans.contracts import ActorKind
 
+from runtime.app.memory import names
 from runtime.app.memory.card import MemoryCard
 from runtime.app.memory.errors import (
     MemoryForbidden,
@@ -17,11 +18,11 @@ from runtime.app.memory.records import ActorRecordFilter, ArchiveRecord, Archive
 from runtime.app.tools import ToolContext
 
 MEMORY_TOOL_CAPABILITIES: dict[str, str] = {
-    "memory_search": "read",
-    "memory_read": "read",
-    "memory_query": "read",
-    "memory_write": "write",
-    "memory_forget": "write",
+    names.MEMORY_SEARCH: "read",
+    names.MEMORY_READ: "read",
+    names.MEMORY_QUERY: "read",
+    names.MEMORY_WRITE: "write",
+    names.MEMORY_FORGET: "write",
 }
 
 
@@ -264,13 +265,3 @@ class MemoryAccess:
             card_filter=self._policy.card_scope(actor),
         )
 
-    def authorize_record(self, grant: MemoryGrant, record: ArchiveRecord) -> None:
-        self._policy.authorize_record(grant, record)
-
-    def authorize_reference(
-        self, grant: MemoryGrant, reference: ArchiveRecordReference
-    ) -> None:
-        self._policy.authorize_reference(grant, reference)
-
-    def can_see_card(self, grant: MemoryGrant, card: MemoryCard) -> bool:
-        return self._policy.can_see_card(grant.actor, card)

@@ -7,12 +7,7 @@ from typing import Any, Protocol
 from uuid import UUID
 
 from runtime.app.context import ContextBudget
-from runtime.app.memory.card import (
-    CARD_PROVENANCE,
-    L0_KIND_ORDER,
-    MemoryCard,
-    MemoryCardState,
-)
+from runtime.app.memory.card import CARD_PROVENANCE, MemoryCard, MemoryCardState
 from runtime.app.memory.errors import MemoryInvalidInput, MemoryPinnedBudgetExceeded
 from runtime.app.memory.repository import MemoryCardRepository
 
@@ -44,13 +39,12 @@ class MemoryL0Layout:
         return self._max_tokens
 
     def ordered(self, cards: Sequence[MemoryCard]) -> list[MemoryCard]:
-        order = {kind: index for index, kind in enumerate(L0_KIND_ORDER)}
         selected = [
             card
             for card in cards
             if card.pinned and card.state is MemoryCardState.ACTIVE
         ]
-        return sorted(selected, key=lambda card: (order[card.kind.value], card.key))
+        return sorted(selected, key=lambda card: card.l0_order)
 
     def snapshot_sha256(self, cards: Sequence[MemoryCard]) -> str:
         ordered = self.ordered(cards)
