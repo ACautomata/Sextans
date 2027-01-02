@@ -20,8 +20,8 @@ class SessionReplayEventPublisher:
     reconnects can replay it with ``Last-Event-ID``.
     """
 
-    MAXLEN = 1000
-    TTL_SECONDS = 3600
+    MAXLEN = SessionEventStream.REPLAY_MAXLEN
+    TTL_SECONDS = SessionEventStream.REPLAY_TTL_SECONDS
 
     def __init__(self, client: redis.Redis | None = None) -> None:
         self._redis = client or redis.Redis.from_url(settings.REDIS_URL, decode_responses=True)

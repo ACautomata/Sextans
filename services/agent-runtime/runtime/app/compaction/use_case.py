@@ -33,6 +33,7 @@ from runtime.app.compaction.ports import (
 )
 from runtime.app.compaction.repository import ProjectionRepository
 from runtime.app.compaction.settings import (
+    DEFAULT_FRACTION_LABEL,
     DEFAULT_TAIL_FRACTION,
     DEFAULT_TRIGGER_FRACTION,
     UserCompactionSettings,
@@ -346,9 +347,9 @@ class ContextCompactor:
             )
         except CompactionConfigError as exc:
             logger.warning(
-                "compaction settings for user %s are invalid, falling back to defaults "
-                "0.70/0.20: %s",
+                "compaction settings for user %s are invalid, falling back to defaults %s: %s",
                 state.get("user_id"),
+                DEFAULT_FRACTION_LABEL,
                 exc,
             )
             return replace(
@@ -370,9 +371,9 @@ class ContextCompactor:
             )
         except Exception as exc:
             logger.warning(
-                "compaction settings read failed for user %s, falling back to defaults "
-                "0.70/0.20: %s",
+                "compaction settings read failed for user %s, falling back to defaults %s: %s",
                 state.get("user_id"),
+                DEFAULT_FRACTION_LABEL,
                 exc,
             )
             return UserCompactionSettings.default()

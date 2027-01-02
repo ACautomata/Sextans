@@ -10,14 +10,17 @@ from typing import Any
 import httpx
 from sextans.common import InternalToken
 
-from runtime.app.compaction.model import CompactionConfig
+from runtime.app.compaction.model import (
+    DEFAULT_TAIL_FRACTION,
+    DEFAULT_TRIGGER_FRACTION,
+    CompactionConfig,
+)
 
 logger = logging.getLogger(__name__)
 
 DEFAULT_SETTINGS_CACHE_TTL_SECONDS = 5.0
 DEFAULT_SETTINGS_TIMEOUT_SECONDS = 2.0
-DEFAULT_TRIGGER_FRACTION = 0.70
-DEFAULT_TAIL_FRACTION = 0.20
+DEFAULT_FRACTION_LABEL = f"{DEFAULT_TRIGGER_FRACTION:.2f}/{DEFAULT_TAIL_FRACTION:.2f}"
 
 
 class CompactionSettingsPayloadError(ValueError):
@@ -129,8 +132,8 @@ class HttpCompactionSettingsClient:
     ) -> UserCompactionSettings | None:
         if not tenant_id or not user_id:
             logger.warning(
-                "compaction settings request missing identity, falling back to defaults "
-                "0.70/0.20"
+                "compaction settings request missing identity, falling back to defaults %s",
+                DEFAULT_FRACTION_LABEL,
             )
             return None
         token = InternalToken.issue(
@@ -155,9 +158,9 @@ class HttpCompactionSettingsClient:
             return UserCompactionSettings.from_envelope(response.json())
         except (httpx.HTTPError, ValueError) as exc:
             logger.warning(
-                "compaction settings read failed for user %s, falling back to defaults "
-                "0.70/0.20: %s",
+                "compaction settings read failed for user %s, falling back to defaults %s: %s",
                 user_id,
+                DEFAULT_FRACTION_LABEL,
                 exc,
             )
             return None
