@@ -268,12 +268,12 @@ BEGIN
 END $$;
 """
 
-AUTHORITATIVE_READ_GRANTS_SQL = """
+RUNTIME_SESSION_READ_GRANT_SQL = """
 DO $$
 BEGIN
     IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'agent_runtime') THEN
         GRANT USAGE ON SCHEMA session TO agent_runtime;
-        GRANT SELECT ON session.tool_call, session.artifact, session.session TO agent_runtime;
+        GRANT SELECT ON session.session TO agent_runtime;
     END IF;
 END $$;
 """
@@ -879,5 +879,5 @@ class Migration(migrations.Migration):
             RAW_ARCHIVE_SEARCH_TRGM_SQL, reverse_sql=RAW_ARCHIVE_SEARCH_TRGM_REVERSE_SQL
         ),
         migrations.RunSQL(RUNTIME_LEAST_PRIVILEGE_GRANTS_SQL, reverse_sql=migrations.RunSQL.noop),
-        migrations.RunSQL(AUTHORITATIVE_READ_GRANTS_SQL, reverse_sql=migrations.RunSQL.noop),
+        migrations.RunSQL(RUNTIME_SESSION_READ_GRANT_SQL, reverse_sql=migrations.RunSQL.noop),
     ]

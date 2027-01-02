@@ -55,23 +55,21 @@ class TestIssue124ArchiveDelivery:
         assert "grant select, insert on session.raw_archive_record" in sql
         assert "grant usage on schema session" in sql
 
-    def test_runtime_role_can_read_authoritative_lookup_tables(self) -> None:
+    def test_runtime_role_reads_only_session_ownership_from_session_schema(self) -> None:
         def normalized(path: str) -> str:
             return " ".join((ROOT / path).read_text().split())
 
         sql = normalized("deploy/compose/initdb/02-runtime-least-privilege.sql")
-        assert (
-            "GRANT SELECT ON session.tool_call, session.artifact, session.session "
-            "TO agent_runtime" in sql
-        )
+        assert "GRANT SELECT ON session.session TO agent_runtime" in sql
+        assert "session.tool_call" not in sql
+        assert "session.artifact" not in sql
         session_migration = normalized(
             "services/control-plane/adapter/db/session/migrations/"
             "0001_initial.py"
         )
-        assert (
-            "GRANT SELECT ON session.tool_call, session.artifact, session.session "
-            "TO agent_runtime" in session_migration
-        )
+        assert "GRANT SELECT ON session.session TO agent_runtime" in session_migration
+        assert "GRANT SELECT ON session.tool_call" not in session_migration
+        assert "session.artifact TO agent_runtime" not in session_migration
 
     def test_archive_health_is_a_readiness_check_not_liveness_only(self) -> None:
         compose = yaml.safe_load((ROOT / "docker-compose.yml").read_text())
