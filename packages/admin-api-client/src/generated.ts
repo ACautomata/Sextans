@@ -16,6 +16,12 @@ export interface paths {
     get: operations["api_admin_documents_retrieve"];
     post: operations["api_admin_documents_create"];
   };
+  "/api/admin/documents/{document_id}/retry": {
+    post: operations["api_admin_documents_retry_create"];
+  };
+  "/api/admin/documents/{document_id}/unpublish": {
+    post: operations["api_admin_documents_unpublish_create"];
+  };
   "/api/admin/login": {
     post: operations["api_admin_login_create"];
   };
@@ -72,6 +78,12 @@ export interface components {
       title: string;
       updated_at: string | null;
       version: number;
+    };
+    "AdminDocumentActionRequest": {
+      tenant_id: string;
+    };
+    "AdminDocumentEnvelope": {
+      document: components["schemas"]["AdminDocument"];
     };
     "AdminDocumentStatusEnum": "pending" | "parsed" | "indexed" | "failed" | "archived";
     "AdminDocumentsEnvelope": {
@@ -282,6 +294,88 @@ export interface operations {
         };
       };
       404: {
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      503: {
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+    };
+  };
+  "api_admin_documents_retry_create": {
+    parameters: {
+      path: {
+        document_id: string;
+      };
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["AdminDocumentActionRequest"];
+        "application/x-www-form-urlencoded": components["schemas"]["AdminDocumentActionRequest"];
+        "multipart/form-data": components["schemas"]["AdminDocumentActionRequest"];
+      };
+    };
+    responses: {
+      200: {
+        content: {
+          "application/json": components["schemas"]["AdminDocumentEnvelope"];
+        };
+      };
+      400: {
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      404: {
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      409: {
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      503: {
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+    };
+  };
+  "api_admin_documents_unpublish_create": {
+    parameters: {
+      path: {
+        document_id: string;
+      };
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["AdminDocumentActionRequest"];
+        "application/x-www-form-urlencoded": components["schemas"]["AdminDocumentActionRequest"];
+        "multipart/form-data": components["schemas"]["AdminDocumentActionRequest"];
+      };
+    };
+    responses: {
+      200: {
+        content: {
+          "application/json": components["schemas"]["AdminDocumentEnvelope"];
+        };
+      };
+      400: {
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      404: {
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      409: {
         content: {
           "application/json": components["schemas"]["ErrorResponse"];
         };

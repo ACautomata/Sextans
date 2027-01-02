@@ -6,6 +6,7 @@ from application.audit.model import AuditAction
 from application.ingestion.model import (
     CorpusSelection,
     DocumentFormatPolicy,
+    DocumentSummary,
     DocumentUpload,
     IngestionReceipt,
     InvalidEnterpriseDocument,
@@ -15,7 +16,9 @@ from application.ingestion.use_case import (
     ListActiveTenants,
     ListEnterpriseCorpora,
     ListEnterpriseDocuments,
+    RetryEnterpriseDocument,
     TenantOwnership,
+    UnpublishEnterpriseDocument,
 )
 from django.conf import settings
 from drf_spectacular.utils import OpenApiParameter, extend_schema
@@ -32,6 +35,8 @@ from adapter.web.auth import CsrfEnforcer
 from adapter.web.errors import ApiErrorResponse
 from adapter.web.schemas import (
     AdminCorporaEnvelopeSerializer,
+    AdminDocumentActionRequestSerializer,
+    AdminDocumentEnvelopeSerializer,
     AdminDocumentsEnvelopeSerializer,
     AdminIngestionEnvelopeSerializer,
     AdminIngestionRequestSerializer,
@@ -245,3 +250,113 @@ class AdminDocumentsView(APIView):
                 ],
             },
         )
+
+
+class AdminDocumentAudit:
+    """Records document-management audit entries for the admin portal."""
+
+    def __init__(self, request) -> None:
+        self._request = request
+
+    def record(
+        self,
+        *,
+        tenant_id: UUID,
+        actor_id: UUID,
+        action: AuditAction,
+        document: DocumentSummary,
+    ) -> None:
+        request_audit = RequestAudit.of(self._request)
+        if request_audit is None:
+            return
+        request_audit.record(
+            tenant_id=tenant_id,
+            actor_id=actor_id,
+            action=action,
+            resource_type="document",
+            resource_id=document.document_id,
+            detail={
+                "corpus_id": str(document.corpus_id),
+                "document_id": str(document.document_id),
+                "filename": document.filename,
+                "status": document.status,
+            },
+        )
+
+
+class AdminDocumentRetryView(APIView):
+    """Re-enqueues a failed enterprise document for indexing."""
+
+    admin_view = True
+    authentication_classes = []
+    permission_classes = [AllowAny]
+
+    @extend_schema(
+        request=AdminDocumentActionRequestSerializer,
+        responses={
+            200: AdminDocumentEnvelopeSerializer,
+            400: ErrorResponseSerializer,
+            404: ErrorResponseSerializer,
+            409: ErrorResponseSerializer,
+            503: ErrorResponseSerializer,
+        },
+    )
+    def post(self, request, document_id: UUID):
+        CsrfEnforcer.enforce(request)
+        reader = AdminRequestReader()
+        tenant_id = reader.data_uuid(request.data, "tenant_id")
+        actor_id = request.admin_account.id
+        document = RetryEnterpriseDocument(
+            TenantOwnership(DjangoTenantDirectory()), HttpKnowledgeIngestionGateway()
+        ).execute(
+            tenant_id,
+            document_id,
+            request_id=reader.request_id(request),
+            actor_id=actor_id,
+        )
+        AdminDocumentAudit(request).record(
+            tenant_id=tenant_id,
+            actor_id=actor_id,
+            action=AuditAction.DOCUMENT_RETRIED,
+            document=document,
+        )
+        return Response({"document": ApiSerializer.document_summary(document)})
+
+
+class AdminDocumentUnpublishView(APIView):
+    """Takes an enterprise document off the shelf so it no longer joins retrieval."""
+
+    admin_view = True
+    authentication_classes = []
+    permission_classes = [AllowAny]
+
+    @extend_schema(
+        request=AdminDocumentActionRequestSerializer,
+        responses={
+            200: AdminDocumentEnvelopeSerializer,
+            400: ErrorResponseSerializer,
+            404: ErrorResponseSerializer,
+            409: ErrorResponseSerializer,
+            503: ErrorResponseSerializer,
+        },
+    )
+    def post(self, request, document_id: UUID):
+        CsrfEnforcer.enforce(request)
+        reader = AdminRequestReader()
+        tenant_id = reader.data_uuid(request.data, "tenant_id")
+        actor_id = request.admin_account.id
+        document = UnpublishEnterpriseDocument(
+            TenantOwnership(DjangoTenantDirectory()), HttpKnowledgeIngestionGateway()
+        ).execute(
+            tenant_id,
+            document_id,
+            request_id=reader.request_id(request),
+            actor_id=actor_id,
+        )
+        AdminDocumentAudit(request).record(
+            tenant_id=tenant_id,
+            actor_id=actor_id,
+            action=AuditAction.DOCUMENT_UNPUBLISHED,
+            document=document,
+        )
+        return Response({"document": ApiSerializer.document_summary(document)})

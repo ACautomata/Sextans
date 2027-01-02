@@ -41,3 +41,11 @@ class KnowledgeIngestionGateway(Protocol):
         request_id: str,
         actor_id: UUID,
     ) -> IngestionReceipt: ...
+
+    def retry_document(
+        self, tenant_id: UUID, document_id: UUID, *, request_id: str, actor_id: UUID
+    ) -> DocumentSummary: ...
+
+    def unpublish_document(
+        self, tenant_id: UUID, document_id: UUID, *, request_id: str, actor_id: UUID
+    ) -> DocumentSummary: ...

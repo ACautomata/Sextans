@@ -51,6 +51,8 @@ class AuditAction(StrEnum):
     PERMISSION_DENIED = "permission.denied"
     ADMIN_AUDIT_VIEWED = "admin.audit_viewed"
     DOCUMENT_INGESTED = "admin.document_ingested"
+    DOCUMENT_RETRIED = "admin.document_retried"
+    DOCUMENT_UNPUBLISHED = "admin.document_unpublished"
 
 
 @dataclass(frozen=True)
