@@ -10,7 +10,11 @@ from application.collaboration.model import (
     CollaborationScope,
     Teammate,
 )
-from application.collaboration.repository import CancelTeammateRepository, TeammateRepository
+from application.collaboration.repository import (
+    CancelTeammateRepository,
+    GoalTeammateRepository,
+    TeammateRepository,
+)
 
 
 class CreateTeammate:
@@ -56,3 +60,20 @@ class CancelTeammate:
         if scope.role not in {"admin", "member"}:
             raise CollaborationForbidden("a viewer cannot cancel teammates")
         return self._teammates.cancel(scope, teammate_id, datetime.now(UTC))
+
+
+class RetireGoalTeammates:
+    """A goal reaching a terminal state ends every teammate it still owns."""
+
+    def __init__(self, teammates: GoalTeammateRepository) -> None:
+        self._teammates = teammates
+
+    def execute(self, goal_id: UUID, now: datetime) -> int:
+        retired = 0
+        for teammate in self._teammates.for_goal(goal_id):
+            ended = teammate.retire(now)
+            if ended == teammate:
+                continue
+            self._teammates.save_retirement(goal_id, ended, now)
+            retired += 1
+        return retired
