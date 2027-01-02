@@ -2,7 +2,7 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   ApiClient,
-  HotNote,
+  MemoryCard,
   RawArchiveRecord,
   RawArchiveStatus,
   Session,
@@ -91,32 +91,31 @@ async function openWorkspace(overrides: Partial<ApiClient> = {}) {
   return { ...view, emit };
 }
 
-const hotNote: HotNote = {
-  ok: true,
-  schema_version: "1",
-  session_id: "s1",
-  version: 3,
-  note: {
-    revision_id: "rev-3",
-    version: 3,
+const memoryCards: MemoryCard[] = [
+  {
+    card_id: "c1",
     tenant_id: "t1",
     session_id: "s1",
-    author_id: "u1",
-    previous_sha256: null,
-    provenance: "agent_summary",
-    schema_version: "1",
-    content: {
-      goal: "固定热点目标",
-      hotspots: ["固定热点"],
-      hypotheses: ["固定假设"],
-      retrieval_manual: "固定手册",
-      source_refs: ["raw-1"],
-      unresolved_questions: ["固定未决问题"],
-    },
-    content_sha256: "hash",
+    key: "goal/main",
+    version: 3,
+    kind: "goal",
+    value: "固定记忆卡片摘要",
+    refs: ["raw-1"],
+    tags: ["固定标签"],
+    pinned: true,
+    state: "active",
+    superseded_by: null,
+    valid_to: null,
+    idempotency_key: null,
+    author_user_id: "u1",
+    actor_kind: "main_assistant",
+    actor_id: "main",
+    actor_role: "member",
+    content_sha256: "a".repeat(64),
     created_at: "2026-01-01T00:00:00Z",
+    provenance: "agent_summary",
   },
-};
+];
 
 const board: TeamBoard = {
   tasks: [
@@ -224,10 +223,10 @@ afterEach(() => {
 describe("Native regions are independent of generated interface rendering (#177)", () => {
   it("never mounts live non-message interfaces so native regions never depend on their renderer", async () => {
     const { emit } = await openWorkspace({
-      getHotNote: vi.fn().mockResolvedValue(hotNote),
+      listMemoryCards: vi.fn().mockResolvedValue(memoryCards),
       getTeamBoard: vi.fn().mockResolvedValue(board),
     });
-    expect(await screen.findByText("固定热点目标")).toBeVisible();
+    expect(await screen.findByText("固定记忆卡片摘要")).toBeVisible();
     rendererMock.mockClear();
 
     await act(async () => {
@@ -240,7 +239,7 @@ describe("Native regions are independent of generated interface rendering (#177)
     expect(screen.queryByText("实时热点界面")).not.toBeInTheDocument();
     expect(screen.queryByText("实时看板界面")).not.toBeInTheDocument();
     expect(screen.queryByText("实时审核界面")).not.toBeInTheDocument();
-    expect(screen.getByText("固定热点目标")).toBeVisible();
+    expect(screen.getByText("固定记忆卡片摘要")).toBeVisible();
     const team = screen.getByRole("region", { name: "协作者团队" });
     expect(within(team).getByText("核对成膜添加剂独立证据")).toBeVisible();
     expect(within(team).getByText("含硫添加剂更稳定")).toBeVisible();
@@ -264,10 +263,10 @@ describe("Native regions are independent of generated interface rendering (#177)
     ];
     const { container } = await openWorkspace({
       getRawArchive: vi.fn().mockResolvedValue({ status: ARCHIVE_STATUS, records }),
-      getHotNote: vi.fn().mockResolvedValue(hotNote),
+      listMemoryCards: vi.fn().mockResolvedValue(memoryCards),
       getTeamBoard: vi.fn().mockResolvedValue(board),
     });
-    expect(await screen.findByText("固定热点目标")).toBeVisible();
+    expect(await screen.findByText("固定记忆卡片摘要")).toBeVisible();
 
     const hotReplay = await waitFor(() => {
       const block = container.querySelector('[data-legacy-surface-replay="hot_note"]');
@@ -285,10 +284,10 @@ describe("Native regions are independent of generated interface rendering (#177)
       expect(within(boardReplay).getByText(GENERATED_INTERFACE_FALLBACK_TEXT)).toBeVisible(),
     );
 
-    const hotSection = screen.getByRole("region", { name: "热点笔记" });
-    expect(within(hotSection).getByText("固定热点目标")).toBeVisible();
-    expect(within(hotSection).getByText("固定热点")).toBeVisible();
-    expect(within(hotSection).getByText("版本 3")).toBeVisible();
+    const memorySection = screen.getByRole("region", { name: "记忆卡片" });
+    expect(within(memorySection).getByText("固定记忆卡片摘要")).toBeVisible();
+    expect(within(memorySection).getByText("标签：固定标签")).toBeVisible();
+    expect(within(memorySection).getByText("版本 3")).toBeVisible();
 
     const team = screen.getByRole("region", { name: "协作者团队" });
     expect(within(team).getByText("核对成膜添加剂独立证据")).toBeVisible();

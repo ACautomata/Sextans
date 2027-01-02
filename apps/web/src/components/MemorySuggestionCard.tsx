@@ -7,8 +7,8 @@ export function MemorySuggestionCard({ suggestion }: { suggestion: MemorySuggest
       ? "已忽略"
       : "待处理";
   return (
-    <article className="memory-suggestion" data-state={suggestion.state} aria-label="记忆索引建议">
-      <strong>记忆索引建议</strong>
+    <article className="memory-suggestion" data-state={suggestion.state} aria-label="记忆卡片建议">
+      <strong>记忆卡片建议</strong>
       <p>{suggestion.reason}</p>
       <p>{stateLabel}</p>
       {suggestion.tags.length > 0 && <small>标签：{suggestion.tags.join("、")}</small>}

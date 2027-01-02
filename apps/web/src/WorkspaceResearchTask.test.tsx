@@ -72,7 +72,7 @@ describe("Workspace research tasks", () => {
     expect(screen.queryByRole("button", { name: /交接/ })).not.toBeInTheDocument();
     expect(screen.queryByText("交接记录")).not.toBeInTheDocument();
     const context = screen.getByRole("complementary", { name: "上下文面板" });
-    expect(within(context).getByText("热点笔记")).toBeInTheDocument();
+    expect(within(context).getByText("记忆卡片")).toBeInTheDocument();
     expect(within(context).getByText("已启用能力")).toBeInTheDocument();
     expect(within(context).queryByText("交接记录")).not.toBeInTheDocument();
   });

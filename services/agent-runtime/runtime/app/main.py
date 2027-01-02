@@ -159,7 +159,7 @@ class RuntimeApplication:
         self._models = ModelAccess(self._settings)
         self._infrastructure = RuntimeInfrastructure()
         self._projection_rebuilder: ProjectionRebuilder | None = None
-        self._memory_panel: MemoryCardPanel | None = None
+        self.memory_panel: MemoryCardPanel | None = None
         self._execution_runtime = ExecutionRuntime()
         self._operations_runtime = OperationRuntime()
         self._run_registries = RunRegistries(
@@ -238,14 +238,6 @@ class RuntimeApplication:
     @projection_rebuilder.setter
     def projection_rebuilder(self, value: ProjectionRebuilder | None) -> None:
         self._projection_rebuilder = value
-
-    @property
-    def memory_panel(self) -> MemoryCardPanel | None:
-        return self._memory_panel
-
-    @memory_panel.setter
-    def memory_panel(self, value: MemoryCardPanel | None) -> None:
-        self._memory_panel = value
 
     @property
     def _orchestrator(self) -> RunOrchestrator | None:
@@ -747,6 +739,7 @@ class RuntimeApplication:
             await self._run_registries.close()
             await self._infrastructure.close()
             self._projection_rebuilder = None
+            self.memory_panel = None
             self._execution_runtime.clear_orchestrator()
             await self.aclose_llm()
 
@@ -1148,7 +1141,7 @@ class RuntimeApplication:
             parsed_tenant = UUID(tenant_id)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail="invalid session id") from exc
-        panel = self._memory_panel
+        panel = self.memory_panel
         if panel is None:
             raise HTTPException(status_code=503, detail="runtime not ready")
         with LogContext.bound(tenant_id=tenant_id, session_id=session_id):

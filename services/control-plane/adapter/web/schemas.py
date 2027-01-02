@@ -327,76 +327,46 @@ class RawArchiveRecordsEnvelopeSerializer(serializers.Serializer):
     status = RawArchiveStatusSerializer()
 
 
-class HotNoteContentSerializer(serializers.Serializer):
-    goal = serializers.CharField()
-    hotspots = serializers.ListField(child=serializers.CharField())
-    hypotheses = serializers.ListField(child=serializers.CharField())
-    unresolved_questions = serializers.ListField(child=serializers.CharField())
-    retrieval_manual = serializers.CharField()
-    source_refs = serializers.ListField(child=serializers.CharField())
-
-
-class HotNoteRevisionSerializer(serializers.Serializer):
-    schema_version = serializers.CharField()
-    revision_id = serializers.CharField()
-    tenant_id = serializers.CharField()
-    session_id = serializers.CharField()
+class MemoryCardSerializer(serializers.Serializer):
+    card_id = serializers.UUIDField()
+    tenant_id = serializers.UUIDField()
+    session_id = serializers.UUIDField()
+    key = serializers.CharField()
     version = serializers.IntegerField()
-    content = HotNoteContentSerializer()
+    kind = serializers.ChoiceField(
+        choices=[
+            "goal",
+            "hotspot",
+            "hypothesis",
+            "question",
+            "retrieval_manual",
+            "sql_template",
+            "note",
+            "bookmark",
+        ]
+    )
+    value = serializers.CharField(allow_null=True)
+    refs = serializers.ListField(child=serializers.UUIDField())
+    tags = serializers.ListField(child=serializers.CharField())
+    pinned = serializers.BooleanField()
+    state = serializers.ChoiceField(choices=["active", "superseded", "tombstoned"])
+    superseded_by = serializers.UUIDField(allow_null=True)
+    valid_to = serializers.DateTimeField(allow_null=True)
+    idempotency_key = serializers.CharField(allow_null=True)
+    author_user_id = serializers.UUIDField()
+    actor_kind = serializers.CharField()
+    actor_id = serializers.CharField()
+    actor_role = serializers.CharField()
     content_sha256 = serializers.CharField()
-    previous_sha256 = serializers.CharField(allow_null=True)
-    author_id = serializers.CharField()
     created_at = serializers.DateTimeField()
     provenance = serializers.ChoiceField(choices=["agent_summary"])
 
 
-class HotNoteEnvelopeSerializer(serializers.Serializer):
+class MemoryCardListEnvelopeSerializer(serializers.Serializer):
     schema_version = serializers.CharField()
     ok = serializers.BooleanField()
-    session_id = serializers.CharField()
-    version = serializers.IntegerField()
-    note = HotNoteRevisionSerializer(allow_null=True)
-
-
-class HotNoteHistoryEnvelopeSerializer(serializers.Serializer):
-    schema_version = serializers.CharField()
-    ok = serializers.BooleanField()
-    session_id = serializers.CharField()
-    versions = HotNoteRevisionSerializer(many=True)
-
-
-class MemoryIndexReferenceSerializer(serializers.Serializer):
-    record_id = serializers.UUIDField()
-    kind = serializers.CharField()
-    sequence = serializers.IntegerField()
-    sha256 = serializers.CharField()
-    role = serializers.CharField()
-
-
-class MemoryIndexRevisionSerializer(serializers.Serializer):
-    schema_version = serializers.CharField()
-    index_id = serializers.UUIDField()
-    tenant_id = serializers.UUIDField()
     session_id = serializers.UUIDField()
-    version = serializers.IntegerField()
-    idempotency_key = serializers.CharField()
-    reason = serializers.CharField()
-    summary = serializers.CharField()
-    tags = serializers.ListField(child=serializers.CharField())
-    record_refs = MemoryIndexReferenceSerializer(many=True)
-    content_sha256 = serializers.CharField()
-    user_id = serializers.UUIDField()
-    actor_id = serializers.CharField()
-    actor_kind = serializers.CharField()
-    actor_role = serializers.CharField()
-    created_at = serializers.DateTimeField()
-    provenance = serializers.CharField()
-
-
-class MemoryIndexListEnvelopeSerializer(serializers.Serializer):
-    schema_version = serializers.CharField()
-    ok = serializers.BooleanField()
-    indexes = MemoryIndexRevisionSerializer(many=True)
+    cards = MemoryCardSerializer(many=True)
 
 
 class TeammateSerializer(serializers.Serializer):

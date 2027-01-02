@@ -4,9 +4,8 @@ export * from "./generated";
 
 export type ApiSchemas = components["schemas"];
 export type ApiErrorResponse = ApiSchemas["ErrorResponse"];
-export type HotNote = ApiSchemas["HotNoteEnvelope"];
-export type HotNoteRevision = ApiSchemas["HotNoteRevision"];
-export type MemoryIndexRevision = ApiSchemas["MemoryIndexRevision"];
+export type MemoryCard = ApiSchemas["MemoryCard"];
+export type MemoryCardListEnvelope = ApiSchemas["MemoryCardListEnvelope"];
 export type Goal = ApiSchemas["Goal"];
 export type User = ApiSchemas["User"];
 export type Teammate = ApiSchemas["Teammate"];
@@ -124,11 +123,10 @@ export type SSEEventType =
   | "session.status"
   | "error"
   | "run.completed"
-  | "memory.hot_note.updated"
-  | "memory.index.created"
-  | "memory.index.revised"
-  | "memory.index.suggested"
-  | "memory.index.decided"
+  | "memory.card.written"
+  | "memory.card.tombstoned"
+  | "memory.card.suggested"
+  | "memory.card.decided"
   | "mcp.declaration"
   | "operation.started"
   | "operation.waiting"
@@ -431,17 +429,11 @@ export class ApiClient {
     return data.confirmations;
   }
 
-  async listMemoryIndexes(sessionId: string): Promise<MemoryIndexRevision[]> {
-    const data = await this.request<{ indexes: MemoryIndexRevision[] }>(`/api/sessions/${sessionId}/memory-indexes`);
-    return data.indexes;
-  }
-
-  async getHotNote(sessionId: string): Promise<HotNote> {
-    return this.request(`/api/sessions/${sessionId}/hot-note`);
-  }
-
-  async getHotNoteHistory(sessionId: string): Promise<ApiSchemas["HotNoteHistoryEnvelope"]> {
-    return this.request(`/api/sessions/${sessionId}/hot-note/history`);
+  async listMemoryCards(sessionId: string): Promise<MemoryCard[]> {
+    const data = await this.request<MemoryCardListEnvelope>(
+      `/api/sessions/${sessionId}/memory-cards`,
+    );
+    return data.cards;
   }
 
   async listTeammates(sessionId: string): Promise<Teammate[]> {

@@ -41,7 +41,7 @@ class TestDeclarativeEventProjection:
         suggestion_id = uuid4()
         suggestion = SSEEvent(
             id=f"declaration:{suggestion_id}:call-1",
-            type=SSEEventType.MEMORY_INDEX_SUGGESTED,
+            type=SSEEventType.MEMORY_CARD_SUGGESTED,
             session_id=str(task.id),
             created_at=datetime.now(UTC),
             data={
@@ -54,7 +54,7 @@ class TestDeclarativeEventProjection:
                     "causal_id": "run-1",
                     "correlation_id": "call-1",
                     "occurred_at": datetime.now(UTC).isoformat(),
-                    "type": "memory.index.suggested",
+                    "type": "memory.card.suggested",
                     "payload": {
                         "declaration": {"suggestion_id": str(suggestion_id), "reason": "依据"}
                     },
@@ -73,7 +73,7 @@ class TestDeclarativeEventProjection:
 
         events = DjangoEventRepository().events_for_task(task.id)
         assert len(events) == 1
-        assert events[0].type == "memory.index.suggested"
+        assert events[0].type == "memory.card.suggested"
         assert events[0].actor.kind == "main_assistant"
         assert events[0].correlation_id == "call-1"
 
@@ -203,7 +203,7 @@ class TestDeclarativeEventProjection:
             research_task_id=task_id,
             actor_kind="main_assistant",
             actor_id="main",
-            type="memory.index.suggested",
+            type="memory.card.suggested",
             correlation_id="properties-1",
             event_id="declaration:audit-only",
             payload={"declaration": {"suggestion_id": str(uuid4()), "reason": "依据"}},

@@ -85,28 +85,23 @@ describe("ContextPanel archive diagnostics", () => {
 });
 
 describe("ContextPanel provenance and ownership", () => {
-  it("shows hot note ownership, version, revision and original fact links", () => {
+  it("shows memory card ownership, version and original fact links", () => {
     render(
       <ContextPanel
         session={session}
         messages={[]}
-        hotNote={{
-          schema_version: "1", ok: true, session_id: "s1", version: 2,
-          note: {
-            schema_version: "1", revision_id: "rev-2", tenant_id: "t1", session_id: "s1", version: 2,
-            content: {
-              goal: "目标", hotspots: ["热点"], hypotheses: [], unresolved_questions: [],
-              retrieval_manual: "SELECT 1", source_refs: ["r1"],
-            },
-            content_sha256: "a".repeat(64), previous_sha256: null, author_id: "main",
-            created_at: "2026-01-01T00:00:00Z", provenance: "agent_summary",
-          },
-        }}
+        memoryCards={[{
+          card_id: "c1", tenant_id: "t1", session_id: "s1", key: "goal/main", version: 2,
+          kind: "goal", value: "目标", refs: ["r1"], tags: [], pinned: true,
+          state: "active", superseded_by: null, valid_to: null, idempotency_key: null,
+          author_user_id: "u1", actor_kind: "main_assistant", actor_id: "main",
+          actor_role: "member", content_sha256: "a".repeat(64),
+          created_at: "2026-01-01T00:00:00Z", provenance: "agent_summary",
+        }]}
       />,
     );
     expect(screen.getByText("版本 2")).toBeInTheDocument();
-    expect(screen.getByText(/作者：main/)).toBeInTheDocument();
-    expect(screen.getByText(/修订 rev-2/)).toBeInTheDocument();
+    expect(screen.getByText("主助手 main")).toBeInTheDocument();
     const link = screen.getByRole("link", { name: "原始事实 #1" });
     expect(link).toHaveAttribute("href", "/api/sessions/s1/raw-records/r1");
   });

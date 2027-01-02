@@ -68,13 +68,8 @@ urlpatterns = [
         "api/sessions/<uuid:session_id>/confirmations",
         views.SessionPendingConfirmationsView.as_view(),
     ),
-    path("api/sessions/<uuid:session_id>/hot-note", views.SessionHotNoteView.as_view()),
     path(
-        "api/sessions/<uuid:session_id>/hot-note/history",
-        views.SessionHotNoteHistoryView.as_view(),
-    ),
-    path(
-        "api/sessions/<uuid:session_id>/memory-indexes", views.SessionMemoryIndexListView.as_view()
+        "api/sessions/<uuid:session_id>/memory-cards", views.SessionMemoryCardsView.as_view()
     ),
     path(
         "internal/research-tasks/<uuid:session_id>/raw-records/<uuid:record_id>",

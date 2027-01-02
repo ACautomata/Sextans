@@ -110,8 +110,7 @@ export function Workspace({
   const [rawArchiveAnomalies, setRawArchiveAnomalies] = useState<RawArchiveAnomaly[]>([]);
   const [rawArchiveRecords, setRawArchiveRecords] = useState<RawArchiveRecord[] | null>(null);
   const [connectionNotice, setConnectionNotice] = useState<string | null>(null);
-  const [hotNoteError, setHotNoteError] = useState<string | null>(null);
-  const [memoryIndexError, setMemoryIndexError] = useState<string | null>(null);
+  const [memoryCardsError, setMemoryCardsError] = useState<string | null>(null);
   const [teammates, setTeammates] = useState<Teammate[]>([]);
   const [teamBoard, setTeamBoard] = useState<TeamBoard>({ tasks: [], messages: [] });
   const sourceRef = useRef<ReturnType<typeof watchSession> | null>(null);
@@ -138,10 +137,9 @@ export function Workspace({
         tenantId: activeSession?.tenant_id ?? null,
         reviews: stream.reviews,
         artifacts: stream.artifacts,
-        hotNote: stream.hotNote,
+        hotNote: null,
         teamBoard,
         rawArchiveRecords,
-        memoryIndexes: stream.memoryIndexes,
         activities: stream.collaboration.activities,
       }),
     [
@@ -149,8 +147,6 @@ export function Workspace({
       activeSession?.tenant_id,
       stream.reviews,
       stream.artifacts,
-      stream.hotNote,
-      stream.memoryIndexes,
       stream.collaboration.activities,
       teamBoard,
       rawArchiveRecords,
@@ -207,8 +203,7 @@ export function Workspace({
         setRawArchiveAnomalies([]);
         setRawArchiveRecords(null);
         setConnectionNotice(null);
-        setHotNoteError(null);
-        setMemoryIndexError(null);
+        setMemoryCardsError(null);
         setTeammates([]);
         setTeamBoard({ tasks: [], messages: [] });
         setExporting(null);
@@ -247,8 +242,9 @@ export function Workspace({
         ));
         if (data.teammates) setTeammates(data.teammates);
         if (data.board) setTeamBoard(data.board);
-        if (data.hotNote !== undefined) setHotNoteError(data.hotNote === null ? "热点笔记暂不可用" : null);
-        if (data.indexes !== undefined) setMemoryIndexError(data.indexes === null ? "语义索引暂不可用" : null);
+        if (data.memoryCards !== undefined) {
+          setMemoryCardsError(data.memoryCards === null ? "记忆卡片暂不可用" : null);
+        }
         setConfirmationSyncFailed(data.pending === null);
         setStream((current) => hydrateStream(current, session, data));
       };
@@ -864,10 +860,8 @@ export function Workspace({
           rawArchiveError={rawArchiveError}
           rawArchiveAnomalies={rawArchiveAnomalies}
           rawArchiveRecords={rawArchiveRecords}
-          hotNote={stream.hotNote}
-          hotNoteError={hotNoteError}
-          memoryIndexes={stream.memoryIndexes}
-          memoryIndexError={memoryIndexError}
+          memoryCards={stream.memoryCards}
+          memoryCardsError={memoryCardsError}
           teammates={teammates}
           teamBoard={teamBoard}
           legacySurfaceInterfaces={archivedInterfaces}

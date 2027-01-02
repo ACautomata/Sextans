@@ -20,6 +20,7 @@ from sextans.common import InternalToken
 from sextans.contracts import (
     ManualCompactRequest,
     ManualCompactResponse,
+    MemoryCardListOutput,
     RunAccepted,
     RunCancelled,
     RuntimeCancelRequest,
@@ -200,6 +201,38 @@ class HttpAgentRuntimeGateway:
             return ManualCompactResponse.model_validate(response.json())
         except ValueError as exc:
             logger.warning("agent runtime compact returned an invalid response: %s", exc)
+            raise RuntimeUnavailable(str(exc)) from exc
+
+    def list_cards(
+        self, *, tenant_id, user_id, session_id, request_id: str
+    ) -> MemoryCardListOutput:
+        token = InternalToken.issue(
+            secret=self._secret,
+            tenant_id=str(tenant_id),
+            user_id=str(user_id),
+            request_id=request_id,
+            scope="runtime:memory_cards",
+            session_id=str(session_id),
+        )
+        client = self._client if self._client is not None else self.shared_client()
+        try:
+            response = client.get(
+                f"{self._base_url}/internal/sessions/{session_id}/memory-cards",
+                headers={"Authorization": f"Bearer {token}", "X-Request-ID": request_id},
+                timeout=10.0,
+            )
+        except httpx.HTTPError as exc:
+            logger.warning("agent runtime request failed: %s", exc)
+            raise RuntimeUnavailable(str(exc)) from exc
+        if response.status_code >= 500:
+            logger.warning("agent runtime returned %s", response.status_code)
+            raise RuntimeUnavailable(f"agent runtime returned {response.status_code}")
+        if response.status_code >= 400:
+            raise self._client_error(response, self.SESSION_ERRORS)
+        try:
+            return MemoryCardListOutput.model_validate(response.json())
+        except ValueError as exc:
+            logger.warning("agent runtime memory cards returned an invalid response: %s", exc)
             raise RuntimeUnavailable(str(exc)) from exc
 
     def _send(

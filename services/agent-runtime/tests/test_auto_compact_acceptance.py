@@ -1124,13 +1124,8 @@ class TestLongSessionChainAcceptance:
         watch.observe(woken.values["messages"])
         watch.observe((await rig.orchestrator.checkpoint_for(sid)).values["messages"])
 
-        # No implicit memory index and no model.request snapshots in search entries.
+        # No model.request snapshots in search entries.
         async with archive_pool.connection() as conn:
-            cursor = await conn.execute(
-                "SELECT count(*) FROM mcp_memory.memory_index_revision WHERE session_id = %s",
-                (sid,),
-            )
-            index_count_row = await cursor.fetchone()
             cursor = await conn.execute(
                 "SELECT count(*) FROM session.raw_archive_search_entry "
                 "WHERE session_id = ANY(%s) AND kind = 'model.request'",
@@ -1145,7 +1140,6 @@ class TestLongSessionChainAcceptance:
             )
             model_counts = {row[0]: int(row[1]) for row in await cursor.fetchall()}
 
-        assert index_count_row is not None and int(index_count_row[0]) == 0
         assert search_model_req == 0
 
         # 9. Zero extra LLM calls / provider tokens: scripted call count matches archived model I/O.

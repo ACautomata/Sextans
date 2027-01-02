@@ -70,17 +70,11 @@ export interface paths {
   "/api/sessions/{session_id}/goals/{goal_id}/resume": {
     post: operations["api_sessions_goals_resume_create"];
   };
-  "/api/sessions/{session_id}/hot-note": {
-    get: operations["api_sessions_hot_note_retrieve"];
-  };
-  "/api/sessions/{session_id}/hot-note/history": {
-    get: operations["api_sessions_hot_note_history_retrieve"];
-  };
   "/api/sessions/{session_id}/interrupts/{interrupt_id}/resume": {
     post: operations["api_sessions_interrupts_resume_create"];
   };
-  "/api/sessions/{session_id}/memory-indexes": {
-    get: operations["api_sessions_memory_indexes_retrieve"];
+  "/api/sessions/{session_id}/memory-cards": {
+    get: operations["api_sessions_memory_cards_retrieve"];
   };
   "/api/sessions/{session_id}/messages": {
     get: operations["api_sessions_messages_retrieve"];
@@ -281,40 +275,6 @@ export interface components {
     };
     "HistoryCompleteness5ceEnum": "complete" | "not_declared";
     "HistoryCompleteness9fcEnum": "complete" | "limited";
-    "HotNoteContent": {
-      goal: string;
-      hotspots: string[];
-      hypotheses: string[];
-      retrieval_manual: string;
-      source_refs: string[];
-      unresolved_questions: string[];
-    };
-    "HotNoteEnvelope": {
-      note: components["schemas"]["HotNoteRevision"] | null;
-      ok: boolean;
-      schema_version: string;
-      session_id: string;
-      version: number;
-    };
-    "HotNoteHistoryEnvelope": {
-      ok: boolean;
-      schema_version: string;
-      session_id: string;
-      versions: components["schemas"]["HotNoteRevision"][];
-    };
-    "HotNoteRevision": {
-      author_id: string;
-      content: components["schemas"]["HotNoteContent"];
-      content_sha256: string;
-      created_at: string;
-      previous_sha256: string | null;
-      provenance: components["schemas"]["ProvenanceEnum"];
-      revision_id: string;
-      schema_version: string;
-      session_id: string;
-      tenant_id: string;
-      version: number;
-    };
     "IntegrityEnum": "complete" | "limited";
     "InterruptResumeRequest": {
       action: components["schemas"]["ActionEnum"];
@@ -322,7 +282,7 @@ export interface components {
       edits?: Record<string, Record<string, unknown>> | null;
       expected_version?: number;
     };
-    "KindEnum": "research_task";
+    "KindAfeEnum": "research_task";
     "LineageEnvelope": {
       roots: components["schemas"]["LineageNode"][];
     };
@@ -331,7 +291,7 @@ export interface components {
       depth: number;
       history_completeness: components["schemas"]["HistoryCompleteness5ceEnum"];
       id: string;
-      kind: components["schemas"]["KindEnum"];
+      kind: components["schemas"]["KindAfeEnum"];
       parent_session_id: string | null;
       read_only: boolean;
       status: components["schemas"]["StatusBd8Enum"];
@@ -365,36 +325,35 @@ export interface components {
       to_seq: number | null;
       trigger_source: components["schemas"]["TriggerSourceEnum"];
     };
-    "MemoryIndexListEnvelope": {
-      indexes: components["schemas"]["MemoryIndexRevision"][];
-      ok: boolean;
-      schema_version: string;
-    };
-    "MemoryIndexReference": {
-      kind: string;
-      record_id: string;
-      role: string;
-      sequence: number;
-      sha256: string;
-    };
-    "MemoryIndexRevision": {
+    "MemoryCard": {
       actor_id: string;
       actor_kind: string;
       actor_role: string;
+      author_user_id: string;
+      card_id: string;
       content_sha256: string;
       created_at: string;
-      idempotency_key: string;
-      index_id: string;
-      provenance: string;
-      reason: string;
-      record_refs: components["schemas"]["MemoryIndexReference"][];
-      schema_version: string;
+      idempotency_key: string | null;
+      key: string;
+      kind: components["schemas"]["MemoryCardKindEnum"];
+      pinned: boolean;
+      provenance: components["schemas"]["ProvenanceEnum"];
+      refs: string[];
       session_id: string;
-      summary: string;
+      state: components["schemas"]["StateEnum"];
+      superseded_by: string | null;
       tags: string[];
       tenant_id: string;
-      user_id: string;
+      valid_to: string | null;
+      value: string | null;
       version: number;
+    };
+    "MemoryCardKindEnum": "goal" | "hotspot" | "hypothesis" | "question" | "retrieval_manual" | "sql_template" | "note" | "bookmark";
+    "MemoryCardListEnvelope": {
+      cards: components["schemas"]["MemoryCard"][];
+      ok: boolean;
+      schema_version: string;
+      session_id: string;
     };
     "Message": {
       artifact_refs: string[];
@@ -525,7 +484,7 @@ export interface components {
       depth: number;
       history_completeness: components["schemas"]["HistoryCompleteness5ceEnum"];
       id: string;
-      kind: components["schemas"]["KindEnum"];
+      kind: components["schemas"]["KindAfeEnum"];
       last_event_id: string | null;
       last_message_at: string | null;
       parent_session_id: string | null;
@@ -545,6 +504,7 @@ export interface components {
       sessions: components["schemas"]["Session"][];
     };
     "SourceEnum": "raw_runtime" | "historical_checkpoint" | "historical_message";
+    "StateEnum": "active" | "superseded" | "tombstoned";
     "StatusBd8Enum": "initializing" | "initializing_failed" | "active" | "archived";
     "TeamAdjustmentRequest": {
       content: string;
@@ -992,34 +952,6 @@ export interface operations {
       };
     };
   };
-  "api_sessions_hot_note_history_retrieve": {
-    parameters: {
-      path: {
-        session_id: string;
-      };
-    };
-    responses: {
-      200: {
-        content: {
-          "application/json": components["schemas"]["HotNoteHistoryEnvelope"];
-        };
-      };
-    };
-  };
-  "api_sessions_hot_note_retrieve": {
-    parameters: {
-      path: {
-        session_id: string;
-      };
-    };
-    responses: {
-      200: {
-        content: {
-          "application/json": components["schemas"]["HotNoteEnvelope"];
-        };
-      };
-    };
-  };
   "api_sessions_interrupts_resume_create": {
     parameters: {
       path: {
@@ -1056,7 +988,7 @@ export interface operations {
       };
     };
   };
-  "api_sessions_memory_indexes_retrieve": {
+  "api_sessions_memory_cards_retrieve": {
     parameters: {
       path: {
         session_id: string;
@@ -1065,7 +997,7 @@ export interface operations {
     responses: {
       200: {
         content: {
-          "application/json": components["schemas"]["MemoryIndexListEnvelope"];
+          "application/json": components["schemas"]["MemoryCardListEnvelope"];
         };
       };
     };

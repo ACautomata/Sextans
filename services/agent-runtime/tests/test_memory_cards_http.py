@@ -91,6 +91,9 @@ class MemoryCardsHttpScenario:
             session_id=None if session_id is None else str(session_id),
         )
 
+    def clear_memory_panel(self) -> None:
+        self._application.memory_panel = None
+
     def client(self) -> httpx.AsyncClient:
         return httpx.AsyncClient(
             transport=httpx.ASGITransport(app=self._application.app),
@@ -344,7 +347,7 @@ class TestMemoryCardsHttpEndpoint:
         token = scenario.token(
             tenant_id=tenant_id, user_id=user_id, session_id="not-a-uuid"
         )
-        scenario._application.memory_panel = None
+        scenario.clear_memory_panel()
         session_id = uuid4()
         unwired_token = scenario.token(
             tenant_id=tenant_id, user_id=user_id, session_id=session_id

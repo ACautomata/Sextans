@@ -1,7 +1,6 @@
 import type {
   Artifact,
-  HotNote,
-  MemoryIndexRevision,
+  MemoryCard,
   Message,
   RawArchiveAnomaly,
   RawArchiveRecord,
@@ -34,10 +33,8 @@ export function ContextPanel({
   rawArchiveError = null,
   rawArchiveAnomalies = [],
   rawArchiveRecords = null,
-  hotNote = null,
-  hotNoteError = null,
-  memoryIndexes = [],
-  memoryIndexError = null,
+  memoryCards = [],
+  memoryCardsError = null,
   teammates = [],
   teamBoard = { tasks: [], messages: [] },
   legacySurfaceInterfaces = [],
@@ -55,10 +52,8 @@ export function ContextPanel({
   rawArchiveError?: string | null;
   rawArchiveAnomalies?: RawArchiveAnomaly[];
   rawArchiveRecords?: RawArchiveRecord[] | null;
-  hotNote?: HotNote | null;
-  hotNoteError?: string | null;
-  memoryIndexes?: MemoryIndexRevision[];
-  memoryIndexError?: string | null;
+  memoryCards?: MemoryCard[];
+  memoryCardsError?: string | null;
   teammates?: Teammate[];
   teamBoard?: TeamBoard;
   legacySurfaceInterfaces?: readonly GeneratedInterfaceRecord[];
@@ -182,36 +177,53 @@ export function ContextPanel({
         )}
       </section>
 
-      <section className="ctx-block" aria-label="热点笔记">
-        <h3 className="ctx-label">热点笔记</h3>
-        {hotNoteError ? (
-          <p className="ctx-empty" role="status">热点笔记暂不可用</p>
-        ) : hotNote?.note ? (
-          <div className="ctx-hot-note">
-            <p className="ctx-meta ctx-inline">
-              <span>版本 {hotNote.version}</span>
-              <span>作者：{hotNote.note.author_id}</span>
-              <span>修订 {hotNote.note.revision_id}</span>
-            </p>
-            {hotNote.note.content.goal && <p><strong>当前目标：</strong>{hotNote.note.content.goal}</p>}
-            {hotNote.note.content.hotspots.length > 0 && <p><strong>热点：</strong>{hotNote.note.content.hotspots.join("；")}</p>}
-            {hotNote.note.content.hypotheses.length > 0 && <p><strong>假设：</strong>{hotNote.note.content.hypotheses.join("；")}</p>}
-            {hotNote.note.content.unresolved_questions.length > 0 && <p><strong>未决问题：</strong>{hotNote.note.content.unresolved_questions.join("；")}</p>}
-            {hotNote.note.content.retrieval_manual && <details><summary>检索手册</summary><pre>{hotNote.note.content.retrieval_manual}</pre></details>}
-            {hotNote.note.content.source_refs.length > 0 ? (
-              <div className="ctx-list">
-                {hotNote.note.content.source_refs.map((ref, index) => (
-                  <a key={ref} href={`/api/sessions/${session?.id}/raw-records/${ref}`}>
-                    原始事实 #{index + 1}
-                  </a>
-                ))}
-              </div>
-            ) : (
-              <p className="ctx-meta">尚未引用原始事实</p>
-            )}
-          </div>
+      <section className="ctx-block" aria-label="记忆卡片">
+        <h3 className="ctx-label">记忆卡片</h3>
+        {memoryCardsError ? (
+          <p className="ctx-empty" role="status">记忆卡片暂不可用</p>
+        ) : memoryCards.length === 0 ? (
+          <p className="ctx-empty">暂无记忆卡片</p>
         ) : (
-          <p className="ctx-empty">暂无主助手热点摘要</p>
+          <>
+            {[
+              { label: "置顶记忆卡片", title: "置顶（L0）", cards: memoryCards.filter((card) => card.pinned) },
+              { label: "未置顶记忆卡片", title: "未置顶（L1）", cards: memoryCards.filter((card) => !card.pinned) },
+            ]
+              .filter((group) => group.cards.length > 0)
+              .map((group) => (
+                <section className="ctx-card-group" aria-label={group.label} key={group.label}>
+                  <h4 className="ctx-label">{group.title}</h4>
+                  <ul className="ctx-list">
+                    {group.cards.map((card) => (
+                      <li className="ctx-item" key={card.card_id}>
+                        <span className="ctx-inline">
+                          <strong>{card.key}</strong>
+                          <span className="ctx-meta">{card.kind}</span>
+                          <span className="ctx-meta">版本 {card.version}</span>
+                          <span className="ctx-meta">Agent 摘要</span>
+                        </span>
+                        {card.value && <p>{card.value}</p>}
+                        {card.tags.length > 0 && (
+                          <span className="ctx-meta">标签：{card.tags.join("、")}</span>
+                        )}
+                        <span className="ctx-meta">
+                          {card.actor_kind === "main_assistant" ? "主助手" : card.actor_kind} {card.actor_id}
+                        </span>
+                        {card.refs.length > 0 && (
+                          <div className="ctx-list">
+                            {card.refs.map((ref, index) => (
+                              <a key={ref} href={`/api/sessions/${sessionId}/raw-records/${ref}`}>
+                                原始事实 #{index + 1}
+                              </a>
+                            ))}
+                          </div>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                </section>
+              ))}
+          </>
         )}
         <LegacySurfaceReplay
           surface="hot_note"
@@ -220,30 +232,6 @@ export function ContextPanel({
           onContinueAsking={onContinueAsking}
           resolveFreeViewData={resolveFreeViewData}
         />
-      </section>
-
-      <section className="ctx-block" aria-label="语义记忆索引">
-        <h3 className="ctx-label">语义记忆索引</h3>
-        {memoryIndexError ? <p className="ctx-empty" role="status">语义索引暂不可用</p> : memoryIndexes.length === 0 ? (
-          <p className="ctx-empty">暂无记忆索引</p>
-        ) : (
-          <ul className="ctx-list">
-            {memoryIndexes.map((index) => (
-              <li className="ctx-item" key={index.index_id}>
-                <strong>{index.reason}</strong>
-                <span className="ctx-meta">版本 {index.version}</span>
-                <p>{index.summary}</p>
-                {index.tags.length > 0 && <span className="ctx-meta">标签：{index.tags.join("、")}</span>}
-                {index.record_refs.map((ref) => (
-                  <a key={ref.record_id} href={`/api/sessions/${sessionId}/raw-records/${ref.record_id}`}>
-                    原始事实 #{ref.sequence}
-                  </a>
-                ))}
-                {index.record_refs.map((ref) => <span className="ctx-meta" key={`${ref.record_id}-kind`}>{ref.kind}</span>)}
-              </li>
-            ))}
-          </ul>
-        )}
         <LegacySurfaceReplay
           surface="memory_index"
           interfaces={legacySurfaceInterfaces}
