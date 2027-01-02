@@ -1,13 +1,14 @@
 import { type FormEvent, useState } from "react";
+import { adminErrorMessage } from "./errorMessage";
 
 interface LoginPageProps {
   onLogin: (username: string, password: string) => Promise<void>;
 }
 
-function errorMessage(error: unknown): string {
-  if (error instanceof Error && error.message) return error.message;
-  return "登录失败，请检查管理员账号与口令";
-}
+const LOGIN_ERROR_MESSAGES: Record<number, string> = {
+  401: "管理员账号或口令不正确",
+  429: "尝试次数过多，请稍后再试",
+};
 
 export function LoginPage({ onLogin }: LoginPageProps) {
   const [username, setUsername] = useState("");
@@ -22,7 +23,11 @@ export function LoginPage({ onLogin }: LoginPageProps) {
     try {
       await onLogin(username, password);
     } catch (loginError) {
-      setError(errorMessage(loginError));
+      setError(
+        adminErrorMessage(loginError, "登录失败，请检查管理员账号与口令", {
+          statusMessages: LOGIN_ERROR_MESSAGES,
+        }),
+      );
     } finally {
       setPending(false);
     }

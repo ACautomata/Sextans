@@ -6,6 +6,7 @@ import type {
   AdminTenant,
 } from "@sextans/admin-api-client";
 import type { AdminApi } from "./api";
+import { adminErrorMessage } from "./errorMessage";
 
 type CorpusMode = "existing" | "new";
 type Visibility = "tenant" | "restricted";
@@ -14,11 +15,13 @@ type ResultOutcome = "success" | "skipped" | "failed";
 
 const STATUS_LABELS: Record<string, string> = {
   pending: "待解析",
-  parsed: "解析中",
+  parsed: "已解析",
   indexed: "已索引",
   failed: "失败",
   archived: "已下架",
 };
+
+const UNKNOWN_STATUS_LABEL = "未知状态";
 
 const OUTCOME_LABELS: Record<ResultOutcome, string> = {
   success: "成功",
@@ -47,12 +50,11 @@ interface UploadResultRow {
 }
 
 function statusLabel(status: string): string {
-  return STATUS_LABELS[status] ?? status;
+  return STATUS_LABELS[status] ?? UNKNOWN_STATUS_LABEL;
 }
 
 function errorMessage(error: unknown): string {
-  if (error instanceof Error && error.message) return error.message;
-  return "操作失败，请稍后重试";
+  return adminErrorMessage(error, "操作失败，请稍后重试");
 }
 
 function isArchiveFile(name: string): boolean {
@@ -467,6 +469,7 @@ export function DocumentIngestionPanel({ api }: DocumentIngestionPanelProps) {
             <thead>
               <tr>
                 <th>文档</th>
+                <th>来源</th>
                 <th>状态</th>
                 <th>失败原因</th>
                 <th>更新时间</th>
@@ -482,6 +485,7 @@ export function DocumentIngestionPanel({ api }: DocumentIngestionPanelProps) {
                       <span className="admin-muted">（{document.title}）</span>
                     ) : null}
                   </td>
+                  <td>{document.archive_path ?? "—"}</td>
                   <td>{statusLabel(document.status)}</td>
                   <td>{document.error ?? "—"}</td>
                   <td>{document.updated_at ?? "—"}</td>

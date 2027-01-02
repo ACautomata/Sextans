@@ -24,6 +24,9 @@ export const AUDIT_ACTION_LABELS: Record<string, string> = {
   "skill.deactivated": "停用能力",
   "permission.denied": "拒绝访问",
   "admin.audit_viewed": "查看审计日志",
+  "admin.document_ingested": "录入企业文档",
+  "admin.document_retried": "重试企业文档",
+  "admin.document_unpublished": "下架企业文档",
 };
 
 export const AUDIT_ACTION_OPTIONS = Object.entries(AUDIT_ACTION_LABELS).map(([value, label]) => ({
@@ -37,15 +40,25 @@ export const AUDIT_OUTCOME_LABELS: Record<AuditEntry["outcome"], string> = {
   error: "失败",
 };
 
+export const AUDIT_OUTCOME_OPTIONS = Object.entries(AUDIT_OUTCOME_LABELS).map(
+  ([value, label]) => ({ value: value as AuditEntry["outcome"], label }),
+);
+
 export const AUDIT_RESOURCE_LABELS: Record<string, string> = {
   session: "研发任务",
   artifact: "产物",
   tool_call: "查询记录",
   admin_account: "管理员账号",
   audit_log: "审计日志",
+  corpus: "语料库",
+  document: "文档",
   user: "用户",
   endpoint: "接口",
 };
+
+export const AUDIT_RESOURCE_OPTIONS = Object.entries(AUDIT_RESOURCE_LABELS).map(
+  ([value, label]) => ({ value, label }),
+);
 
 export function auditActionLabel(action: string): string {
   return AUDIT_ACTION_LABELS[action] ?? action;

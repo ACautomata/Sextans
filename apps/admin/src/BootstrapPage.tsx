@@ -1,14 +1,17 @@
 import { type FormEvent, useState } from "react";
 import type { AdminBootstrapInput } from "@sextans/admin-api-client";
+import { adminErrorMessage } from "./errorMessage";
 
 interface BootstrapPageProps {
   onSubmit: (input: AdminBootstrapInput) => Promise<void>;
 }
 
-function errorMessage(error: unknown): string {
-  if (error instanceof Error && error.message) return error.message;
-  return "创建失败，请稍后重试";
-}
+const BOOTSTRAP_ERROR_MESSAGES: Record<number, string> = {
+  400: "请检查填写内容后重试，口令至少 15 个字符",
+  403: "一次性口令无效",
+  409: "管理员账号已创建，请直接登录",
+  429: "尝试次数过多，请稍后再试",
+};
 
 export function BootstrapPage({ onSubmit }: BootstrapPageProps) {
   const [setupToken, setSetupToken] = useState("");
@@ -30,7 +33,11 @@ export function BootstrapPage({ onSubmit }: BootstrapPageProps) {
         displayName: displayName.trim() ? displayName : undefined,
       });
     } catch (submitError) {
-      setError(errorMessage(submitError));
+      setError(
+        adminErrorMessage(submitError, "创建失败，请检查填写内容后重试", {
+          statusMessages: BOOTSTRAP_ERROR_MESSAGES,
+        }),
+      );
     } finally {
       setPending(false);
     }
@@ -39,10 +46,10 @@ export function BootstrapPage({ onSubmit }: BootstrapPageProps) {
   return (
     <main className="admin-shell">
       <h1>创建首个管理员账号</h1>
-      <p>请输入控制面启动日志或部署配置中提供的一次性 setup 口令。</p>
+      <p>请输入部署时提供的一次性口令，用于创建首个管理员账号。</p>
       <form className="admin-form" onSubmit={handleSubmit}>
         <label className="admin-field">
-          一次性 setup 口令
+          一次性口令
           <input
             type="password"
             value={setupToken}

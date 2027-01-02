@@ -2,11 +2,14 @@ import { type FormEvent, useEffect, useState } from "react";
 import type { AdminApiClient, AdminAuditLogQuery, AuditEntry } from "@sextans/admin-api-client";
 import {
   AUDIT_ACTION_OPTIONS,
+  AUDIT_OUTCOME_OPTIONS,
+  AUDIT_RESOURCE_OPTIONS,
   auditActionLabel,
   auditOutcomeLabel,
   auditTargetLabel,
   formatAuditTimestamp,
 } from "./auditLogPresentation";
+import { adminErrorMessage } from "./errorMessage";
 
 export const AUDIT_LOG_PAGE_SIZE = 20;
 
@@ -20,15 +23,24 @@ interface AuditLogsPageProps {
 
 interface AuditLogFilters {
   action: string;
+  resourceType: string;
+  resourceId: string;
+  outcome: string;
   from: string;
   to: string;
 }
 
-const EMPTY_FILTERS: AuditLogFilters = { action: "", from: "", to: "" };
+const EMPTY_FILTERS: AuditLogFilters = {
+  action: "",
+  resourceType: "",
+  resourceId: "",
+  outcome: "",
+  from: "",
+  to: "",
+};
 
 function errorMessage(error: unknown): string {
-  if (error instanceof Error && error.message) return error.message;
-  return "审计日志加载失败，请稍后重试";
+  return adminErrorMessage(error, "审计日志加载失败，请稍后重试");
 }
 
 function toIsoTimestamp(value: string): string | undefined {
@@ -41,6 +53,10 @@ function toIsoTimestamp(value: string): string | undefined {
 function buildAuditLogQuery(filters: AuditLogFilters, offset: number): AdminAuditLogQuery {
   const query: AdminAuditLogQuery = { limit: AUDIT_LOG_PAGE_SIZE, offset };
   if (filters.action) query.action = filters.action;
+  if (filters.resourceType) query.resourceType = filters.resourceType;
+  const resourceId = filters.resourceId.trim();
+  if (resourceId) query.resourceId = resourceId;
+  if (filters.outcome) query.outcome = filters.outcome as AuditEntry["outcome"];
   const from = toIsoTimestamp(filters.from);
   if (from) query.from = from;
   const to = toIsoTimestamp(filters.to);
@@ -50,6 +66,9 @@ function buildAuditLogQuery(filters: AuditLogFilters, offset: number): AdminAudi
 
 export function AuditLogsPage({ api, onBack, onLogout }: AuditLogsPageProps) {
   const [draftAction, setDraftAction] = useState("");
+  const [draftResourceType, setDraftResourceType] = useState("");
+  const [draftResourceId, setDraftResourceId] = useState("");
+  const [draftOutcome, setDraftOutcome] = useState("");
   const [draftFrom, setDraftFrom] = useState("");
   const [draftTo, setDraftTo] = useState("");
   const [filters, setFilters] = useState<AuditLogFilters>(EMPTY_FILTERS);
@@ -88,11 +107,21 @@ export function AuditLogsPage({ api, onBack, onLogout }: AuditLogsPageProps) {
       return;
     }
     setOffset(0);
-    setFilters({ action: draftAction, from: draftFrom, to: draftTo });
+    setFilters({
+      action: draftAction,
+      resourceType: draftResourceType,
+      resourceId: draftResourceId,
+      outcome: draftOutcome,
+      from: draftFrom,
+      to: draftTo,
+    });
   }
 
   function handleReset() {
     setDraftAction("");
+    setDraftResourceType("");
+    setDraftResourceId("");
+    setDraftOutcome("");
     setDraftFrom("");
     setDraftTo("");
     setOffset(0);
@@ -119,13 +148,46 @@ export function AuditLogsPage({ api, onBack, onLogout }: AuditLogsPageProps) {
           </button>
         </div>
       </div>
-      <p>只读查看操作记录，可按动作类型与时间范围筛选。</p>
+      <p>只读查看操作记录，可按动作类型、资源与结果筛选。</p>
       <form className="admin-filters" onSubmit={handleSubmit}>
         <label className="admin-field">
           动作类型
           <select value={draftAction} onChange={(event) => setDraftAction(event.target.value)}>
             <option value="">全部动作</option>
             {AUDIT_ACTION_OPTIONS.map((option) => (
+              <option key={option.value} value={option.value}>
+                {option.label}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="admin-field">
+          资源类型
+          <select
+            value={draftResourceType}
+            onChange={(event) => setDraftResourceType(event.target.value)}
+          >
+            <option value="">全部资源</option>
+            {AUDIT_RESOURCE_OPTIONS.map((option) => (
+              <option key={option.value} value={option.value}>
+                {option.label}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="admin-field">
+          资源编号
+          <input
+            value={draftResourceId}
+            onChange={(event) => setDraftResourceId(event.target.value)}
+            placeholder="例如：文档或语料库编号"
+          />
+        </label>
+        <label className="admin-field">
+          结果
+          <select value={draftOutcome} onChange={(event) => setDraftOutcome(event.target.value)}>
+            <option value="">全部结果</option>
+            {AUDIT_OUTCOME_OPTIONS.map((option) => (
               <option key={option.value} value={option.value}>
                 {option.label}
               </option>

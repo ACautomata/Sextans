@@ -126,6 +126,59 @@ describe("audit log page", () => {
     expect(screen.getByLabelText("结束时间")).toHaveValue("");
   });
 
+  it("labels the enterprise-document actions and resources in Chinese", async () => {
+    const api = createApi([
+      makeEntry({
+        action: "admin.document_ingested",
+        resource_type: "corpus",
+        resource_id: RESOURCE_ID,
+      }),
+      makeEntry({
+        id: "01900000-0000-7000-8000-000000000003",
+        action: "admin.document_unpublished",
+        resource_type: "document",
+        resource_id: RESOURCE_ID,
+        outcome: "error",
+      }),
+    ]);
+    renderPage(api);
+
+    expect(await screen.findByRole("cell", { name: "录入企业文档" })).toBeInTheDocument();
+    expect(screen.getByRole("cell", { name: `语料库 · ${RESOURCE_ID}` })).toBeInTheDocument();
+    expect(screen.getByRole("cell", { name: "下架企业文档" })).toBeInTheDocument();
+    expect(screen.getByRole("cell", { name: `文档 · ${RESOURCE_ID}` })).toBeInTheDocument();
+    expect(screen.getByRole("cell", { name: "失败" })).toBeInTheDocument();
+  });
+
+  it("filters by resource type, resource id and outcome", async () => {
+    const api = createApi();
+    renderPage(api);
+    await screen.findByRole("cell", { name: "2027-01-02 11:04:05" });
+
+    fireEvent.change(screen.getByLabelText("资源类型"), { target: { value: "document" } });
+    fireEvent.change(screen.getByLabelText("资源编号"), { target: { value: RESOURCE_ID } });
+    fireEvent.change(screen.getByLabelText("结果"), { target: { value: "denied" } });
+    fireEvent.click(screen.getByRole("button", { name: "筛选" }));
+
+    await waitFor(() =>
+      expect(api.listAuditLogs).toHaveBeenLastCalledWith({
+        resourceType: "document",
+        resourceId: RESOURCE_ID,
+        outcome: "denied",
+        limit: 20,
+        offset: 0,
+      }),
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "重置" }));
+    await waitFor(() =>
+      expect(api.listAuditLogs).toHaveBeenLastCalledWith({ limit: 20, offset: 0 }),
+    );
+    expect(screen.getByLabelText("资源类型")).toHaveValue("");
+    expect(screen.getByLabelText("资源编号")).toHaveValue("");
+    expect(screen.getByLabelText("结果")).toHaveValue("");
+  });
+
   it("rejects a time range whose start is after its end before calling the API", async () => {
     const api = createApi();
     renderPage(api);

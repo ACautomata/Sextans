@@ -36,6 +36,8 @@ const FAILED_DOCUMENT: AdminDocument = {
   corpus_id: CORPUS.corpus_id,
   title: "中试报告",
   filename: "report.pdf",
+  archive_path: null,
+  archive_filename: null,
   status: "failed",
   error: "文档没有可解析的文本内容：report.pdf",
   version: 1,
@@ -48,6 +50,8 @@ const INDEXED_DOCUMENT: AdminDocument = {
   corpus_id: CORPUS.corpus_id,
   title: "企业研发报告",
   filename: "report.md",
+  archive_path: null,
+  archive_filename: null,
   status: "indexed",
   error: null,
   version: 1,
@@ -377,6 +381,57 @@ describe("admin document ingestion panel", () => {
     expect(unpublishDocument).toHaveBeenCalledWith(TENANT.id, INDEXED_DOCUMENT.document_id);
     expect(await screen.findByText("已下架")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "下架 report.md" })).not.toBeInTheDocument();
+  });
+
+  it("shows the archive source path of a document ingested from an archive", async () => {
+    const archivedMember: AdminDocument = {
+      ...INDEXED_DOCUMENT,
+      document_id: "01900000-0000-7000-8000-000000000042",
+      title: "report.md",
+      filename: "report.md",
+      archive_path: "docs/report.md",
+      archive_filename: "bundle.zip",
+    };
+    const api = createApi({ listDocuments: vi.fn().mockResolvedValue([archivedMember]) });
+    render(<App api={api} />);
+
+    expect(await screen.findByText("docs/report.md")).toBeInTheDocument();
+    expect(screen.getByRole("columnheader", { name: "来源" })).toBeInTheDocument();
+  });
+
+  it("labels parsed, unknown and English API failures in Chinese", async () => {
+    const parsedDocument: AdminDocument = { ...INDEXED_DOCUMENT, status: "parsed" };
+    const mysteryDocument: AdminDocument = {
+      ...INDEXED_DOCUMENT,
+      document_id: "01900000-0000-7000-8000-000000000043",
+      filename: "mystery.md",
+      status: "waiting-for-worker" as AdminDocument["status"],
+    };
+    const api = createApi({
+      listDocuments: vi.fn().mockResolvedValue([parsedDocument, mysteryDocument]),
+    });
+    render(<App api={api} />);
+
+    expect(await screen.findByText("已解析")).toBeInTheDocument();
+    expect(screen.getByText("未知状态")).toBeInTheDocument();
+    expect(screen.queryByText("解析中")).not.toBeInTheDocument();
+    expect(screen.queryByText("waiting-for-worker")).not.toBeInTheDocument();
+  });
+
+  it("maps English document API errors to a Chinese reason", async () => {
+    const uploadDocument = vi
+      .fn()
+      .mockRejectedValue(new AdminApiError(503, "UPSTREAM_UNAVAILABLE", "upstream unavailable"));
+    const api = createApi({ uploadDocument });
+    render(<App api={api} />);
+
+    await screen.findByText("report.pdf");
+    selectFile("report.md");
+    fireEvent.click(screen.getByRole("button", { name: "上传文档" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "管理端暂时不可用，请稍后重试",
+    );
   });
 
   it("shows the reason when retrying a document fails", async () => {

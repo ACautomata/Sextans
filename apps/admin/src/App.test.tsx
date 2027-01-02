@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { AdminAccount, AdminBootstrapInput } from "@sextans/admin-api-client";
+import { AdminApiError, type AdminAccount, type AdminBootstrapInput } from "@sextans/admin-api-client";
 import { ADMIN_ROUTES, App, type AdminApi } from "./App";
 
 const ACCOUNT: AdminAccount = {
@@ -55,7 +55,7 @@ describe("admin app", () => {
     expect(await screen.findByRole("heading", { name: "创建首个管理员账号" })).toBeInTheDocument();
     await waitFor(() => expect(window.location.pathname).toBe(ADMIN_ROUTES.bootstrap));
 
-    fireEvent.change(screen.getByLabelText("一次性 setup 口令"), { target: { value: "setup-token-1234567890" } });
+    fireEvent.change(screen.getByLabelText("一次性口令"), { target: { value: "setup-token-1234567890" } });
     fireEvent.change(screen.getByLabelText("管理员账号"), { target: { value: "root-admin" } });
     fireEvent.change(screen.getByLabelText("显示名称"), { target: { value: "Root Admin" } });
     fireEvent.change(screen.getByLabelText("口令"), { target: { value: "a-long-admin-password" } });
@@ -80,24 +80,28 @@ describe("admin app", () => {
   it("shows bootstrap errors and stays on the bootstrap page", async () => {
     const api = createApi({
       bootstrapStatus: vi.fn().mockResolvedValue(false),
-      bootstrap: vi.fn().mockRejectedValue(new Error("一次性 setup 口令无效")),
+      bootstrap: vi
+        .fn()
+        .mockRejectedValue(new AdminApiError(403, "FORBIDDEN", "invalid setup token")),
     });
     render(<App api={api} />);
 
     await screen.findByRole("heading", { name: "创建首个管理员账号" });
-    fireEvent.change(screen.getByLabelText("一次性 setup 口令"), { target: { value: "wrong-token-1234567890" } });
+    fireEvent.change(screen.getByLabelText("一次性口令"), { target: { value: "wrong-token-1234567890" } });
     fireEvent.change(screen.getByLabelText("管理员账号"), { target: { value: "root-admin" } });
     fireEvent.change(screen.getByLabelText("口令"), { target: { value: "a-long-admin-password" } });
     fireEvent.click(screen.getByRole("button", { name: "创建管理员账号" }));
 
-    expect(await screen.findByRole("alert")).toHaveTextContent("一次性 setup 口令无效");
+    expect(await screen.findByRole("alert")).toHaveTextContent("一次性口令无效");
     expect(screen.getByRole("heading", { name: "创建首个管理员账号" })).toBeInTheDocument();
   });
 
   it("logs in an existing administrator and shows errors for rejected credentials", async () => {
     const login = vi
       .fn()
-      .mockRejectedValueOnce(new Error("管理员账号或口令不正确"))
+      .mockRejectedValueOnce(
+        new AdminApiError(401, "UNAUTHENTICATED", "invalid username or password"),
+      )
       .mockResolvedValueOnce(ACCOUNT);
     const api = createApi({ login });
     render(<App api={api} />);
