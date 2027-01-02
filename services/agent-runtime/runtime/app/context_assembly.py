@@ -127,6 +127,25 @@ class PromptAssembler:
     def has_compaction(self) -> bool:
         return self._compaction is not None
 
+    @property
+    def input_budget_tokens(self) -> int:
+        """Input token budget the 上下文用量 is compared against."""
+        return self._context.input_budget_tokens
+
+    def estimate_usage_tokens(
+        self,
+        assembly: PromptAssembly,
+        schemas: list[dict[str, Any]],
+    ) -> int:
+        """Token estimate of the fully assembled prompt before one model call.
+
+        Covers the system block (including the read-only ``<memory_l0>`` block),
+        the tool schemas bound to the call and every message sent to the model.
+        """
+        return self._context.estimate_prompt_tokens(
+            assembly.system_prompt, schemas, assembly.input_messages
+        )
+
     def tool_schemas(self) -> list[dict[str, Any]]:
         return [*self._catalog.tool_schemas(), *self._skill_tools.tool_schemas()]
 
