@@ -4,6 +4,7 @@ import {
   ApiError,
   type Artifact,
   type ArtifactAction,
+  type CompactionSettings,
   type ExportFormat,
   type InterruptAction,
   type Message,
@@ -111,6 +112,8 @@ export function Workspace({
   const [rawArchiveRecords, setRawArchiveRecords] = useState<RawArchiveRecord[] | null>(null);
   const [connectionNotice, setConnectionNotice] = useState<string | null>(null);
   const [memoryCardsError, setMemoryCardsError] = useState<string | null>(null);
+  const [compactionSettings, setCompactionSettings] = useState<CompactionSettings | null>(null);
+  const [compactionSettingsError, setCompactionSettingsError] = useState<string | null>(null);
   const [teammates, setTeammates] = useState<Teammate[]>([]);
   const [teamBoard, setTeamBoard] = useState<TeamBoard>({ tasks: [], messages: [] });
   const sourceRef = useRef<ReturnType<typeof watchSession> | null>(null);
@@ -166,6 +169,28 @@ export function Workspace({
     (item) => item.actorKind === "main_assistant",
   );
   const waiting = stream.runState === "waiting";
+
+  useEffect(() => {
+    if (typeof api.getCompactionSettings !== "function") return;
+    let stale = false;
+    setCompactionSettingsError(null);
+    api.getCompactionSettings().then((settings) => {
+      if (!stale) setCompactionSettings(settings);
+    }).catch(() => {
+      if (!stale) setCompactionSettingsError("压缩设置暂不可用，请刷新重试");
+    });
+    return () => { stale = true; };
+  }, [api]);
+
+  const saveCompactionSettings = useCallback(
+    async (input: { trigger_fraction: number; tail_fraction: number }) => {
+      const saved = await api.saveCompactionSettings(input);
+      setCompactionSettings(saved);
+      setCompactionSettingsError(null);
+      return saved;
+    },
+    [api],
+  );
 
   const closeStream = useCallback(() => {
     sourceRef.current?.close();
@@ -861,6 +886,14 @@ export function Workspace({
           rawArchiveRecords={rawArchiveRecords}
           memoryCards={stream.memoryCards}
           memoryCardsError={memoryCardsError}
+          contextUsage={stream.contextUsage}
+          compactionSettings={compactionSettings}
+          compactionSettingsError={compactionSettingsError}
+          onSaveCompactionSettings={
+            typeof api.saveCompactionSettings === "function"
+              ? saveCompactionSettings
+              : undefined
+          }
           teammates={teammates}
           teamBoard={teamBoard}
           legacySurfaceInterfaces={archivedInterfaces}
