@@ -1,6 +1,8 @@
+from datetime import UTC, datetime
 from uuid import UUID
 
 import jwt
+from application.collaboration.use_case import RetireGoalTeammates
 from django.conf import settings
 from django.db import transaction
 from drf_spectacular.utils import extend_schema
@@ -8,9 +10,10 @@ from pydantic import ValidationError
 from rest_framework.response import Response
 from rest_framework.views import APIView
 from sextans.common import InternalToken
-from sextans.contracts import ValidationReport
+from sextans.contracts import ActorKind, ValidationReport
 from sextans.contracts.goals import GOAL_TOOLS, GoalBlock, GoalCompletion, GoalProgress
 
+from adapter.db.collaboration_repository import DjangoTeammateRepository
 from adapter.db.event_repository import DjangoEventRepository
 from adapter.db.goal_safety import GoalSafety
 from adapter.db.identity.models import User
@@ -122,6 +125,10 @@ class GoalCommandsView(APIView):
                 goal, f"自主目标已完成：{command.summary}" if isinstance(command, GoalCompletion)
                 else f"自主目标已阻塞：{command.missing}",
             )
+            if goal.status == "completed":
+                RetireGoalTeammates(DjangoTeammateRepository()).execute(
+                    goal.id, datetime.now(UTC)
+                )
         return Response({"ok": True, "status": goal.status})
 
     @staticmethod
@@ -129,7 +136,9 @@ class GoalCommandsView(APIView):
         if (
             task.waiting_for
             or ReviewConfirmation.objects.filter(
-                **scope, status__in=["pending", "decided"]
+                **scope,
+                actor_kind=ActorKind.MAIN_ASSISTANT,
+                status__in=["pending", "decided"],
             ).exists()
         ):
             return "仍有待处理的结果或人工确认"
