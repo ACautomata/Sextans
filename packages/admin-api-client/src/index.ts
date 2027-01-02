@@ -13,6 +13,7 @@ export type AdminIngestedDocument = AdminApiSchemas["AdminIngestedDocument"];
 export type AdminArchiveSkip = AdminApiSchemas["AdminArchiveSkip"];
 export type AdminArchiveSummary = AdminApiSchemas["AdminArchiveSummary"];
 export type AdminIngestionReceipt = AdminApiSchemas["AdminIngestionEnvelope"];
+export type AdminDocumentEnvelope = AdminApiSchemas["AdminDocumentEnvelope"];
 
 export class AdminApiError extends Error {
   constructor(
@@ -188,6 +189,26 @@ export class AdminApiClient {
       method: "POST",
       body,
     });
+  }
+
+  async retryDocument(tenantId: string, documentId: string): Promise<AdminDocument> {
+    return this.changeDocument(tenantId, documentId, "retry");
+  }
+
+  async unpublishDocument(tenantId: string, documentId: string): Promise<AdminDocument> {
+    return this.changeDocument(tenantId, documentId, "unpublish");
+  }
+
+  private async changeDocument(
+    tenantId: string,
+    documentId: string,
+    action: "retry" | "unpublish",
+  ): Promise<AdminDocument> {
+    const data = await this.request<AdminDocumentEnvelope>(
+      `/api/admin/documents/${documentId}/${action}`,
+      { method: "POST", body: JSON.stringify({ tenant_id: tenantId }) },
+    );
+    return data.document;
   }
 
   async listAuditLogs(query: AdminAuditLogQuery = {}): Promise<AuditEntry[]> {

@@ -143,10 +143,8 @@ docker compose --profile vllm up --build
 - 混合检索：pgvector HNSW（m=16, ef_construction=64）+ tsvector GIN + RRF（k=60）。本地 PostgreSQL 镜像不含 zhparser/pg_jieba，中文采用应用层分词（索引侧汉字单字+二元组，查询侧二元组），统一走内置 `simple` 配置，中英文均可检索。
 - 权限：检索 SQL 层强制 `tenant_id` 过滤；`restricted` 语料按 JWT 中的角色与 `allowed_roles` 过滤，助手无法绕过。
 - 兜底：无结果或归一化 RRF 分数低于阈值（默认 0.35，`KNOWLEDGE_LOW_CONFIDENCE_THRESHOLD`）时在 MCP 内部触发 agentic search：最多 3 轮（`KNOWLEDGE_FALLBACK_MAX_ROUNDS`）「查询改写 → 多步检索 → `fetch_passage` 深入阅读全文并按命中度加权」，总预算 30s（`KNOWLEDGE_FALLBACK_BUDGET_SECONDS`，超时或查询改写模型报错时返回已得结果并标低置信；`agent-runtime` 侧对应的 `MCP_KNOWLEDGE_TIMEOUT_SECONDS` 默认 35s，高于该预算以免客户端提前取消）；查询改写走共享 LLM provider 的 `knowledge_search` 用途。对外仍是同一个 `search_knowledge` 工具，返回带引用的证据卡片并附 `fallback: agentic_search` 与低置信标记（`low_confidence`，基于深入阅读加权前的原始检索分数判定，加权不会把低置信结果变成高置信），助手无感知。外部检索工具留 `ExternalSearchTool` 接口，首版为 no-op；reranker 为可插拔步骤，首版默认关闭。
-- 导入 CLI（在服务目录或容器内执行）：
-  - `knowledge-import --tenant-id <uuid> --corpus <名称> --source-type literature|patent|internal_report --file <路径> [--title ... --authors ... --year ... --identifier ... --source-url ... --visibility tenant|restricted --allowed-role admin] [--defer]`（`--defer` 仅登记为 `pending`，由 `knowledge-ingest` worker 索引）
-  - `knowledge-archive --tenant-id <uuid> --document-id <uuid>` 或 `--identifier <DOI/专利号/内部编号> [--corpus <名称>]`（下架文档，不再参与检索）
-  - `knowledge-purge --days 90`（清理过期检索日志）
+- 文档录入与文档管理：由管理端（管理员账号登录）完成，经 control-plane 管理 API 转发到 knowledge 服务的内部 HTTP 接口（内部 JWT，scope `knowledge:ingest`），由 `knowledge-ingest` worker 异步解析、切分、嵌入与索引；管理端可查看文档状态与失败原因、重试失败文档（重新置为 `pending` 入队）与下架文档（标记为 `archived`，不再参与检索，但保留原始文件与切分记录）。不再提供导入/下架 CLI。
+- 运维 CLI（在服务目录或容器内执行）：`knowledge-purge --days 90`（清理过期检索日志）。
 - 证据卡片（`EvidenceCard`）字段：`passage_id`、`corpus_id`、`source_type`、`title`、`authors_or_assignee`、`year`、`identifier`、`locator`、`excerpt`、`score`、`url?`；前端查询记录展开后显示「文献依据」，可追溯到原文位置（页码/章节）。
 - 契约与 JSON Schema 快照在 `packages/contracts`（`uv run python -m sextans.contracts.schema_snapshots` 更新快照）。检索黄金集测试位于 `services/mcp/knowledge/tests/test_golden_set.py`（`fixtures/golden/`）。
 - 演示：设置 `FAKE_LLM_SCRIPT=knowledge_demo`（脚本化假模型调用 `search_knowledge`），导入文档后消息流查询记录显示「文献依据」。

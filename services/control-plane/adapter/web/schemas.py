@@ -98,6 +98,14 @@ class AdminDocumentsEnvelopeSerializer(serializers.Serializer):
     documents = AdminDocumentSerializer(many=True)
 
 
+class AdminDocumentEnvelopeSerializer(serializers.Serializer):
+    document = AdminDocumentSerializer()
+
+
+class AdminDocumentActionRequestSerializer(serializers.Serializer):
+    tenant_id = serializers.UUIDField()
+
+
 class AdminIngestedDocumentSerializer(serializers.Serializer):
     document_id = serializers.CharField()
     title = serializers.CharField()

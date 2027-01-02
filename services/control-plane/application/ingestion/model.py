@@ -48,6 +48,14 @@ class CorpusNotFound(DocumentIngestionError):
     """The selected corpus does not exist in the tenant (HTTP 404)."""
 
 
+class DocumentNotFound(DocumentIngestionError):
+    """The selected document does not exist in the tenant (HTTP 404)."""
+
+
+class DocumentStateConflict(DocumentIngestionError):
+    """The document is not in a state that allows the requested action (HTTP 409)."""
+
+
 class KnowledgeIngestionUnavailable(DocumentIngestionError):
     """The knowledge service could not be reached or failed (HTTP 503)."""
 

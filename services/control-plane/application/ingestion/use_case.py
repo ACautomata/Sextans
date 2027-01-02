@@ -152,3 +152,35 @@ class IngestEnterpriseDocuments:
         if len(skipped) > 5:
             reasons += f"；等共 {len(skipped)} 项"
         return reasons
+
+
+class RetryEnterpriseDocument:
+    """Re-enqueues a failed document of an active tenant for indexing."""
+
+    def __init__(self, tenants: TenantOwnership, gateway: KnowledgeIngestionGateway) -> None:
+        self._tenants = tenants
+        self._gateway = gateway
+
+    def execute(
+        self, tenant_id: UUID, document_id: UUID, *, request_id: str, actor_id: UUID
+    ) -> DocumentSummary:
+        tenant = self._tenants.require_active(tenant_id)
+        return self._gateway.retry_document(
+            tenant.id, document_id, request_id=request_id, actor_id=actor_id
+        )
+
+
+class UnpublishEnterpriseDocument:
+    """Takes a document off the shelf so it no longer joins retrieval."""
+
+    def __init__(self, tenants: TenantOwnership, gateway: KnowledgeIngestionGateway) -> None:
+        self._tenants = tenants
+        self._gateway = gateway
+
+    def execute(
+        self, tenant_id: UUID, document_id: UUID, *, request_id: str, actor_id: UUID
+    ) -> DocumentSummary:
+        tenant = self._tenants.require_active(tenant_id)
+        return self._gateway.unpublish_document(
+            tenant.id, document_id, request_id=request_id, actor_id=actor_id
+        )

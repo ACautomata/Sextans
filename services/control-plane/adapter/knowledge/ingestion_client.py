@@ -13,6 +13,9 @@ from application.ingestion.model import (
     CorpusNotFound,
     CorpusSelection,
     CorpusSummary,
+    DocumentIngestionError,
+    DocumentNotFound,
+    DocumentStateConflict,
     DocumentSummary,
     DocumentUpload,
     IngestionReceipt,
@@ -124,6 +127,32 @@ class HttpKnowledgeIngestionGateway:
             ),
         )
 
+    def retry_document(
+        self, tenant_id: UUID, document_id: UUID, *, request_id: str, actor_id: UUID
+    ) -> DocumentSummary:
+        payload = self._request(
+            "POST",
+            f"/internal/documents/{document_id}/retry",
+            tenant_id=tenant_id,
+            request_id=request_id,
+            actor_id=actor_id,
+            not_found=DocumentNotFound,
+        )
+        return self._document(self._mapping(payload.get("document")))
+
+    def unpublish_document(
+        self, tenant_id: UUID, document_id: UUID, *, request_id: str, actor_id: UUID
+    ) -> DocumentSummary:
+        payload = self._request(
+            "POST",
+            f"/internal/documents/{document_id}/unpublish",
+            tenant_id=tenant_id,
+            request_id=request_id,
+            actor_id=actor_id,
+            not_found=DocumentNotFound,
+        )
+        return self._document(self._mapping(payload.get("document")))
+
     def _corpus_request(self, corpus: CorpusSelection) -> dict[str, Any]:
         if corpus.corpus_id is not None:
             return {"corpus_id": str(corpus.corpus_id)}
@@ -143,6 +172,7 @@ class HttpKnowledgeIngestionGateway:
         actor_id: UUID,
         params: dict[str, str] | None = None,
         json: dict[str, Any] | None = None,
+        not_found: type[DocumentIngestionError] = CorpusNotFound,
     ) -> dict[str, Any]:
         token = InternalToken.issue(
             secret=self._secret,
@@ -165,7 +195,7 @@ class HttpKnowledgeIngestionGateway:
         except httpx.HTTPError as exc:
             logger.warning("knowledge ingestion request failed: %s", exc)
             raise KnowledgeIngestionUnavailable("知识库服务暂不可用，请稍后重试") from exc
-        self._raise_for_status(response)
+        self._raise_for_status(response, not_found)
         try:
             payload = response.json()
         except ValueError as exc:
@@ -174,14 +204,19 @@ class HttpKnowledgeIngestionGateway:
             raise KnowledgeIngestionUnavailable("知识库服务返回了无效的响应")
         return payload
 
-    def _raise_for_status(self, response: httpx.Response) -> None:
+    def _raise_for_status(
+        self, response: httpx.Response, not_found: type[DocumentIngestionError]
+    ) -> None:
         if response.status_code < 400:
             return
         detail = self._detail(response)
         if response.status_code == 400:
             raise InvalidEnterpriseDocument(detail or "知识库拒绝了该上传请求")
         if response.status_code == 404:
-            raise CorpusNotFound(detail or "未找到该语料库")
+            default = "未找到该文档" if not_found is DocumentNotFound else "未找到该语料库"
+            raise not_found(detail or default)
+        if response.status_code == 409:
+            raise DocumentStateConflict(detail or "文档当前状态无法执行该操作")
         logger.warning(
             "knowledge ingestion returned %s: %s", response.status_code, detail or response.text
         )

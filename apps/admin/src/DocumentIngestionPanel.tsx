@@ -127,6 +127,7 @@ export function DocumentIngestionPanel({ api }: DocumentIngestionPanelProps) {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [actionKey, setActionKey] = useState<string | null>(null);
   const [reloadToken, setReloadToken] = useState(0);
 
   useEffect(() => {
@@ -277,6 +278,30 @@ export function DocumentIngestionPanel({ api }: DocumentIngestionPanelProps) {
 
   const archiveSelected = file !== null && isArchiveFile(file.name);
   const resultRows = result ? uploadResultRows(result) : [];
+
+  async function runDocumentAction(
+    document: AdminDocument,
+    action: "retry" | "unpublish",
+  ) {
+    if (!tenantId) return;
+    setError(null);
+    setNotice(null);
+    setActionKey(`${action}:${document.document_id}`);
+    try {
+      if (action === "retry") {
+        const updated = await api.retryDocument(tenantId, document.document_id);
+        setNotice(`已重新入队「${document.title}」，状态：${statusLabel(updated.status)}`);
+      } else {
+        await api.unpublishDocument(tenantId, document.document_id);
+        setNotice(`已下架「${document.title}」`);
+      }
+      setReloadToken((current) => current + 1);
+    } catch (actionError) {
+      setError(errorMessage(actionError));
+    } finally {
+      setActionKey(null);
+    }
+  }
 
   return (
     <section className="admin-panel" aria-labelledby="document-ingestion-heading">
@@ -445,6 +470,7 @@ export function DocumentIngestionPanel({ api }: DocumentIngestionPanelProps) {
                 <th>状态</th>
                 <th>失败原因</th>
                 <th>更新时间</th>
+                <th>操作</th>
               </tr>
             </thead>
             <tbody>
@@ -459,6 +485,30 @@ export function DocumentIngestionPanel({ api }: DocumentIngestionPanelProps) {
                   <td>{statusLabel(document.status)}</td>
                   <td>{document.error ?? "—"}</td>
                   <td>{document.updated_at ?? "—"}</td>
+                  <td>
+                    {document.status === "failed" ? (
+                      <button
+                        className="admin-button admin-button--ghost"
+                        type="button"
+                        aria-label={`重试 ${document.filename}`}
+                        disabled={actionKey !== null}
+                        onClick={() => void runDocumentAction(document, "retry")}
+                      >
+                        重试
+                      </button>
+                    ) : null}
+                    {document.status !== "archived" ? (
+                      <button
+                        className="admin-button admin-button--ghost"
+                        type="button"
+                        aria-label={`下架 ${document.filename}`}
+                        disabled={actionKey !== null}
+                        onClick={() => void runDocumentAction(document, "unpublish")}
+                      >
+                        下架
+                      </button>
+                    ) : null}
+                  </td>
                 </tr>
               ))}
             </tbody>

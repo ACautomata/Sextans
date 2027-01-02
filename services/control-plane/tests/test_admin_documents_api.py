@@ -80,7 +80,41 @@ class FakeKnowledgeService:
             corpus = self.resolve_corpus(tenant_id, payload["corpus"])
             created = [self.register_document(item) for item in payload["documents"]]
             return httpx.Response(200, json={"corpus": corpus, "documents": created})
+        parts = request.url.path.strip("/").split("/")
+        if request.method == "POST" and len(parts) == 4 and parts[:2] == [
+            "internal",
+            "documents",
+        ]:
+            return self.change_document(parts[2], parts[3])
         return httpx.Response(404, json={"code": "NOT_FOUND", "message": "not found"})
+
+    def change_document(self, document_id: str, action: str) -> httpx.Response:
+        document = self.find_document(document_id)
+        if document is None:
+            return httpx.Response(
+                404, json={"code": "NOT_FOUND", "message": "未找到该文档"}
+            )
+        if action == "retry":
+            if document["status"] != "failed":
+                return httpx.Response(
+                    409,
+                    json={"code": "CONFLICT", "message": "只有失败的文档可以重试"},
+                )
+            document["status"] = "pending"
+            document["error"] = None
+        elif action == "unpublish":
+            document["status"] = "archived"
+            document["error"] = None
+        else:
+            return httpx.Response(404, json={"code": "NOT_FOUND", "message": "not found"})
+        return httpx.Response(200, json={"document": document})
+
+    def find_document(self, document_id: str) -> dict | None:
+        for documents in self.documents.values():
+            for document in documents:
+                if document["document_id"] == document_id:
+                    return document
+        return None
 
     def resolve_corpus(self, tenant_id: str, requested: dict) -> dict:
         corpus_id = requested.get("corpus_id")
@@ -182,6 +216,30 @@ class TestAdminDocumentsApi:
         corpus["tenant_id"] = str(tenant.id)
         fake.corpora[corpus["corpus_id"]] = corpus
         return corpus
+
+    def seed_document(
+        self, fake: FakeKnowledgeService, corpus: dict, *, status: str, error: str | None
+    ) -> dict:
+        document = {
+            "document_id": str(uuid4()),
+            "corpus_id": corpus["corpus_id"],
+            "title": "中试报告",
+            "filename": "report.pdf",
+            "status": status,
+            "error": error,
+            "version": 1,
+            "created_at": datetime.now(UTC).isoformat(),
+            "updated_at": datetime.now(UTC).isoformat(),
+        }
+        fake.documents.setdefault(corpus["corpus_id"], []).append(document)
+        return document
+
+    def document_action(self, client: Client, document_id: str, action: str, *, tenant_id):
+        return client.post(
+            f"/api/admin/documents/{document_id}/{action}",
+            data=json.dumps({"tenant_id": str(tenant_id)}),
+            content_type="application/json",
+        )
 
     @pytest.mark.django_db(databases=["default", "session"])
     def test_admin_lists_tenants_corpora_and_documents_with_status_and_failure_reason(
@@ -455,6 +513,141 @@ class TestAdminDocumentsApi:
         assert login.status_code == 200
         response = self.upload(member, tenant_id=tenant.id, corpus_name="新库")
         assert response.status_code == 401
+    @pytest.mark.django_db(databases=["default", "session"])
+    def test_admin_retries_failed_document_and_records_audit(
+        self, knowledge: FakeKnowledgeService
+    ) -> None:
+        tenant = self.create_tenant()
+        admin = self.create_admin()
+        corpus = self.seed_corpus_for(knowledge, tenant)
+        failed = self.seed_document(
+            knowledge, corpus, status="failed", error="文档没有可解析的文本内容"
+        )
+        client = self.login_admin()
+
+        response = self.document_action(client, failed["document_id"], "retry", tenant_id=tenant.id)
+        assert response.status_code == 200
+        document = response.json()["document"]
+        assert document["document_id"] == failed["document_id"]
+        assert document["status"] == "pending"
+        assert document["error"] is None
+
+        sent = knowledge.requests[-1]
+        assert sent["method"] == "POST"
+        assert sent["path"] == f"/internal/documents/{failed['document_id']}/retry"
+        assert knowledge.claims is not None
+        assert knowledge.claims["tenant_id"] == str(tenant.id)
+        assert knowledge.claims["user_id"] == str(admin.id)
+        assert knowledge.claims["scope"] == "knowledge:ingest"
+
+        audit = AuditLogRow.objects.using("session").filter(action="admin.document_retried")
+        assert audit.count() == 1
+        entry = audit.first()
+        assert entry.actor_id == admin.id
+        assert entry.tenant_id == tenant.id
+        assert entry.resource_type == "document"
+        assert str(entry.resource_id) == failed["document_id"]
+        assert entry.detail["corpus_id"] == corpus["corpus_id"]
+        assert entry.detail["filename"] == "report.pdf"
+        assert entry.detail["status"] == "pending"
+
+    @pytest.mark.django_db(databases=["default", "session"])
+    def test_admin_unpublishes_document_and_records_audit(
+        self, knowledge: FakeKnowledgeService
+    ) -> None:
+        tenant = self.create_tenant()
+        admin = self.create_admin()
+        corpus = self.seed_corpus_for(knowledge, tenant)
+        indexed = self.seed_document(knowledge, corpus, status="indexed", error=None)
+        client = self.login_admin()
+
+        response = self.document_action(
+            client, indexed["document_id"], "unpublish", tenant_id=tenant.id
+        )
+        assert response.status_code == 200
+        document = response.json()["document"]
+        assert document["document_id"] == indexed["document_id"]
+        assert document["status"] == "archived"
+
+        sent = knowledge.requests[-1]
+        assert sent["method"] == "POST"
+        assert sent["path"] == f"/internal/documents/{indexed['document_id']}/unpublish"
+        assert knowledge.claims is not None
+        assert knowledge.claims["tenant_id"] == str(tenant.id)
+        assert knowledge.claims["user_id"] == str(admin.id)
+        assert knowledge.claims["scope"] == "knowledge:ingest"
+
+        audit = AuditLogRow.objects.using("session").filter(action="admin.document_unpublished")
+        assert audit.count() == 1
+        entry = audit.first()
+        assert entry.actor_id == admin.id
+        assert entry.tenant_id == tenant.id
+        assert entry.resource_type == "document"
+        assert str(entry.resource_id) == indexed["document_id"]
+        assert entry.detail["corpus_id"] == corpus["corpus_id"]
+        assert entry.detail["filename"] == "report.pdf"
+        assert entry.detail["status"] == "archived"
+
+    @pytest.mark.django_db(databases=["default", "session"])
+    def test_document_management_requires_admin_session_and_active_tenant(
+        self, knowledge: FakeKnowledgeService
+    ) -> None:
+        tenant = self.create_tenant()
+        suspended = self.create_tenant(name="停用租户", status="suspended")
+        self.create_admin()
+        corpus = self.seed_corpus_for(knowledge, tenant)
+        failed = self.seed_document(knowledge, corpus, status="failed", error="解析失败")
+
+        anonymous = Client()
+        assert (
+            self.document_action(
+                anonymous, failed["document_id"], "retry", tenant_id=tenant.id
+            ).status_code
+            == 401
+        )
+        assert (
+            self.document_action(
+                anonymous, failed["document_id"], "unpublish", tenant_id=tenant.id
+            ).status_code
+            == 401
+        )
+        assert knowledge.requests == []
+
+        client = self.login_admin()
+        unknown_tenant = self.document_action(
+            client, failed["document_id"], "retry", tenant_id=uuid4()
+        )
+        assert unknown_tenant.status_code == 404
+        assert unknown_tenant.json()["code"] == "NOT_FOUND"
+        suspended_tenant = self.document_action(
+            client, failed["document_id"], "unpublish", tenant_id=suspended.id
+        )
+        assert suspended_tenant.status_code == 404
+        assert knowledge.requests == []
+
+    @pytest.mark.django_db(databases=["default", "session"])
+    def test_document_management_surfaces_knowledge_conflicts_and_missing_documents(
+        self, knowledge: FakeKnowledgeService
+    ) -> None:
+        tenant = self.create_tenant()
+        self.create_admin()
+        corpus = self.seed_corpus_for(knowledge, tenant)
+        indexed = self.seed_document(knowledge, corpus, status="indexed", error=None)
+        client = self.login_admin()
+
+        conflict = self.document_action(
+            client, indexed["document_id"], "retry", tenant_id=tenant.id
+        )
+        assert conflict.status_code == 409
+        assert conflict.json()["code"] == "CONFLICT"
+        assert conflict.json()["message"] == "只有失败的文档可以重试"
+
+        missing = self.document_action(
+            client, str(uuid4()), "unpublish", tenant_id=tenant.id
+        )
+        assert missing.status_code == 404
+        assert missing.json()["code"] == "NOT_FOUND"
+        assert missing.json()["message"] == "未找到该文档"
 
 
 class TestAdminArchiveIngestion:

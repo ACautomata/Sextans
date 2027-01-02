@@ -13,7 +13,11 @@ from starlette.routing import Route
 
 from knowledge.adapter.http.internal_auth import InternalApiFailure, InternalScopeVerifier
 from knowledge.application.knowledge.chunker import Chunker
-from knowledge.application.knowledge.ingest import IngestDocument
+from knowledge.application.knowledge.ingest import (
+    ArchiveDocument,
+    IngestDocument,
+    RetryFailedDocument,
+)
 from knowledge.application.knowledge.ingestion import (
     CorpusRequest,
     IncomingDocument,
@@ -27,6 +31,8 @@ from knowledge.application.knowledge.model import (
     Corpus,
     CorpusNotFound,
     Document,
+    DocumentNotFound,
+    DocumentNotRetryable,
     InvalidKnowledgeSource,
 )
 from knowledge.application.knowledge.repository import KnowledgeRepository
@@ -139,12 +145,25 @@ class KnowledgeInternalApi:
         )
         self._corpora = ListAdminCorpora(repository)
         self._documents = ListCorpusDocuments(repository)
+        self._retry = RetryFailedDocument(repository)
+        self._archive = ArchiveDocument(repository)
+        self._repository = repository
 
     def routes(self) -> list[Route]:
         return [
             Route("/internal/corpora", self.list_corpora, methods=["GET"]),
             Route("/internal/documents", self.list_documents, methods=["GET"]),
             Route("/internal/documents", self.register_documents, methods=["POST"]),
+            Route(
+                "/internal/documents/{document_id}/retry",
+                self.retry_document,
+                methods=["POST"],
+            ),
+            Route(
+                "/internal/documents/{document_id}/unpublish",
+                self.unpublish_document,
+                methods=["POST"],
+            ),
         ]
 
     async def list_corpora(self, request: Request) -> Response:
@@ -198,6 +217,41 @@ class KnowledgeInternalApi:
             }
         )
 
+    async def retry_document(self, request: Request) -> Response:
+        try:
+            tenant_id = self._verifier.tenant_of(request.headers.get("authorization"))
+            document_id = self._document_id(request.path_params.get("document_id"))
+            document = await self._retry.execute(tenant_id, document_id)
+        except InternalApiFailure as failure:
+            return self._failure(failure)
+        except DocumentNotFound as error:
+            return self._error(404, ErrorCode.NOT_FOUND, error.message)
+        except DocumentNotRetryable as error:
+            return self._error(409, ErrorCode.CONFLICT, error.message)
+        except Exception:
+            logger.exception("internal retry_document failed")
+            return self._unavailable()
+        return JSONResponse({"document": self._document_payload(document)})
+
+    async def unpublish_document(self, request: Request) -> Response:
+        try:
+            tenant_id = self._verifier.tenant_of(request.headers.get("authorization"))
+            document_id = self._document_id(request.path_params.get("document_id"))
+            await self._archive.execute(tenant_id, document_id=document_id)
+            document = await self._repository.get_document(tenant_id, document_id)
+        except InternalApiFailure as failure:
+            return self._failure(failure)
+        except DocumentNotFound as error:
+            return self._error(404, ErrorCode.NOT_FOUND, error.message)
+        except InvalidKnowledgeSource as error:
+            return self._error(400, ErrorCode.INVALID_INPUT, error.message)
+        except Exception:
+            logger.exception("internal unpublish_document failed")
+            return self._unavailable()
+        if document is None:
+            return self._error(404, ErrorCode.NOT_FOUND, "未找到该文档")
+        return JSONResponse({"document": self._document_payload(document)})
+
     async def _json_body(self, request: Request) -> dict[str, Any]:
         try:
             body = await request.json()
@@ -217,6 +271,16 @@ class KnowledgeInternalApi:
         except ValueError as exc:
             raise InternalApiFailure(
                 400, ErrorCode.INVALID_INPUT, "语料库编号无效"
+            ) from exc
+
+    def _document_id(self, raw: str | None) -> UUID:
+        if not raw:
+            raise InternalApiFailure(400, ErrorCode.INVALID_INPUT, "缺少文档编号")
+        try:
+            return UUID(raw)
+        except ValueError as exc:
+            raise InternalApiFailure(
+                400, ErrorCode.INVALID_INPUT, "文档编号无效"
             ) from exc
 
     def _corpus_payload(self, corpus: Corpus) -> dict[str, Any]:

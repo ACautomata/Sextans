@@ -20,6 +20,7 @@ from knowledge.application.knowledge.model import (
     ChunkRecord,
     Corpus,
     Document,
+    DocumentNotFound,
     EmbeddingDimensionMismatch,
     InvalidKnowledgeSource,
 )
@@ -410,16 +411,34 @@ class ArchiveDocument:
                 raise InvalidKnowledgeSource(f"文档编号无效：{document_id}") from exc
             document = await self._repository.get_document(tenant_id, parsed_id)
             if document is None:
-                raise InvalidKnowledgeSource("未找到该文档")
+                raise DocumentNotFound("未找到该文档")
             return [document]
         if identifier:
             documents = await self._repository.find_documents_by_identifier(
                 tenant_id, identifier, corpus_name
             )
             if not documents:
-                raise InvalidKnowledgeSource(f"未找到标识为 {identifier} 的文档")
+                raise DocumentNotFound(f"未找到标识为 {identifier} 的文档")
             return documents
         raise InvalidKnowledgeSource("需要提供文档编号或文献标识")
+
+
+class RetryFailedDocument:
+    """Re-enqueues a failed document for indexing by resetting it to pending."""
+
+    def __init__(self, repository: KnowledgeRepository) -> None:
+        self._repository = repository
+
+    async def execute(self, tenant_id: UUID, document_id: UUID) -> Document:
+        document = await self._repository.get_document(tenant_id, document_id)
+        if document is None:
+            raise DocumentNotFound("未找到该文档")
+        now = datetime.now(UTC)
+        retried = document.retry(now)
+        await self._repository.update_document(
+            tenant_id, retried.id, retried.status, retried.metadata, None, now
+        )
+        return retried
 
 
 __all__ = [
@@ -429,4 +448,5 @@ __all__ = [
     "DocumentMetadata",
     "IngestDocument",
     "IngestResult",
+    "RetryFailedDocument",
 ]

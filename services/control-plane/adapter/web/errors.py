@@ -25,6 +25,8 @@ from application.compaction.model import InvalidCompactionSettings
 from application.identity.model import AccountLocked, InvalidCredentials
 from application.ingestion.model import (
     CorpusNotFound,
+    DocumentNotFound,
+    DocumentStateConflict,
     InvalidEnterpriseDocument,
     KnowledgeIngestionUnavailable,
     TenantNotFound,
@@ -165,9 +167,13 @@ class ApiExceptionHandler:
             return ApiErrorResponse.build(
                 ErrorCode.INVALID_INPUT, exc.message, status.HTTP_400_BAD_REQUEST, request
             )
-        if isinstance(exc, (TenantNotFound, CorpusNotFound)):
+        if isinstance(exc, (TenantNotFound, CorpusNotFound, DocumentNotFound)):
             return ApiErrorResponse.build(
                 ErrorCode.NOT_FOUND, exc.message, status.HTTP_404_NOT_FOUND, request
+            )
+        if isinstance(exc, DocumentStateConflict):
+            return ApiErrorResponse.build(
+                ErrorCode.CONFLICT, exc.message, status.HTTP_409_CONFLICT, request
             )
         if isinstance(exc, KnowledgeIngestionUnavailable):
             return ApiErrorResponse.build(
