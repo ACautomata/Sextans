@@ -50,6 +50,8 @@ EventReceiptFactory = EventEnvelopeFactory()
 class DispatchDecision:
     run_id: str
     request: Any | None = None
+    # The goal gate (pause, block or retry backoff) held every receipt unconsumed.
+    deferred: bool = False
 
 
 @dataclass(frozen=True)
