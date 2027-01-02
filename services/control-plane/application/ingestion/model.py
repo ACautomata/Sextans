@@ -1,8 +1,9 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import PurePath
+from typing import Any
 from uuid import UUID
 
 SUPPORTED_DOCUMENT_SUFFIXES = (
@@ -19,6 +20,11 @@ SUPPORTED_FORMAT_LABEL = "PDF、Word（.docx）、Excel（.xlsx/.xlsm）、Markd
 CORPUS_VISIBILITIES = ("tenant", "restricted")
 WORKBENCH_ROLES = ("member", "viewer")
 DEFAULT_MAX_DOCUMENT_BYTES = 100 * 1024 * 1024
+DEFAULT_MAX_ARCHIVE_BYTES = 200 * 1024 * 1024
+DEFAULT_MAX_EXTRACTED_BYTES = 1024 * 1024 * 1024
+DEFAULT_MAX_ARCHIVE_FILES = 500
+DEFAULT_MAX_ARCHIVE_FILE_BYTES = 100 * 1024 * 1024
+DEFAULT_MAX_COMPRESSION_RATIO = 100
 DOCUMENT_STATUSES = ("pending", "parsed", "indexed", "failed", "archived")
 
 
@@ -80,9 +86,28 @@ class RegisteredDocument:
 
 
 @dataclass(frozen=True)
+class ArchiveSkip:
+    """An archive member that was not ingested, with the reason shown to the administrator."""
+
+    path: str
+    filename: str
+    reason: str
+
+
+@dataclass(frozen=True)
+class ArchiveSummary:
+    """The archive an ingestion expanded, as reported back to the admin portal."""
+
+    filename: str
+    kind: str
+
+
+@dataclass(frozen=True)
 class IngestionReceipt:
     corpus: CorpusSummary
     documents: tuple[RegisteredDocument, ...]
+    skipped: tuple[ArchiveSkip, ...] = ()
+    archive: ArchiveSummary | None = None
 
 
 @dataclass(frozen=True)
@@ -90,6 +115,7 @@ class DocumentUpload:
     filename: str
     content: bytes
     title: str | None = None
+    metadata: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)

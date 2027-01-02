@@ -13,6 +13,8 @@ from application.compaction.model import (
 )
 from application.identity.model import Tenant, User
 from application.ingestion.model import (
+    ArchiveSkip,
+    ArchiveSummary,
     CorpusSummary,
     DocumentSummary,
     RegisteredDocument,
@@ -75,6 +77,16 @@ class ApiPayloadSerializer:
             "reason": document.reason,
             "version": document.version,
         }
+
+    def archive_skip(self, skip: ArchiveSkip) -> dict:
+        return {
+            "path": skip.path,
+            "filename": skip.filename,
+            "reason": skip.reason,
+        }
+
+    def archive_summary(self, archive: ArchiveSummary) -> dict:
+        return {"filename": archive.filename, "kind": archive.kind}
 
     def session(self, session: Session) -> dict:
         return {

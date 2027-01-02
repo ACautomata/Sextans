@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import json
 from uuid import UUID
 
 from application.audit.model import AuditAction
+from application.ingestion.archive import ArchiveExpander, ArchiveLimits
 from application.ingestion.model import (
     CorpusSelection,
     DocumentFormatPolicy,
@@ -25,6 +27,7 @@ from rest_framework.views import APIView
 from sextans.common import Uuid7
 from sextans.contracts import ErrorCode
 
+from adapter.archive.archive_reader import StandardArchiveReader
 from adapter.db.tenant_directory import DjangoTenantDirectory
 from adapter.knowledge.ingestion_client import HttpKnowledgeIngestionGateway
 from adapter.web.audit import RequestAudit
@@ -87,6 +90,30 @@ class AdminRequestReader:
         if isinstance(raw, str):
             raw = [raw]
         return tuple(str(item).strip() for item in raw if str(item).strip())
+
+    def title_overrides(self, data) -> dict[str, str]:
+        raw = data.get("title_overrides")
+        if raw in (None, ""):
+            return {}
+        if isinstance(raw, dict):
+            mapping = raw
+        else:
+            try:
+                mapping = json.loads(str(raw))
+            except ValueError as exc:
+                raise InvalidEnterpriseDocument(
+                    "标题覆盖格式无效，应为 JSON 对象（包内相对路径到标题）"
+                ) from exc
+        if not isinstance(mapping, dict):
+            raise InvalidEnterpriseDocument(
+                "标题覆盖格式无效，应为 JSON 对象（包内相对路径到标题）"
+            )
+        overrides: dict[str, str] = {}
+        for key, value in mapping.items():
+            if not isinstance(key, str) or not isinstance(value, str):
+                raise InvalidEnterpriseDocument("标题覆盖的路径与标题都必须是字符串")
+            overrides[key] = value
+        return overrides
 
     def _uuid(self, raw: object, name: str) -> UUID:
         if raw in (None, ""):
@@ -190,27 +217,27 @@ class AdminDocumentsView(APIView):
             allowed_roles=reader.roles(data),
         )
         title = reader.optional_text(data, "title")
+        title_overrides = reader.title_overrides(data)
         upload_file = request.FILES.get("file")
         if upload_file is None:
             return ApiErrorResponse.build(
                 ErrorCode.INVALID_INPUT, "请选择要上传的文档", 400, request
             )
-        policy = DocumentFormatPolicy(max_bytes=settings.ADMIN_DOCUMENT_MAX_BYTES)
         filename = str(upload_file.name or "")
-        policy.validate_filename(filename)
-        if upload_file.size is not None:
-            policy.validate_size(upload_file.size)
         upload = DocumentUpload(filename=filename, content=upload_file.read(), title=title)
+        policy = DocumentFormatPolicy(max_bytes=settings.ADMIN_DOCUMENT_MAX_BYTES)
         receipt = IngestEnterpriseDocuments(
             TenantOwnership(DjangoTenantDirectory()),
             HttpKnowledgeIngestionGateway(),
             policy,
+            self._archive_expander(),
         ).execute(
             tenant_id,
             corpus,
             (upload,),
             request_id=reader.request_id(request),
             actor_id=request.admin_account.id,
+            title_overrides=title_overrides,
         )
         self._record_audit(request, tenant_id, receipt)
         return Response(
@@ -219,8 +246,24 @@ class AdminDocumentsView(APIView):
                 "documents": [
                     ApiSerializer.registered_document(item) for item in receipt.documents
                 ],
+                "skipped": [ApiSerializer.archive_skip(item) for item in receipt.skipped],
+                "archive": (
+                    ApiSerializer.archive_summary(receipt.archive)
+                    if receipt.archive is not None
+                    else None
+                ),
             }
         )
+
+    def _archive_expander(self) -> ArchiveExpander:
+        limits = ArchiveLimits(
+            max_archive_bytes=settings.ADMIN_ARCHIVE_MAX_BYTES,
+            max_extracted_bytes=settings.ADMIN_ARCHIVE_MAX_EXTRACTED_BYTES,
+            max_file_count=settings.ADMIN_ARCHIVE_MAX_FILES,
+            max_file_bytes=settings.ADMIN_ARCHIVE_MAX_FILE_BYTES,
+            max_compression_ratio=settings.ADMIN_ARCHIVE_MAX_COMPRESSION_RATIO,
+        )
+        return ArchiveExpander(StandardArchiveReader(), limits)
 
     def _record_audit(self, request, tenant_id: UUID, receipt: IngestionReceipt) -> None:
         request_audit = RequestAudit.of(request)
@@ -242,6 +285,14 @@ class AdminDocumentsView(APIView):
                         "status": item.status,
                     }
                     for item in receipt.documents
+                ],
+                "archive": (
+                    {"filename": receipt.archive.filename, "kind": receipt.archive.kind}
+                    if receipt.archive is not None
+                    else None
+                ),
+                "skipped": [
+                    {"path": item.path, "reason": item.reason} for item in receipt.skipped
                 ],
             },
         )

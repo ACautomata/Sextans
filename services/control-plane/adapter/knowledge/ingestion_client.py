@@ -111,7 +111,7 @@ class HttpKnowledgeIngestionGateway:
                         "filename": document.filename,
                         "title": document.title,
                         "content_base64": base64.b64encode(document.content).decode("ascii"),
-                        "metadata": {},
+                        "metadata": dict(document.metadata),
                     }
                     for document in documents
                 ],

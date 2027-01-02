@@ -38,6 +38,16 @@ export interface components {
       id: string;
       username: string;
     };
+    "AdminArchiveSkip": {
+      filename: string;
+      path: string;
+      reason: string;
+    };
+    "AdminArchiveSummary": {
+      filename: string;
+      kind: components["schemas"]["AdminArchiveSummaryKindEnum"];
+    };
+    "AdminArchiveSummaryKindEnum": "zip" | "tar.gz";
     "AdminBootstrapEnvelope": {
       admin: components["schemas"]["Admin"];
     };
@@ -90,8 +100,10 @@ export interface components {
     };
     "AdminIngestedDocumentStatusEnum": "pending" | "skipped";
     "AdminIngestionEnvelope": {
+      archive: components["schemas"]["AdminArchiveSummary"] | null;
       corpus: components["schemas"]["AdminCorpus"];
       documents: components["schemas"]["AdminIngestedDocument"][];
+      skipped: components["schemas"]["AdminArchiveSkip"][];
     };
     "AdminIngestionRequest": {
       allowed_roles?: string[];
@@ -100,6 +112,7 @@ export interface components {
       file: string;
       tenant_id: string;
       title?: string | null;
+      title_overrides?: string | null;
       visibility?: components["schemas"]["VisibilityEnum"];
     };
     "AdminLoginRequest": {

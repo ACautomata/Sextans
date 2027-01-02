@@ -1,7 +1,12 @@
 from __future__ import annotations
 
 import base64
+import io
 import json
+import os
+import stat
+import tarfile
+import zipfile
 from datetime import UTC, datetime
 from pathlib import Path
 from uuid import UUID, uuid4
@@ -13,6 +18,7 @@ from adapter.db.identity.models import Tenant as TenantRow
 from adapter.db.identity.models import User as UserRow
 from adapter.db.session.models import AuditLog as AuditLogRow
 from adapter.knowledge.ingestion_client import HttpKnowledgeIngestionGateway
+from application.ingestion.archive import ArchiveLimits
 from django.conf import settings
 from django.contrib.auth.hashers import make_password
 from django.core.files.uploadedfile import SimpleUploadedFile
@@ -449,3 +455,467 @@ class TestAdminDocumentsApi:
         assert login.status_code == 200
         response = self.upload(member, tenant_id=tenant.id, corpus_name="新库")
         assert response.status_code == 401
+
+
+class TestAdminArchiveIngestion:
+    """Archive batch ingestion: one-level extraction, safety rules and per-item results."""
+
+    @pytest.fixture(autouse=True)
+    def knowledge(self, monkeypatch):
+        fake = FakeKnowledgeService(secret=settings.INTERNAL_JWT_SECRET)
+        client = httpx.Client(transport=httpx.MockTransport(fake.handler))
+        monkeypatch.setattr(HttpKnowledgeIngestionGateway, "_shared_client", client)
+        yield fake
+        client.close()
+
+    def create_tenant(self) -> TenantRow:
+        return TenantRow.objects.using("default").create(
+            name="演示租户", slug=f"demo-{uuid4().hex[:8]}", status="active"
+        )
+
+    def login_admin(self) -> Client:
+        AdminAccountRow.objects.using("default").create(
+            username="admin", password_hash=make_password(ADMIN_PASSWORD)
+        )
+        client = Client()
+        response = client.post(
+            "/api/admin/login",
+            data=json.dumps({"username": "admin", "password": ADMIN_PASSWORD}),
+            content_type="application/json",
+        )
+        assert response.status_code == 200
+        return client
+
+    def zip_bytes(self, entries: dict[str, bytes] | list[tuple[zipfile.ZipInfo, bytes]]) -> bytes:
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+            if isinstance(entries, dict):
+                for name, content in entries.items():
+                    archive.writestr(name, content)
+            else:
+                for info, content in entries:
+                    archive.writestr(info, content)
+        return buffer.getvalue()
+
+    def tar_gz_bytes(self, entries: list[tuple[tarfile.TarInfo, bytes | None]]) -> bytes:
+        buffer = io.BytesIO()
+        with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
+            for info, content in entries:
+                if content is None:
+                    archive.addfile(info)
+                else:
+                    archive.addfile(info, io.BytesIO(content))
+        return buffer.getvalue()
+
+    def tar_file(
+        self, name: str, content: bytes = b"", **overrides
+    ) -> tuple[tarfile.TarInfo, bytes]:
+        info = tarfile.TarInfo(name)
+        info.size = len(content)
+        for key, value in overrides.items():
+            setattr(info, key, value)
+        return info, content
+
+    def upload_archive(
+        self,
+        client: Client,
+        *,
+        tenant_id: UUID,
+        filename: str,
+        content: bytes,
+        **fields,
+    ):
+        data = {"tenant_id": str(tenant_id), **{k: v for k, v in fields.items() if v is not None}}
+        data["file"] = SimpleUploadedFile(
+            filename, content, content_type="application/octet-stream"
+        )
+        return client.post("/api/admin/documents", data=data)
+
+    @pytest.mark.django_db(databases=["default", "session"])
+    def test_uploads_zip_archive_expands_supported_members_and_reports_skips(
+        self, knowledge: FakeKnowledgeService
+    ) -> None:
+        tenant = self.create_tenant()
+        client = self.login_admin()
+        archive = self.zip_bytes(
+            {
+                "docs/report.md": "# 中试报告\n\n磷酸锰铁锂正极材料。\n".encode(),
+                "slides/overview.html": (
+                    "<html><body><h1>概览</h1><p>正文</p></body></html>"
+                ).encode(),
+                "docs/notes.txt": b"plain text",
+                "docs/nested.zip": self.zip_bytes({"inner.md": "# 内部文档\n\n正文".encode()}),
+                "docs/empty.md": b"",
+            }
+        )
+
+        response = self.upload_archive(
+            client, tenant_id=tenant.id, filename="bundle.zip", content=archive,
+            corpus_name="企业研发报告",
+        )
+        assert response.status_code == 200
+        body = response.json()
+        assert body["archive"] == {"filename": "bundle.zip", "kind": "zip"}
+        assert [item["filename"] for item in body["documents"]] == [
+            "report.md",
+            "overview.html",
+        ]
+        assert [item["title"] for item in body["documents"]] == ["report", "overview"]
+        assert [item["status"] for item in body["documents"]] == ["pending", "pending"]
+        skipped = {item["path"]: item for item in body["skipped"]}
+        assert set(skipped) == {"docs/notes.txt", "docs/nested.zip", "docs/empty.md"}
+        assert "不支持的文件格式：.txt" in skipped["docs/notes.txt"]["reason"]
+        assert skipped["docs/notes.txt"]["filename"] == "notes.txt"
+        assert "嵌套压缩包" in skipped["docs/nested.zip"]["reason"]
+        assert "文件内容为空" in skipped["docs/empty.md"]["reason"]
+
+        sent = knowledge.requests[-1]["json"]["documents"]
+        assert [(item["filename"], item["title"]) for item in sent] == [
+            ("report.md", "report"),
+            ("overview.html", "overview"),
+        ]
+        assert sent[0]["metadata"] == {
+            "archive_filename": "bundle.zip",
+            "archive_path": "docs/report.md",
+        }
+        assert sent[1]["metadata"]["archive_path"] == "slides/overview.html"
+        assert sent[0]["content_base64"] == base64.b64encode(
+            "# 中试报告\n\n磷酸锰铁锂正极材料。\n".encode()
+        ).decode("ascii")
+
+    @pytest.mark.django_db(databases=["default", "session"])
+    @pytest.mark.parametrize("archive_name", ["bundle.tar.gz", "bundle.tgz"])
+    def test_uploads_tar_gz_and_tgz_archives(
+        self, knowledge: FakeKnowledgeService, archive_name: str
+    ) -> None:
+        tenant = self.create_tenant()
+        client = self.login_admin()
+        archive = self.tar_gz_bytes(
+            [
+                self.tar_file("docs/report.md", "# 中试报告\n\n磷酸锰铁锂正极材料。\n".encode()),
+                self.tar_file("notes.txt", b"plain text"),
+            ]
+        )
+
+        response = self.upload_archive(
+            client, tenant_id=tenant.id, filename=archive_name, content=archive,
+            corpus_name="企业研发报告",
+        )
+        assert response.status_code == 200
+        body = response.json()
+        assert body["archive"] == {"filename": archive_name, "kind": "tar.gz"}
+        assert [item["filename"] for item in body["documents"]] == ["report.md"]
+        assert body["documents"][0]["title"] == "report"
+        assert body["skipped"] == [
+            {
+                "path": "notes.txt",
+                "filename": "notes.txt",
+                "reason": (
+                    "不支持的文件格式：.txt"
+                    "（支持 PDF、Word（.docx）、Excel（.xlsx/.xlsm）、Markdown、HTML）"
+                ),
+            }
+        ]
+        sent = knowledge.requests[-1]["json"]["documents"]
+        assert sent[0]["metadata"]["archive_path"] == "docs/report.md"
+
+    @pytest.mark.django_db(databases=["default", "session"])
+    @pytest.mark.parametrize("member", ["../evil.md", "docs/../../evil.md"])
+    def test_rejects_zip_path_traversal(
+        self, knowledge: FakeKnowledgeService, member: str
+    ) -> None:
+        tenant = self.create_tenant()
+        client = self.login_admin()
+        archive = self.zip_bytes({member: "# 恶意文档\n\n正文".encode()})
+
+        response = self.upload_archive(
+            client, tenant_id=tenant.id, filename="bundle.zip", content=archive,
+            corpus_name="企业研发报告",
+        )
+        assert response.status_code == 400
+        assert response.json()["code"] == "INVALID_INPUT"
+        assert "路径穿越" in response.json()["message"]
+        assert knowledge.requests == []
+
+    @pytest.mark.django_db(databases=["default", "session"])
+    def test_rejects_tar_gz_path_traversal(self, knowledge: FakeKnowledgeService) -> None:
+        tenant = self.create_tenant()
+        client = self.login_admin()
+        archive = self.tar_gz_bytes(
+            [self.tar_file("../evil.md", "# 恶意文档\n\n正文".encode())]
+        )
+
+        response = self.upload_archive(
+            client, tenant_id=tenant.id, filename="bundle.tar.gz", content=archive,
+            corpus_name="企业研发报告",
+        )
+        assert response.status_code == 400
+        assert "路径穿越" in response.json()["message"]
+        assert knowledge.requests == []
+
+    @pytest.mark.django_db(databases=["default", "session"])
+    def test_rejects_absolute_paths(self, knowledge: FakeKnowledgeService) -> None:
+        tenant = self.create_tenant()
+        client = self.login_admin()
+        zip_archive = self.zip_bytes({"/etc/evil.md": b"# evil\n\nbody"})
+        tar_archive = self.tar_gz_bytes([self.tar_file("/etc/evil.md", b"# evil\n\nbody")])
+
+        for filename, content in (("zip.zip", zip_archive), ("bundle.tar.gz", tar_archive)):
+            response = self.upload_archive(
+                client, tenant_id=tenant.id, filename=filename, content=content,
+                corpus_name="企业研发报告",
+            )
+            assert response.status_code == 400, filename
+            assert "绝对路径" in response.json()["message"]
+        assert knowledge.requests == []
+
+    @pytest.mark.django_db(databases=["default", "session"])
+    def test_rejects_symbolic_links(self, knowledge: FakeKnowledgeService) -> None:
+        tenant = self.create_tenant()
+        client = self.login_admin()
+        link_info = zipfile.ZipInfo("docs/link.md")
+        link_info.external_attr = (stat.S_IFLNK | 0o777) << 16
+        zip_archive = self.zip_bytes([(link_info, b"/etc/passwd")])
+        tar_archive = self.tar_gz_bytes(
+            [
+                self.tar_file(
+                    "docs/link.md", b"", type=tarfile.SYMTYPE, linkname="/etc/passwd", size=0
+                )
+            ]
+        )
+
+        for filename, content in (("bundle.zip", zip_archive), ("bundle.tar.gz", tar_archive)):
+            response = self.upload_archive(
+                client, tenant_id=tenant.id, filename=filename, content=content,
+                corpus_name="企业研发报告",
+            )
+            assert response.status_code == 400, filename
+            assert "符号链接" in response.json()["message"]
+        assert knowledge.requests == []
+
+    @pytest.mark.django_db(databases=["default", "session"])
+    @override_settings(ADMIN_ARCHIVE_MAX_FILES=2)
+    def test_rejects_archive_with_too_many_files(self, knowledge: FakeKnowledgeService) -> None:
+        tenant = self.create_tenant()
+        client = self.login_admin()
+        archive = self.zip_bytes(
+            {
+                "a.md": b"# a\n\nbody",
+                "b.md": b"# b\n\nbody",
+                "c.md": b"# c\n\nbody",
+            }
+        )
+
+        response = self.upload_archive(
+            client, tenant_id=tenant.id, filename="bundle.zip", content=archive,
+            corpus_name="企业研发报告",
+        )
+        assert response.status_code == 400
+        assert "文件数超过上限 2" in response.json()["message"]
+        assert knowledge.requests == []
+
+    @pytest.mark.django_db(databases=["default", "session"])
+    @override_settings(ADMIN_ARCHIVE_MAX_FILE_BYTES=64)
+    def test_rejects_member_over_single_file_limit(self, knowledge: FakeKnowledgeService) -> None:
+        tenant = self.create_tenant()
+        client = self.login_admin()
+        archive = self.zip_bytes({"docs/report.md": b"# report\n\n" + b"x" * 200})
+
+        response = self.upload_archive(
+            client, tenant_id=tenant.id, filename="bundle.zip", content=archive,
+            corpus_name="企业研发报告",
+        )
+        assert response.status_code == 400
+        assert "单个文件大小超过上限 64 字节" in response.json()["message"]
+        assert knowledge.requests == []
+
+    @pytest.mark.django_db(databases=["default", "session"])
+    @override_settings(ADMIN_ARCHIVE_MAX_BYTES=128)
+    def test_rejects_archive_over_whole_archive_size_limit(
+        self, knowledge: FakeKnowledgeService
+    ) -> None:
+        tenant = self.create_tenant()
+        client = self.login_admin()
+        archive = self.zip_bytes({"docs/report.md": b"# report\n\n" + os.urandom(512)})
+
+        response = self.upload_archive(
+            client, tenant_id=tenant.id, filename="bundle.zip", content=archive,
+            corpus_name="企业研发报告",
+        )
+        assert response.status_code == 400
+        assert "压缩包大小超过上限 128 字节" in response.json()["message"]
+        assert knowledge.requests == []
+
+    @pytest.mark.django_db(databases=["default", "session"])
+    @override_settings(ADMIN_ARCHIVE_MAX_EXTRACTED_BYTES=100)
+    def test_rejects_archive_over_total_extracted_size_limit(
+        self, knowledge: FakeKnowledgeService
+    ) -> None:
+        tenant = self.create_tenant()
+        client = self.login_admin()
+        archive = self.zip_bytes(
+            {
+                "a.md": b"# a\n\n" + os.urandom(60),
+                "b.md": b"# b\n\n" + os.urandom(60),
+            }
+        )
+
+        response = self.upload_archive(
+            client, tenant_id=tenant.id, filename="bundle.zip", content=archive,
+            corpus_name="企业研发报告",
+        )
+        assert response.status_code == 400
+        assert "解压总量超过上限 100 字节" in response.json()["message"]
+        assert knowledge.requests == []
+
+    @pytest.mark.django_db(databases=["default", "session"])
+    def test_rejects_zip_member_compression_ratio_bomb(
+        self, knowledge: FakeKnowledgeService
+    ) -> None:
+        tenant = self.create_tenant()
+        client = self.login_admin()
+        bomb = zipfile.ZipInfo("docs/bomb.md")
+        bomb.compress_type = zipfile.ZIP_DEFLATED
+        noise = zipfile.ZipInfo("noise.md")
+        archive = self.zip_bytes([(bomb, b"\0" * 300_000), (noise, os.urandom(200_000))])
+
+        response = self.upload_archive(
+            client, tenant_id=tenant.id, filename="bundle.zip", content=archive,
+            corpus_name="企业研发报告",
+        )
+        assert response.status_code == 400
+        assert "压缩比" in response.json()["message"]
+        assert "docs/bomb.md" in response.json()["message"]
+        assert knowledge.requests == []
+
+    @pytest.mark.django_db(databases=["default", "session"])
+    def test_rejects_tar_gz_whole_archive_compression_ratio_bomb(
+        self, knowledge: FakeKnowledgeService
+    ) -> None:
+        tenant = self.create_tenant()
+        client = self.login_admin()
+        archive = self.tar_gz_bytes(
+            [self.tar_file("docs/bomb.md", b"\0" * 500_000)]
+        )
+
+        response = self.upload_archive(
+            client, tenant_id=tenant.id, filename="bundle.tar.gz", content=archive,
+            corpus_name="企业研发报告",
+        )
+        assert response.status_code == 400
+        message = response.json()["message"]
+        assert "压缩比" in message
+        assert "整包" in message
+        assert knowledge.requests == []
+
+    @pytest.mark.django_db(databases=["default", "session"])
+    def test_archive_titles_default_to_filename_and_can_be_overridden(
+        self, knowledge: FakeKnowledgeService
+    ) -> None:
+        tenant = self.create_tenant()
+        client = self.login_admin()
+        archive = self.zip_bytes(
+            {
+                "a/report.md": b"# a\n\nbody a",
+                "b/report.md": b"# b\n\nbody b",
+                "c/unique.html": b"<html><body><p>unique</p></body></html>",
+            }
+        )
+
+        response = self.upload_archive(
+            client,
+            tenant_id=tenant.id,
+            filename="bundle.zip",
+            content=archive,
+            corpus_name="企业研发报告",
+            title_overrides=json.dumps(
+                {"a/report.md": "一季度报告", "c/unique.html": "年度总结"}
+            ),
+        )
+        assert response.status_code == 200
+        documents = response.json()["documents"]
+        assert [item["filename"] for item in documents].count("report.md") == 2
+        assert {item["title"] for item in documents} == {
+            "一季度报告",
+            "b/report",
+            "年度总结",
+        }
+        sent = knowledge.requests[-1]["json"]["documents"]
+        assert {item["metadata"]["archive_path"]: item["title"] for item in sent} == {
+            "a/report.md": "一季度报告",
+            "b/report.md": "b/report",
+            "c/unique.html": "年度总结",
+        }
+
+    @pytest.mark.django_db(databases=["default", "session"])
+    def test_archive_without_supported_documents_is_rejected_with_skip_reasons(
+        self, knowledge: FakeKnowledgeService
+    ) -> None:
+        tenant = self.create_tenant()
+        client = self.login_admin()
+        archive = self.zip_bytes({"docs/notes.txt": b"plain text", "photos/pic.jpg": b"\xff\xd8"})
+
+        response = self.upload_archive(
+            client, tenant_id=tenant.id, filename="bundle.zip", content=archive,
+            corpus_name="企业研发报告",
+        )
+        assert response.status_code == 400
+        message = response.json()["message"]
+        assert "没有可录入的受支持文档" in message
+        assert "docs/notes.txt" in message
+        assert "不支持的文件格式：.txt" in message
+        assert knowledge.requests == []
+
+    @pytest.mark.django_db(databases=["default", "session"])
+    def test_rejects_malformed_archive_and_invalid_title_overrides(
+        self, knowledge: FakeKnowledgeService
+    ) -> None:
+        tenant = self.create_tenant()
+        client = self.login_admin()
+        malformed = self.upload_archive(
+            client, tenant_id=tenant.id, filename="bundle.zip", content=b"not a zip",
+            corpus_name="企业研发报告",
+        )
+        assert malformed.status_code == 400
+        assert "无法读取压缩包" in malformed.json()["message"]
+
+        archive = self.zip_bytes({"a.md": b"# a\n\nbody"})
+        bad_overrides = self.upload_archive(
+            client, tenant_id=tenant.id, filename="bundle.zip", content=archive,
+            corpus_name="企业研发报告", title_overrides="not-json",
+        )
+        assert bad_overrides.status_code == 400
+        assert "标题覆盖" in bad_overrides.json()["message"]
+        assert knowledge.requests == []
+
+    @pytest.mark.django_db(databases=["default", "session"])
+    def test_single_document_upload_reports_no_archive_fields(
+        self, knowledge: FakeKnowledgeService
+    ) -> None:
+        tenant = self.create_tenant()
+        client = self.login_admin()
+
+        response = self.upload_archive(
+            client, tenant_id=tenant.id, filename="report.md", content=MARKDOWN,
+            corpus_name="企业研发报告",
+        )
+        assert response.status_code == 200
+        body = response.json()
+        assert body["archive"] is None
+        assert body["skipped"] == []
+        assert body["documents"][0]["filename"] == "report.md"
+
+
+class TestArchiveSafetyLimits:
+    def test_default_limits_match_the_admin_archive_safety_boundary(self) -> None:
+        limits = ArchiveLimits()
+        assert limits.max_archive_bytes == 200 * 1024 * 1024
+        assert limits.max_extracted_bytes == 1024 * 1024 * 1024
+        assert limits.max_file_count == 500
+        assert limits.max_file_bytes == 100 * 1024 * 1024
+        assert limits.max_compression_ratio == 100
+        assert settings.ADMIN_ARCHIVE_MAX_BYTES == 200 * 1024 * 1024
+        assert settings.ADMIN_ARCHIVE_MAX_EXTRACTED_BYTES == 1024 * 1024 * 1024
+        assert settings.ADMIN_ARCHIVE_MAX_FILES == 500
+        assert settings.ADMIN_ARCHIVE_MAX_FILE_BYTES == 100 * 1024 * 1024
+        assert settings.ADMIN_ARCHIVE_MAX_COMPRESSION_RATIO == 100

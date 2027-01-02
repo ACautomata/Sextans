@@ -107,6 +107,17 @@ class AdminIngestedDocumentSerializer(serializers.Serializer):
     version = serializers.IntegerField()
 
 
+class AdminArchiveSkipSerializer(serializers.Serializer):
+    path = serializers.CharField()
+    filename = serializers.CharField()
+    reason = serializers.CharField()
+
+
+class AdminArchiveSummarySerializer(serializers.Serializer):
+    filename = serializers.CharField()
+    kind = serializers.ChoiceField(choices=["zip", "tar.gz"])
+
+
 class AdminIngestionRequestSerializer(serializers.Serializer):
     tenant_id = serializers.UUIDField()
     corpus_id = serializers.UUIDField(required=False, allow_null=True)
@@ -118,12 +129,20 @@ class AdminIngestionRequestSerializer(serializers.Serializer):
         child=serializers.CharField(), required=False
     )
     title = serializers.CharField(required=False, allow_blank=True, allow_null=True)
+    title_overrides = serializers.CharField(
+        required=False,
+        allow_blank=True,
+        allow_null=True,
+        help_text="标题覆盖：JSON 对象字符串，键为包内相对路径，值为文档标题。",
+    )
     file = serializers.FileField()
 
 
 class AdminIngestionEnvelopeSerializer(serializers.Serializer):
     corpus = AdminCorpusSerializer()
     documents = AdminIngestedDocumentSerializer(many=True)
+    skipped = AdminArchiveSkipSerializer(many=True)
+    archive = AdminArchiveSummarySerializer(allow_null=True)
 
 
 class ResearchTaskEventRequestSerializer(serializers.Serializer):

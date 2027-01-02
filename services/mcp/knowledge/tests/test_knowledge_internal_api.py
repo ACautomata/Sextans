@@ -311,3 +311,33 @@ class TestKnowledgeInternalApi:
             "document_id"
         ]
 
+
+    async def test_uploaded_document_keeps_archive_provenance_metadata(
+        self, internal_api, repository
+    ):
+        client, _ = internal_api
+        created = await client.post(
+            "/internal/documents",
+            headers=self.headers(),
+            json=self.payload(
+                corpus={"name": "内部报告库", "visibility": "tenant", "allowed_roles": []},
+                documents=[
+                    self.document_payload(
+                        "report.md",
+                        MARKDOWN_REPORT,
+                        title="中试报告",
+                        metadata={
+                            "archive_filename": "bundle.zip",
+                            "archive_path": "docs/report.md",
+                        },
+                    )
+                ],
+            ),
+        )
+        assert created.status_code == 200
+        document_id = UUID(created.json()["documents"][0]["document_id"])
+        stored = await repository.get_document(TENANT_A, document_id)
+        assert stored is not None
+        assert stored.metadata["archive_filename"] == "bundle.zip"
+        assert stored.metadata["archive_path"] == "docs/report.md"
+        assert stored.metadata["filename"] == "report.md"

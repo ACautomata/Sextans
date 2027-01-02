@@ -286,6 +286,21 @@ KNOWLEDGE_INGEST_SCOPE = os.environ.get("KNOWLEDGE_INGEST_SCOPE", "knowledge:ing
 ADMIN_DOCUMENT_MAX_BYTES = int(
     os.environ.get("ADMIN_DOCUMENT_MAX_BYTES", str(100 * 1024 * 1024))
 )
+# 管理端压缩包批量录入的安全边界（ADR 0024）：整包大小、解压总量、文件数、
+# 单文件大小与压缩比上限；超限即整次上传被拒。
+ADMIN_ARCHIVE_MAX_BYTES = int(
+    os.environ.get("ADMIN_ARCHIVE_MAX_BYTES", str(200 * 1024 * 1024))
+)
+ADMIN_ARCHIVE_MAX_EXTRACTED_BYTES = int(
+    os.environ.get("ADMIN_ARCHIVE_MAX_EXTRACTED_BYTES", str(1024 * 1024 * 1024))
+)
+ADMIN_ARCHIVE_MAX_FILES = int(os.environ.get("ADMIN_ARCHIVE_MAX_FILES", "500"))
+ADMIN_ARCHIVE_MAX_FILE_BYTES = int(
+    os.environ.get("ADMIN_ARCHIVE_MAX_FILE_BYTES", str(100 * 1024 * 1024))
+)
+ADMIN_ARCHIVE_MAX_COMPRESSION_RATIO = int(
+    os.environ.get("ADMIN_ARCHIVE_MAX_COMPRESSION_RATIO", "100")
+)
 _INTERNAL_JWT_SECRET = os.environ.get("INTERNAL_JWT_SECRET")
 if not _INTERNAL_JWT_SECRET:
     if not DEBUG:

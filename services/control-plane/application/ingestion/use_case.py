@@ -1,9 +1,13 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
 from uuid import UUID
 
 from application.identity.model import Tenant
+from application.ingestion.archive import ArchiveExpander
 from application.ingestion.model import (
+    ArchiveSkip,
+    ArchiveSummary,
     CorpusSelection,
     CorpusSummary,
     DocumentFormatPolicy,
@@ -73,17 +77,24 @@ class ListEnterpriseDocuments:
 
 
 class IngestEnterpriseDocuments:
-    """Validates the target corpus, format, size and ownership, then registers pending docs."""
+    """Validates the target corpus, format, size and ownership, then registers pending docs.
+
+    An archive upload is expanded one level under the archive safety limits; each
+    supported member becomes its own document, while unsupported, nested or empty
+    members are reported back with a skip reason.
+    """
 
     def __init__(
         self,
         tenants: TenantOwnership,
         gateway: KnowledgeIngestionGateway,
         policy: DocumentFormatPolicy | None = None,
+        archive_expander: ArchiveExpander | None = None,
     ) -> None:
         self._tenants = tenants
         self._gateway = gateway
         self._policy = policy if policy is not None else DocumentFormatPolicy()
+        self._archive_expander = archive_expander
 
     def execute(
         self,
@@ -93,13 +104,51 @@ class IngestEnterpriseDocuments:
         *,
         request_id: str,
         actor_id: UUID,
+        title_overrides: Mapping[str, str] | None = None,
     ) -> IngestionReceipt:
         if not uploads:
             raise InvalidEnterpriseDocument("至少需要上传一份文档")
         tenant = self._tenants.require_active(tenant_id)
         corpus.validate()
+        accepted: list[DocumentUpload] = []
+        skipped: list[ArchiveSkip] = []
+        archive: ArchiveSummary | None = None
         for upload in uploads:
-            self._policy.validate(upload)
-        return self._gateway.register_documents(
-            tenant.id, corpus.normalized(), uploads, request_id=request_id, actor_id=actor_id
+            if self._is_archive(upload.filename):
+                expansion = self._archive_expander.expand(upload, title_overrides)
+                accepted.extend(expansion.documents)
+                skipped.extend(expansion.skipped)
+                archive = ArchiveSummary(
+                    filename=expansion.archive_filename, kind=expansion.kind
+                )
+            else:
+                self._policy.validate(upload)
+                accepted.append(upload)
+        if not accepted:
+            if skipped:
+                raise InvalidEnterpriseDocument(
+                    f"压缩包内没有可录入的受支持文档（{self._skip_summary(skipped)}）"
+                )
+            raise InvalidEnterpriseDocument("压缩包内没有可录入的受支持文档")
+        receipt = self._gateway.register_documents(
+            tenant.id,
+            corpus.normalized(),
+            tuple(accepted),
+            request_id=request_id,
+            actor_id=actor_id,
         )
+        return IngestionReceipt(
+            corpus=receipt.corpus,
+            documents=receipt.documents,
+            skipped=tuple(skipped),
+            archive=archive,
+        )
+
+    def _is_archive(self, filename: str) -> bool:
+        return self._archive_expander is not None and self._archive_expander.handles(filename)
+
+    def _skip_summary(self, skipped: list[ArchiveSkip]) -> str:
+        reasons = "；".join(f"{item.path}：{item.reason}" for item in skipped[:5])
+        if len(skipped) > 5:
+            reasons += f"；等共 {len(skipped)} 项"
+        return reasons
