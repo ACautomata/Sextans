@@ -50,11 +50,29 @@ body {
   font-size: 14px;
 }
 
-.admin-field input {
+.admin-field input,
+.admin-field textarea {
   padding: 10px 12px;
   border: 1px solid #cbd2d9;
   border-radius: 8px;
   font-size: 14px;
+  font-family: inherit;
+}
+
+.admin-results {
+  margin-top: 32px;
+}
+
+.admin-result--success {
+  color: #0f7b0f;
+}
+
+.admin-result--skipped {
+  color: #7b8794;
+}
+
+.admin-result--failed {
+  color: #b42318;
 }
 
 .admin-field select,

@@ -108,6 +108,8 @@ describe("admin document ingestion panel", () => {
           version: 1,
         },
       ],
+      skipped: [],
+      archive: null,
     });
     const listDocuments = vi
       .fn()
@@ -162,6 +164,8 @@ describe("admin document ingestion panel", () => {
           version: 1,
         },
       ],
+      skipped: [],
+      archive: null,
     });
     const api = createApi({ listCorpora, listDocuments, uploadDocument });
     render(<App api={api} />);
@@ -212,6 +216,97 @@ describe("admin document ingestion panel", () => {
 
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "受限语料库需要至少一个允许角色",
+    );
+    expect(uploadDocument).not.toHaveBeenCalled();
+  });
+
+  it("uploads an archive and shows success and skip reasons per member", async () => {
+    const uploadDocument = vi.fn().mockResolvedValue({
+      corpus: CORPUS,
+      documents: [
+        {
+          document_id: INDEXED_DOCUMENT.document_id,
+          title: "一季度报告",
+          filename: "report.md",
+          status: "pending",
+          reason: null,
+          version: 1,
+        },
+      ],
+      skipped: [
+        {
+          path: "docs/notes.txt",
+          filename: "notes.txt",
+          reason:
+            "不支持的文件格式：.txt（支持 PDF、Word（.docx）、Excel（.xlsx/.xlsm）、Markdown、HTML）",
+        },
+        {
+          path: "docs/nested.zip",
+          filename: "nested.zip",
+          reason: "嵌套压缩包不递归解析：docs/nested.zip",
+        },
+      ],
+      archive: { filename: "bundle.zip", kind: "zip" as const },
+    });
+    const api = createApi({ uploadDocument });
+    render(<App api={api} />);
+
+    await screen.findByText("report.pdf");
+    selectFile("bundle.zip", "zip-bytes", "application/zip");
+    fireEvent.change(
+      screen.getByLabelText("文档标题覆盖（可选，每行「包内路径=标题」）"),
+      { target: { value: "docs/report.md=一季度报告" } },
+    );
+    fireEvent.click(screen.getByRole("button", { name: "上传文档" }));
+
+    expect(await screen.findByText("已提交 1 份文档，跳过 2 项")).toBeInTheDocument();
+    const input = uploadDocument.mock.calls[0][0];
+    expect(input.title).toBeUndefined();
+    expect(input.titleOverrides).toEqual({ "docs/report.md": "一季度报告" });
+    expect(input.file.name).toBe("bundle.zip");
+
+    expect(await screen.findByRole("heading", { name: "录入结果" })).toBeInTheDocument();
+    expect(screen.getByText("成功")).toBeInTheDocument();
+    expect(screen.getAllByText("跳过")).toHaveLength(2);
+    expect(screen.getByText("docs/notes.txt")).toBeInTheDocument();
+    expect(screen.getByText("嵌套压缩包不递归解析：docs/nested.zip")).toBeInTheDocument();
+    expect(screen.getByText("一季度报告")).toBeInTheDocument();
+  });
+
+  it("shows the rejection reason when an archive violates the safety rules", async () => {
+    const uploadDocument = vi
+      .fn()
+      .mockRejectedValue(
+        new AdminApiError(400, "INVALID_INPUT", "压缩包包含路径穿越成员：../evil.md"),
+      );
+    const api = createApi({ uploadDocument });
+    render(<App api={api} />);
+
+    await screen.findByText("report.pdf");
+    selectFile("bundle.tar.gz", "tar-bytes", "application/gzip");
+    fireEvent.click(screen.getByRole("button", { name: "上传文档" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "压缩包包含路径穿越成员：../evil.md",
+    );
+    expect(uploadDocument).toHaveBeenCalledTimes(1);
+  });
+
+  it("rejects malformed title override lines before uploading", async () => {
+    const uploadDocument = vi.fn();
+    const api = createApi({ uploadDocument });
+    render(<App api={api} />);
+
+    await screen.findByText("report.pdf");
+    selectFile("bundle.zip", "zip-bytes", "application/zip");
+    fireEvent.change(
+      screen.getByLabelText("文档标题覆盖（可选，每行「包内路径=标题」）"),
+      { target: { value: "missing-separator" } },
+    );
+    fireEvent.click(screen.getByRole("button", { name: "上传文档" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "标题覆盖格式应为「包内路径=标题」，每行一条",
     );
     expect(uploadDocument).not.toHaveBeenCalled();
   });

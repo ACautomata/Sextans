@@ -37,3 +37,43 @@ describe("AdminApiClient audit log queries", () => {
     }
   });
 });
+
+describe("AdminApiClient archive uploads", () => {
+  it("sends archive title overrides as a JSON form field", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      response(200, {
+        corpus: {
+          corpus_id: "01900000-0000-7000-8000-000000000030",
+          name: "内部报告库",
+          source_type: "internal_report",
+          visibility: "tenant",
+          allowed_roles: [],
+          document_count: 0,
+        },
+        documents: [],
+        skipped: [],
+        archive: { filename: "bundle.zip", kind: "zip" },
+      }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      const file = new File(["zip-bytes"], "bundle.zip", { type: "application/zip" });
+      await new AdminApiClient().uploadDocument({
+        tenantId: "01900000-0000-7000-8000-000000000020",
+        corpusName: "内部报告库",
+        titleOverrides: { "docs/report.md": "一季度报告" },
+        file,
+      });
+      const [url, request] = fetchMock.mock.calls[0];
+      expect(url).toBe("/api/admin/documents");
+      expect(request.method).toBe("POST");
+      const body = request.body as FormData;
+      expect(body.get("title_overrides")).toBe(
+        JSON.stringify({ "docs/report.md": "一季度报告" }),
+      );
+      expect(body.get("corpus_name")).toBe("内部报告库");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});

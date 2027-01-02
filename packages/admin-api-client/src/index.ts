@@ -10,6 +10,8 @@ export type AdminTenant = AdminApiSchemas["AdminTenant"];
 export type AdminCorpus = AdminApiSchemas["AdminCorpus"];
 export type AdminDocument = AdminApiSchemas["AdminDocument"];
 export type AdminIngestedDocument = AdminApiSchemas["AdminIngestedDocument"];
+export type AdminArchiveSkip = AdminApiSchemas["AdminArchiveSkip"];
+export type AdminArchiveSummary = AdminApiSchemas["AdminArchiveSummary"];
 export type AdminIngestionReceipt = AdminApiSchemas["AdminIngestionEnvelope"];
 
 export class AdminApiError extends Error {
@@ -38,6 +40,8 @@ export interface AdminDocumentUploadInput {
   visibility?: "tenant" | "restricted";
   allowedRoles?: Array<"member" | "viewer">;
   title?: string;
+  /** Archive member relative path to document title; ignored for single-document uploads. */
+  titleOverrides?: Record<string, string>;
   file: File;
 }
 
@@ -176,6 +180,9 @@ export class AdminApiClient {
       body.append("allowed_roles", role);
     }
     if (input.title) body.set("title", input.title);
+    if (input.titleOverrides && Object.keys(input.titleOverrides).length > 0) {
+      body.set("title_overrides", JSON.stringify(input.titleOverrides));
+    }
     body.set("file", input.file);
     return this.request<AdminIngestionReceipt>("/api/admin/documents", {
       method: "POST",

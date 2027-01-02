@@ -31,6 +31,8 @@ function createApi(overrides: Partial<AdminApi> = {}): AdminApi {
         document_count: 0,
       },
       documents: [],
+      skipped: [],
+      archive: null,
     }),
     ...overrides,
   };
