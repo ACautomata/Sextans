@@ -5,6 +5,7 @@ import logging
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass
+from uuid import UUID
 
 import httpx
 from application.session.model import (
@@ -96,7 +97,8 @@ class HttpAgentRuntimeGateway:
             actor_id=request.resume.actor_id if request.resume else request.actor_id,
             session_id=str(request.session_id),
         )
-        response = self._send(
+        response = self._request(
+            "POST",
             f"{self._base_url}/internal/sessions/{request.session_id}/runs",
             payload=request.model_dump(mode="json"),
             headers={"Authorization": f"Bearer {token}", "X-Request-ID": request.request_id},
@@ -123,7 +125,8 @@ class HttpAgentRuntimeGateway:
             teammate_id=str(request.teammate_id),
             session_id=str(request.research_task_id),
         )
-        response = self._send(
+        response = self._request(
+            "POST",
             f"{self._base_url}/internal/research-tasks/{request.research_task_id}/teammates/{request.teammate_id}/runs",
             payload=request.model_dump(mode="json"),
             headers={"Authorization": f"Bearer {token}", "X-Request-ID": request.request_id},
@@ -143,7 +146,8 @@ class HttpAgentRuntimeGateway:
             actor_id=request.actor_id,
             session_id=str(request.session_id),
         )
-        response = self._send(
+        response = self._request(
+            "POST",
             f"{self._base_url}/internal/sessions/{request.session_id}/resumes",
             payload=request.model_dump(mode="json"),
             headers={
@@ -168,7 +172,8 @@ class HttpAgentRuntimeGateway:
             request_id=request.request_id,
             scope="runtime:cancel",
         )
-        response = self._send(
+        response = self._request(
+            "POST",
             f"{self._base_url}/internal/sessions/{request.session_id}/cancel",
             payload=request.model_dump(mode="json"),
             headers={"Authorization": f"Bearer {token}", "X-Request-ID": request.request_id},
@@ -190,7 +195,8 @@ class HttpAgentRuntimeGateway:
             scope="runtime:compact",
             session_id=str(request.session_id),
         )
-        response = self._send(
+        response = self._request(
+            "POST",
             f"{self._base_url}/internal/sessions/{request.session_id}/compact",
             payload=request.model_dump(mode="json"),
             headers={"Authorization": f"Bearer {token}", "X-Request-ID": request.request_id},
@@ -204,7 +210,12 @@ class HttpAgentRuntimeGateway:
             raise RuntimeUnavailable(str(exc)) from exc
 
     def list_cards(
-        self, *, tenant_id, user_id, session_id, request_id: str
+        self,
+        *,
+        tenant_id: UUID,
+        user_id: UUID,
+        session_id: UUID,
+        request_id: str,
     ) -> MemoryCardListOutput:
         token = InternalToken.issue(
             secret=self._secret,
@@ -214,39 +225,35 @@ class HttpAgentRuntimeGateway:
             scope="runtime:memory_cards",
             session_id=str(session_id),
         )
-        client = self._client if self._client is not None else self.shared_client()
-        try:
-            response = client.get(
-                f"{self._base_url}/internal/sessions/{session_id}/memory-cards",
-                headers={"Authorization": f"Bearer {token}", "X-Request-ID": request_id},
-                timeout=10.0,
-            )
-        except httpx.HTTPError as exc:
-            logger.warning("agent runtime request failed: %s", exc)
-            raise RuntimeUnavailable(str(exc)) from exc
-        if response.status_code >= 500:
-            logger.warning("agent runtime returned %s", response.status_code)
-            raise RuntimeUnavailable(f"agent runtime returned {response.status_code}")
-        if response.status_code >= 400:
-            raise self._client_error(response, self.SESSION_ERRORS)
+        response = self._request(
+            "GET",
+            f"{self._base_url}/internal/sessions/{session_id}/memory-cards",
+            headers={"Authorization": f"Bearer {token}", "X-Request-ID": request_id},
+            timeout=10.0,
+            errors=self.SESSION_ERRORS,
+        )
         try:
             return MemoryCardListOutput.model_validate(response.json())
         except ValueError as exc:
             logger.warning("agent runtime memory cards returned an invalid response: %s", exc)
             raise RuntimeUnavailable(str(exc)) from exc
 
-    def _send(
+    def _request(
         self,
+        method: str,
         url: str,
         *,
-        payload: dict,
+        payload: dict | None = None,
         headers: dict[str, str],
         timeout: float,
         errors: ClientErrorMapping,
     ) -> httpx.Response:
         client = self._client if self._client is not None else self.shared_client()
         try:
-            response = client.post(url, json=payload, headers=headers, timeout=timeout)
+            if method == "GET":
+                response = client.get(url, headers=headers, timeout=timeout)
+            else:
+                response = client.post(url, json=payload, headers=headers, timeout=timeout)
         except httpx.HTTPError as exc:
             logger.warning("agent runtime request failed: %s", exc)
             raise RuntimeUnavailable(str(exc)) from exc
@@ -294,7 +301,8 @@ class HttpAgentRuntimeGateway:
             teammate_id=str(request.teammate_id),
             session_id=str(request.research_task_id),
         )
-        response = self._send(
+        response = self._request(
+            "POST",
             f"{self._base_url}/internal/research-tasks/{request.research_task_id}/teammates/{request.teammate_id}/cancel",
             payload=request.model_dump(mode="json"),
             headers={"Authorization": f"Bearer {token}", "X-Request-ID": request.request_id},
