@@ -6,6 +6,7 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
+from application.events import clock
 from application.events.model import (
     DispatchDecision,
     EventInput,
@@ -464,7 +465,7 @@ class DjangoEventRepository:
             ).first()
             if goal and (
                 goal.status in {"paused", "blocked"}
-                or goal.safety.get("retry_at", 0) > datetime.now(UTC).timestamp()
+                or goal.safety.get("retry_at", 0) > clock.CLOCK.timestamp()
             ):
                 receipts = [
                     item for item in receipts if item.event.event_type == "user.message.received"
