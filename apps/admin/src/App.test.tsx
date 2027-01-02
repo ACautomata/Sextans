@@ -17,6 +17,7 @@ function createApi(overrides: Partial<AdminApi> = {}): AdminApi {
     logout: vi.fn().mockResolvedValue(undefined),
     bootstrapStatus: vi.fn().mockResolvedValue(true),
     bootstrap: vi.fn().mockResolvedValue(ACCOUNT),
+    listAuditLogs: vi.fn().mockResolvedValue([]),
     ...overrides,
   };
 }
@@ -51,7 +52,10 @@ describe("admin app", () => {
       displayName: "Root Admin",
     });
     await waitFor(() => expect(window.location.pathname).toBe(ADMIN_ROUTES.home));
-    expect(screen.queryByRole("link")).not.toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "审计日志" })).toHaveAttribute(
+      "href",
+      ADMIN_ROUTES.auditLogs,
+    );
     expect(screen.queryByText(/工作台/)).not.toBeInTheDocument();
   });
 
@@ -96,6 +100,36 @@ describe("admin app", () => {
     expect(login).toHaveBeenLastCalledWith("root-admin", "a-long-admin-password");
     expect(screen.getByText("当前登录的管理员账号：Root Admin")).toBeInTheDocument();
     await waitFor(() => expect(window.location.pathname).toBe(ADMIN_ROUTES.home));
+  });
+
+  it("opens the audit log page from the home shell and returns to the home shell", async () => {
+    const listAuditLogs = vi.fn().mockResolvedValue([]);
+    const api = createApi({ me: vi.fn().mockResolvedValue(ACCOUNT), listAuditLogs });
+    render(<App api={api} />);
+
+    await screen.findByRole("heading", { name: "管理端" });
+    fireEvent.click(screen.getByRole("link", { name: "审计日志" }));
+
+    expect(await screen.findByRole("heading", { name: "审计日志" })).toBeInTheDocument();
+    await waitFor(() => expect(window.location.pathname).toBe(ADMIN_ROUTES.auditLogs));
+    expect(listAuditLogs).toHaveBeenCalledWith({ limit: 20, offset: 0 });
+    expect(await screen.findByText("暂无审计日志")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "返回管理端" }));
+    expect(await screen.findByRole("heading", { name: "管理端" })).toBeInTheDocument();
+    await waitFor(() => expect(window.location.pathname).toBe(ADMIN_ROUTES.home));
+  });
+
+  it("opens the audit log page directly when the admin session and path point to it", async () => {
+    window.history.replaceState(null, "", ADMIN_ROUTES.auditLogs);
+    const api = createApi({
+      me: vi.fn().mockResolvedValue(ACCOUNT),
+      listAuditLogs: vi.fn().mockResolvedValue([]),
+    });
+    render(<App api={api} />);
+
+    expect(await screen.findByRole("heading", { name: "审计日志" })).toBeInTheDocument();
+    await waitFor(() => expect(window.location.pathname).toBe(ADMIN_ROUTES.auditLogs));
   });
 
   it("opens the home shell directly when an admin session exists and logs out to the login page", async () => {

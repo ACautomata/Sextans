@@ -4,22 +4,20 @@ import type {
   AdminApiClient,
   AdminBootstrapInput,
 } from "@sextans/admin-api-client";
+import { AuditLogsPage } from "./AuditLogsPage";
 import { BootstrapPage } from "./BootstrapPage";
 import { HomePage } from "./HomePage";
 import { LoginPage } from "./LoginPage";
+import { ADMIN_ROUTES } from "./routes";
+
+export { ADMIN_ROUTES } from "./routes";
 
 export type AdminApi = Pick<
   AdminApiClient,
-  "me" | "login" | "logout" | "bootstrapStatus" | "bootstrap"
+  "me" | "login" | "logout" | "bootstrapStatus" | "bootstrap" | "listAuditLogs"
 >;
 
-export const ADMIN_ROUTES = {
-  home: "/",
-  bootstrap: "/bootstrap",
-  login: "/login",
-} as const;
-
-type AdminView = "loading" | "bootstrap" | "login" | "home";
+type AdminView = "loading" | "bootstrap" | "login" | "home" | "auditLogs";
 
 interface AppProps {
   api: AdminApi;
@@ -36,8 +34,11 @@ export function App({ api }: AppProps) {
         const [account, initialized] = await Promise.all([api.me(), api.bootstrapStatus()]);
         if (cancelled) return;
         setAdmin(account);
-        if (account) setView("home");
-        else setView(initialized ? "login" : "bootstrap");
+        if (account) {
+          setView(window.location.pathname === ADMIN_ROUTES.auditLogs ? "auditLogs" : "home");
+        } else {
+          setView(initialized ? "login" : "bootstrap");
+        }
       } catch {
         if (!cancelled) setView("login");
       }
@@ -55,6 +56,23 @@ export function App({ api }: AppProps) {
       window.history.replaceState(null, "", path);
     }
   }, [view]);
+
+  useEffect(() => {
+    function handlePopState() {
+      if (admin === null) return;
+      setView(window.location.pathname === ADMIN_ROUTES.auditLogs ? "auditLogs" : "home");
+    }
+    window.addEventListener("popstate", handlePopState);
+    return () => window.removeEventListener("popstate", handlePopState);
+  }, [admin]);
+
+  function navigate(next: "home" | "auditLogs") {
+    const path = ADMIN_ROUTES[next];
+    if (window.location.pathname !== path) {
+      window.history.pushState(null, "", path);
+    }
+    setView(next);
+  }
 
   async function handleBootstrap(input: AdminBootstrapInput) {
     const account = await api.bootstrap(input);
@@ -87,5 +105,20 @@ export function App({ api }: AppProps) {
   if (view === "login" || admin === null) {
     return <LoginPage onLogin={handleLogin} />;
   }
-  return <HomePage admin={admin} onLogout={handleLogout} />;
+  if (view === "auditLogs") {
+    return (
+      <AuditLogsPage
+        api={api}
+        onBack={() => navigate("home")}
+        onLogout={handleLogout}
+      />
+    );
+  }
+  return (
+    <HomePage
+      admin={admin}
+      onLogout={handleLogout}
+      onOpenAuditLogs={() => navigate("auditLogs")}
+    />
+  );
 }
