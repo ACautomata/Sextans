@@ -3,12 +3,14 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
+from application.collaboration.use_case import RetireGoalTeammates
 from application.events.model import EventInput
 from application.events.use_case import ReceiveEvent
 from django.db import transaction
 from sextans.common import Uuid7
 from sextans.contracts import TeammateBudget, TeammateCancelRequest, TeammateRunRequest
 
+from adapter.db.collaboration_repository import DjangoTeammateRepository
 from adapter.db.event_repository import DjangoEventRepository
 from adapter.db.session.models import (
     Goal,
@@ -61,7 +63,9 @@ class DjangoTeammateDispatcher:
                 if goal.status in {"paused", "blocked"}:
                     return None
                 if goal.status in {"completed", "cancelled"}:
-                    outbox.published_at = datetime.now(UTC)
+                    now = datetime.now(UTC)
+                    RetireGoalTeammates(DjangoTeammateRepository()).execute(goal.id, now)
+                    outbox.published_at = now
                     outbox.save(using="session", update_fields=["published_at"])
                     return None
             if row.status in {"failed", "cancelled"}:

@@ -1,5 +1,7 @@
+from datetime import UTC, datetime
 from uuid import UUID
 
+from application.collaboration.use_case import RetireGoalTeammates
 from application.events.model import EventInput
 from application.session.access import SessionAccessGuard
 from application.session.model import SessionNotFound, SessionNotWritable
@@ -11,6 +13,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 from sextans.contracts import RuntimeCancelRequest
 
+from adapter.db.collaboration_repository import DjangoTeammateRepository
 from adapter.db.event_repository import DjangoEventRepository
 from adapter.db.repositories import DjangoSessionRepository
 from adapter.db.session.models import GOAL_TERMINAL, Goal, GoalCall, Session, Teammate
@@ -257,6 +260,10 @@ class GoalControl:
             events.halt_goal(
                 goal, "cancelled" if self.action == "cancel" else "paused", announce=self.announce
             )
+            if goal.status == "cancelled":
+                RetireGoalTeammates(DjangoTeammateRepository()).execute(
+                    goal.id, datetime.now(UTC)
+                )
             if goal.status == "cancelled" and session.waiting_for:
                 Session.objects.filter(pk=session.id).update(waiting_for=[])
                 Session.objects.filter(pk=session.id, run_state="waiting").update(run_state="idle")

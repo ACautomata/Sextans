@@ -193,7 +193,7 @@ class DjangoTeammateRepository:
             if row is None:
                 return None
             teammate = self._domain(row).finish("cancelled", now=now)
-            if row.status != "cancelled":
+            if teammate.progress.status != row.status:
                 row.status = teammate.progress.status
                 row.updated_at = now
                 row.save(using="session", update_fields=["status", "updated_at"])
@@ -209,6 +209,49 @@ class DjangoTeammateRepository:
                     },
                 )
             return teammate
+
+    def for_goal(self, goal_id: UUID) -> list[Teammate]:
+        rows = (
+            TeammateRow.objects.using("session")
+            .filter(goal_id=goal_id)
+            .order_by("created_at")
+        )
+        return [self._domain(row) for row in rows]
+
+    def save_retirement(self, goal_id: UUID, teammate: Teammate, now: datetime) -> None:
+        with transaction.atomic(using="session"):
+            row = (
+                TeammateRow.objects.using("session")
+                .select_for_update()
+                .filter(id=teammate.identity.id)
+                .first()
+            )
+            if row is None or self._domain(row).terminal:
+                return
+            row.status = teammate.progress.status
+            row.updated_at = now
+            row.save(using="session", update_fields=["status", "updated_at"])
+            if teammate.started:
+                TaskEventOutbox.objects.using("session").get_or_create(
+                    idempotency_key=f"goal-stop:{goal_id}:{teammate.progress.run_id}",
+                    defaults={
+                        "id": Uuid7.new(),
+                        "tenant_id": row.tenant_id,
+                        "task_id": row.task_id,
+                        "event_type": "teammate.cancel.requested",
+                        "payload": {
+                            "teammate_id": str(row.id),
+                            "run_id": teammate.progress.run_id,
+                        },
+                        "created_at": now,
+                    },
+                )
+            TaskEventOutbox.objects.using("session").filter(
+                task_id=row.task_id,
+                event_type="teammate.run.requested",
+                published_at__isnull=True,
+                payload__teammate_id=str(row.id),
+            ).update(published_at=now)
 
     def get(self, scope: CollaborationScope, teammate_id: UUID) -> Teammate | None:
         row = (
@@ -238,14 +281,15 @@ class TeammateEventProjection:
         self._events = events or DjangoEventRepository()
 
     def handle(self, event) -> None:
-        self._handle(event)
+        if not self._handle(event):
+            return
         if ActorKind.is_teammate(event.data.get("actor_kind")):
             self._project_team_task(event)
 
-    def _handle(self, event) -> None:
+    def _handle(self, event) -> bool:
         if not ActorKind.is_teammate(event.data.get("actor_kind")):
             self._record_fact(event)
-            return
+            return True
         teammate_id = event.data.get("teammate_id") or ActorKind.teammate_id_from_actor_id(
             str(event.data.get("actor_id", ""))
         )
@@ -257,13 +301,13 @@ class TeammateEventProjection:
                     .get(id=UUID(str(teammate_id)), task_id=event.session_id)
                 )
             except (TeammateRow.DoesNotExist, ValueError):
-                return
+                return False
             if row.actor_id != event.data.get("actor_id"):
-                return
+                return False
             if row.run_id is not None and row.run_id != event.data.get("run_id"):
-                return
+                return False
             if row.status in {"completed", "failed", "cancelled"}:
-                return
+                return False
             if event.type == "session.status":
                 status = event.data.get("status")
                 if status == "running":
@@ -272,14 +316,14 @@ class TeammateEventProjection:
                 elif status == "waiting":
                     row.status = "waiting"
                 else:
-                    return
+                    return False
                 row.updated_at = datetime.now(UTC)
                 row.save(using="session", update_fields=["status", "run_id", "updated_at"])
                 self._record_fact(event)
-                return
+                return True
             if event.type != "run.completed":
                 self._record_fact(event)
-                return
+                return True
             status = {
                 "completed": "completed",
                 "error": "failed",
@@ -291,7 +335,7 @@ class TeammateEventProjection:
                     row.updated_at = datetime.now(UTC)
                     row.save(using="session", update_fields=["status", "updated_at"])
                     self._record_fact(event)
-                return
+                return True
             row.status = status
             row.result = event.data.get("summary")
             row.error = event.data.get("error")
@@ -329,6 +373,7 @@ class TeammateEventProjection:
                     },
                 )
             )
+            return True
 
     def _project_team_task(self, event) -> None:
         teammate_id = event.data.get("teammate_id") or ActorKind.teammate_id_from_actor_id(
